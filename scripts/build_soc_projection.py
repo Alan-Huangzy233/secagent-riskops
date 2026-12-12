@@ -1,0 +1,35 @@
+"""Create a new offline read-only investigation projection from a local v2 copy."""
+
+import argparse
+import json
+from pathlib import Path
+import sqlite3
+from types import SimpleNamespace
+
+from app.investigation.network import build
+from app.telemetry.network_search import NetworkSearchUnavailable
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-copy", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--max-rows", type=int, default=1_000_000)
+    parser.add_argument("--max-bytes", type=int, default=256 * 1024 * 1024)
+    args = parser.parse_args()
+    try:
+        result = build(
+            SimpleNamespace(path=args.source_copy),
+            args.output,
+            max_bytes=args.max_bytes,
+            max_rows=args.max_rows,
+        )
+    except (ValueError, OSError, sqlite3.Error, NetworkSearchUnavailable):
+        print('{"code":"index_build_unavailable"}')
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

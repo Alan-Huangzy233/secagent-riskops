@@ -131,3 +131,47 @@ def test_legacy_source_pagination_is_unchanged(client):
     assert response.status_code == 200
     assert response.json()["has_more"] is True
     assert "next_after" in response.json() and "page_cursor" not in response.json()
+
+
+def test_protocol_labels_filter_before_pagination_and_bind_tokens(client):
+    params = query(protocol="TCP")
+    first = get(client, params).json()
+    assert first["query"]["protocol"] == "TCP"
+    item, = first["items"]
+    assert first["protocols"][item["event_id"]]["tcp_signal"] == "syn"
+    assert "protocols" not in item and "service_hint" not in item
+    cursor = first["next_cursor"]
+    continuation = {**params, "cursor": cursor}
+    assert cursor and get(client, continuation).status_code == 200
+    assert get(client, {**continuation, "protocol": "UDP"}).status_code == 422
+    del continuation["protocol"]
+    assert get(client, continuation).status_code == 422
+    assert get(client, query(protocol="UDP")).json()["items"] == []
+    assert get(client, query(protocol="SSH")).status_code == 422
+    assert get(client, query(protocol="")).status_code == 422
+    for endpoint in ("events", "batches"):
+        response = client.get("/api/network/"+endpoint, params={"source_id": "net-a"}, auth=("operator", PASSWORD))
+        assert response.status_code == 200
+        assert ("protocols" in response.json()) is (endpoint == "events")
+
+
+def test_historical_incident_evidence_retains_the_same_hash_and_fields(client):
+    from app.telemetry.network_incidents import process
+
+    store = client.app.state.network_store
+    for index in range(2, 10):
+        store.ingest(payload(index, before=f"opaque-cursor-{index-1}"), profile())
+    now = datetime.now(timezone.utc).timestamp()
+    assert process(store, now)["caught_up"]
+    case = store.incidents()["items"][0]
+    identity = case["incident_id"]
+    original = store.evidence(identity, revision=1)
+    endpoint = f"/api/network/incidents/{identity}/evidence"
+    assert client.get(endpoint).status_code == 401
+    response = client.get(endpoint, params={"revision": 1}, auth=("operator", PASSWORD))
+    assert response.status_code == 200
+    page = response.json()
+    assert page["items"] == original["items"]
+    assert len(page["protocols"]) == 10
+    assert all(page["protocols"][row["event_id"]]["tcp_signal"] == "syn" for row in page["items"])
+    assert store.incident(identity)["evidence_sha256"] == case["evidence_sha256"]

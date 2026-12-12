@@ -18,9 +18,9 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
-from . import collection, notifications, scoring
+from . import collection, notifications, scoring, source_totals
 from .detection import MAX_WINDOW_SECONDS, RuleMatch, detect_matches
 from .sshd_parse import FAILURE_KINDS, parse_sshd
 
@@ -73,12 +73,16 @@ _FAILURE_SQL = ",".join("?" * len(_FAILURE_TYPES))
 # Operator triage of an incident, kept apart from the detector's own status
 # column so an older release can still read and write this database.
 TRIAGE_STATES = ("pending", "acknowledged", "resolved")
-# Transitions an operator may request. System causes (a verified block, newer
-# evidence, a merge) bypass this table, and every change is logged with its cause.
+# Transitions an operator may request. System changes have separate checks
+# and are also logged with their cause.
 TRIAGE_TRANSITIONS = {"pending": {"acknowledged", "resolved"},
                       "acknowledged": {"pending", "resolved"},
                       "resolved": {"pending"}}
 _TRIAGE_RANK = {state: rank for rank, state in enumerate(TRIAGE_STATES)}
+_PROTECTED_ACCOUNTS = frozenset({
+    "root", "admin", "administrator", "superuser", "sudo", "su", "daemon", "nobody",
+    "ubuntu", "ec2-user", "debian", "centos", "oracle", "postgres", "mysql", "www-data",
+})
 _TRIAGE_STATE = "coalesce(incident_triage.state,'pending')"
 _INCIDENT_FROM = ("FROM incidents LEFT JOIN incident_triage ON incident_triage.incident_id=incidents.incident_id "
                   "LEFT JOIN incident_scores ON incident_scores.incident_id=incidents.incident_id "
@@ -172,6 +176,9 @@ def _normalize(record: dict[str, Any], now: datetime) -> dict[str, Any]:
             "event_type": kind, "src_ip": peer, "ssh_user": username, "event_ts": at.timestamp()}
 
 
+COLLABORATION_APP_ID = 0x524F5053
+
+
 class TelemetryStore:
     """A filesystem-backed store; each operation owns its database connection."""
 
@@ -184,6 +191,8 @@ class TelemetryStore:
         self.retention_days = retention_days
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self._connection(transaction=False) as db:
+            if db.execute("PRAGMA application_id").fetchone()[0] == COLLABORATION_APP_ID:
+                raise ValueError("isolated collaboration database")
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS sources (
@@ -289,12 +298,45 @@ class TelemetryStore:
             db.executescript(notifications.SCHEMA)
         # Additive migration: old IDs, receipts and raw evidence remain intact.
         with self._connection(write=True) as db:
-            if not db.execute("SELECT 1 FROM maintenance WHERE name='detection_metadata_v1'").fetchone():
-                for row in db.execute("SELECT incident_id FROM incidents WHERE status!='merged'").fetchall():
-                    self._record_rule(db, row[0], RuleMatch("burst", 1, _WINDOW_SECONDS, [],
-                        "同一来源、同一 IP，滚动 5 分钟内至少 3 条 SSH 认证失败日志。"))
-                    self._refresh_incident(db, row[0])
-                db.execute("INSERT INTO maintenance VALUES('detection_metadata_v1',?)", (_iso(_now()),))
+            source_totals.install(db)
+            self._legacy_metadata(db, 16, startup=True)
+
+    def _legacy_metadata(self, db, limit, *, startup=False):
+        if db.execute("SELECT 1 FROM maintenance WHERE name='detection_metadata_v1'").fetchone():
+            return True
+        key = "detection_metadata_v1_progress"
+        row = db.execute("SELECT value FROM maintenance WHERE name=?", (key,)).fetchone()
+        last, end = json.loads(row[0]) if row else ("", db.execute(
+            "SELECT coalesce(max(incident_id),'') FROM incidents").fetchone()[0])
+        rows = db.execute("""SELECT incident_id,status FROM incidents
+            WHERE incident_id>? AND incident_id<=? ORDER BY incident_id LIMIT ?""",
+            (last, end, limit + 1)).fetchall()
+        remaining = 256
+        for identity, status in rows[:limit]:
+            # New cases created during an upgrade already carry their own rules.
+            if status != "merged" and not db.execute(
+                    "SELECT 1 FROM incident_rules WHERE incident_id=? LIMIT 1", (identity,)).fetchone():
+                if startup:
+                    remaining -= len(db.execute(
+                        "SELECT 1 FROM incident_evidence WHERE incident_id=? LIMIT ?",
+                        (identity, remaining + 1)).fetchall())
+                    if remaining < 0:
+                        break
+                self._record_rule(db, identity, RuleMatch("burst", 1, _WINDOW_SECONDS, [],
+                    "同一来源、同一 IP，滚动 5 分钟内至少 3 条 SSH 认证失败日志。"))
+                self._refresh_incident(db, identity)
+            last = identity
+        if remaining < 0 or len(rows) > limit:
+            db.execute("INSERT OR REPLACE INTO maintenance VALUES(?,?)", (key, _json([last, end])))
+            return False
+        db.execute("DELETE FROM maintenance WHERE name=?", (key,))
+        db.execute("INSERT INTO maintenance VALUES('detection_metadata_v1',?)", (_iso(_now()),))
+        return True
+
+    def backfill_legacy_metadata(self, limit=16):
+        self._page(limit, 0)
+        with self._connection(write=True, operation="legacy_metadata") as db:
+            return self._legacy_metadata(db, limit)
 
     @contextmanager
     def _connection(self, *, write: bool = False, transaction: bool = True,
@@ -510,8 +552,21 @@ class TelemetryStore:
                    (target, now, other))
         # A merge must never hide unhandled activity behind a handled identity.
         absorbed = TelemetryStore._triage_state(db, other)
-        if _TRIAGE_RANK[absorbed] < _TRIAGE_RANK[TelemetryStore._triage_state(db, target)]:
+        current = TelemetryStore._triage_state(db, target)
+        # A model decision covers one evidence revision only, even if the
+        # survivor and the absorbed incident were both previously resolved.
+        if ((current == "resolved" and TelemetryStore._ai_resolved(db, target))
+                or (absorbed == "resolved" and TelemetryStore._ai_resolved(db, other))):
+            absorbed = "pending"
+        if _TRIAGE_RANK[absorbed] < _TRIAGE_RANK[current]:
             TelemetryStore._set_triage(db, target, absorbed, now, actor="system", cause="merge", reference=other)
+
+    @staticmethod
+    def _ai_resolved(db: sqlite3.Connection, incident_id: str) -> bool:
+        # An operator name is not proof of an automatic disposition.
+        row = db.execute("""SELECT cause, to_state FROM incident_triage_log
+            WHERE incident_id=? ORDER BY seq DESC LIMIT 1""", (incident_id,)).fetchone()
+        return bool(row and row["cause"] == "ai" and row["to_state"] == "resolved")
 
     @staticmethod
     def _triage_state(db: sqlite3.Connection, incident_id: str) -> str:
@@ -621,10 +676,11 @@ class TelemetryStore:
         self._record_rule(db, incident_id, match)
         db.execute("UPDATE incidents SET updated_at=? WHERE incident_id=?", (now, incident_id))
         if newest is not None:
-            # Activity after the operator resolved the incident reopens it. Late
-            # delivery or historical re-evaluation of older records does not.
+            # Preserve an operator's handling of late events. An automatic
+            # disposition is invalidated by *any* previously unseen evidence.
             triage = db.execute("SELECT state,state_ts FROM incident_triage WHERE incident_id=?", (incident_id,)).fetchone()
-            if triage and triage["state"] == "resolved" and newest["event_ts"] > triage["state_ts"]:
+            if triage and triage["state"] == "resolved" and (
+                    newest["event_ts"] > triage["state_ts"] or self._ai_resolved(db, incident_id)):
                 self._set_triage(db, incident_id, "pending", now, actor="system", cause="evidence",
                                  reference=_json({"source_id": newest["source_id"], "event_id": newest["event_id"]}))
         return incident_id
@@ -969,52 +1025,173 @@ class TelemetryStore:
         if type(limit) is not int or not 1 <= limit <= 40:
             raise ValueError("AI evidence limit must be between 1 and 40")
         with self._connection() as db:
-            canonical = self._canonical_incident(db, incident_id)
-            row = db.execute("SELECT * FROM incidents WHERE incident_id=?", (canonical,)).fetchone()
-            if row is None:
-                return None
-            detail = db.execute("SELECT evidence_count FROM incident_details WHERE incident_id=?",
-                                (canonical,)).fetchone()
-            total = detail[0] if detail else db.execute(
-                "SELECT count(*) FROM incident_evidence WHERE incident_id=?", (canonical,)).fetchone()[0]
-            records = [json.loads(r[0]) for r in db.execute(
-                "SELECT snapshot_json FROM incident_evidence WHERE incident_id=? "
-                "ORDER BY event_ts DESC,source_id DESC,event_id DESC LIMIT ?", (canonical, limit))]
-            records.reverse()
-            sources = {r["source_id"] for r in db.execute(
-                "SELECT source_id FROM incident_sources WHERE incident_id=?", (canonical,))}
-            sources.add(row["source_id"])
-            reasons = []
-            for source_id in sorted(sources):
-                coverage = db.execute("SELECT * FROM source_collection WHERE source_id=?", (source_id,)).fetchone()
-                if coverage is None:
+            return self._ai_snapshot(db, incident_id, limit)
+
+    def _ai_snapshot(self, db: sqlite3.Connection, incident_id: str, limit: int) -> dict[str, Any] | None:
+        """Use the caller's snapshot so a disposition can recheck it under the write lock."""
+        canonical = self._canonical_incident(db, incident_id)
+        row = db.execute("SELECT * FROM incidents WHERE incident_id=?", (canonical,)).fetchone()
+        if row is None:
+            return None
+        detail = db.execute("SELECT evidence_count FROM incident_details WHERE incident_id=?",
+                            (canonical,)).fetchone()
+        total = detail[0] if detail else db.execute(
+            "SELECT count(*) FROM incident_evidence WHERE incident_id=?", (canonical,)).fetchone()[0]
+        records = [json.loads(r[0]) for r in db.execute(
+            "SELECT snapshot_json FROM incident_evidence WHERE incident_id=? "
+            "ORDER BY event_ts DESC,source_id DESC,event_id DESC LIMIT ?", (canonical, limit))]
+        records.reverse()
+        sources = {r["source_id"] for r in db.execute(
+            "SELECT source_id FROM incident_sources WHERE incident_id=?", (canonical,))}
+        sources.add(row["source_id"])
+        reasons = []
+        for source_id in sorted(sources):
+            coverage = db.execute("SELECT * FROM source_collection WHERE source_id=?", (source_id,)).fetchone()
+            if coverage is None:
+                reasons.append("collection_coverage_unknown")
+            else:
+                start = coverage["tracking_since"] if coverage["coverage_note"] else coverage["coverage_start"]
+                if start is None or start > row["first_seen"]:
                     reasons.append("collection_coverage_unknown")
-                else:
-                    start = coverage["tracking_since"] if coverage["coverage_note"] else coverage["coverage_start"]
-                    if start is None or start > row["first_seen"]:
-                        reasons.append("collection_coverage_unknown")
-                    if not coverage["caught_up"]:
-                        reasons.append("collection_not_caught_up")
-                gap = db.execute("""SELECT 1 FROM collection_issues
-                    WHERE source_id=? AND category='gap'
-                    AND (started_at IS NULL OR started_at<=?)
-                    AND (ended_at IS NULL OR ended_at>?) LIMIT 1""",
-                    (source_id, row["last_seen"], row["first_seen"])).fetchone()
-                if gap:
-                    reasons.append("collection_gap")
-                if db.execute("""SELECT 1 FROM collection_issues WHERE source_id=?
-                    AND kind='message_truncated' AND opened_at>=? AND opened_at<=? LIMIT 1""",
-                    (source_id, row["created_at"], row["updated_at"])).fetchone():
-                    reasons.append("upstream_message_truncated")
-            # Human disposition changes updated_at but not the analysis evidence.
-            material = [canonical, row["first_seen"], total, records, sorted(set(reasons))]
-            revision = hashlib.sha256(_json(material).encode()).hexdigest()
-            return {"incident_id": canonical, "requested_incident_id": incident_id, "kind": "ssh",
-                    "related_incident_ids": [r[0] for r in db.execute("""WITH RECURSIVE family(id) AS (
-                        SELECT ? UNION SELECT i.incident_id FROM incidents i JOIN family f ON i.merged_into=f.id
-                    ) SELECT id FROM family""", (canonical,))],
-                    "first_seen": row["first_seen"], "evidence_count": total, "records": records,
-                    "revision": revision, "completeness_reasons": sorted(set(reasons))}
+                if not coverage["caught_up"]:
+                    reasons.append("collection_not_caught_up")
+            gap = db.execute("""SELECT 1 FROM collection_issues
+                WHERE source_id=? AND category='gap'
+                AND (started_at IS NULL OR started_at<=?)
+                AND (ended_at IS NULL OR ended_at>?) LIMIT 1""",
+                (source_id, row["last_seen"], row["first_seen"])).fetchone()
+            if gap:
+                reasons.append("collection_gap")
+            if db.execute("""SELECT 1 FROM collection_issues WHERE source_id=?
+                AND kind='message_truncated' AND opened_at>=? AND opened_at<=? LIMIT 1""",
+                (source_id, row["created_at"], row["updated_at"])).fetchone():
+                reasons.append("upstream_message_truncated")
+        # Human disposition changes updated_at but not the analysis evidence.
+        material = [canonical, row["first_seen"], total, records, sorted(set(reasons))]
+        revision = hashlib.sha256(_json(material).encode()).hexdigest()
+        return {"incident_id": canonical, "requested_incident_id": incident_id, "kind": "ssh",
+                "related_incident_ids": [r[0] for r in db.execute("""WITH RECURSIVE family(id) AS (
+                    SELECT ? UNION SELECT i.incident_id FROM incidents i JOIN family f ON i.merged_into=f.id
+                ) SELECT id FROM family""", (canonical,))],
+                "first_seen": row["first_seen"], "evidence_count": total, "records": records,
+                "revision": revision, "completeness_reasons": sorted(set(reasons))}
+
+    def scheduled_ai_snapshot(self, incident_id: str, now: float, limit: int) -> dict | None:
+        """Bind eligibility and evidence to one read snapshot, without a write lock."""
+        with self._connection() as db:
+            if not db.execute("""
+                SELECT 1 FROM incidents i WHERE incident_id=? AND status!='merged'
+                AND last_ts BETWEEN ? AND ?
+                AND NOT EXISTS (SELECT 1 FROM incident_triage t WHERE t.incident_id=i.incident_id)
+            """, (incident_id, now - 3600, now - 120)).fetchone():
+                return None
+            return self._ai_snapshot(db, incident_id, limit)
+
+    def ai_candidates(self, since: float, before: float, limit: int = 30) -> list[str]:
+        """Newest untouched incidents in an inclusive interval, sampling at most 1,000."""
+        if (type(limit) is not int or not 1 <= limit <= 100
+                or any(type(t) not in (float, int) or not 0 <= t < 253402300800 for t in (since, before))
+                or since > before):
+            raise ValueError("invalid AI candidate window or limit")
+        with self._connection() as db:
+            return [row[0] for row in db.execute("""
+                SELECT incident_id FROM (
+                    SELECT incident_id, last_ts FROM incidents INDEXED BY incidents_paging
+                    WHERE status!='merged' AND last_ts BETWEEN ? AND ?
+                    ORDER BY last_ts DESC, incident_id LIMIT 1000
+                ) AS recent
+                WHERE NOT EXISTS (SELECT 1 FROM incident_triage WHERE incident_id=recent.incident_id)
+                ORDER BY last_ts DESC, incident_id LIMIT ?""", (since, before, limit))]
+
+    def ai_resolution_status(self, incident_id: str) -> dict[str, str] | None:
+        """Return the last AI disposition, with the current canonical state."""
+        with self._connection() as db:
+            canonical = self._canonical_incident(db, incident_id)
+            row = db.execute("""SELECT reference AS job_id, at FROM incident_triage_log
+                WHERE incident_id IN (?,?) AND cause='ai' AND to_state='resolved'
+                ORDER BY seq DESC LIMIT 1""", (incident_id, canonical)).fetchone()
+            return {**dict(row), "state": self._triage_state(db, canonical)} if row else None
+
+    @staticmethod
+    def _safe_ai_evidence(incident: sqlite3.Row, records: list[dict[str, Any]]) -> bool:
+        if not records:
+            return False
+        account = records[0].get("ssh_user")
+        if (not isinstance(account, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}", account)
+                or account.casefold() in _PROTECTED_ACCOUNTS):
+            return False
+        # A failed attempt for an invalid account can also be classified
+        # auth_failure. Verify the original message and reject that ambiguity.
+        for record in records:
+            message = record.get("message")
+            if (record.get("source_id") != incident["source_id"] or record.get("hostname") != incident["hostname"]
+                    or record.get("src_ip") != incident["src_ip"] or record.get("ssh_user") != account
+                    or record.get("event_type") != "auth_failure" or not isinstance(message, str)
+                    or re.search(r"\b(?:invalid|illegal) user\b", message, re.IGNORECASE)
+                    or _classify(message, record.get("identifier", ""), record.get("unit", ""))
+                    != ("auth_failure", incident["src_ip"], account)):
+                return False
+        return True
+
+    def resolve_ai(self, incident_id: str, *, revision: str, job_id: str, limit: int, daily_limit: int,
+                   verify_policy: Callable[[], bool] | None = None) -> str:
+        """Apply one previously approved AI job to an unchanged SSH incident.
+
+        The caller validates the model receipt and the trusted authorization.
+        This transaction serializes concurrent operators, ingestion and the
+        daily cap. The optional final authorization check must be local and
+        bounded. The only write is the audited disposition.
+        """
+        if (type(limit) is not int or not 1 <= limit <= 40 or type(daily_limit) is not int
+                or not 1 <= daily_limit <= 2**31 - 1 or not isinstance(job_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", job_id)):
+            raise ValueError("invalid AI resolution limits or job ID")
+        with self._connection(write=True, operation="ai_resolution") as db:
+            now = _now().astimezone(timezone.utc)
+            incident = db.execute("SELECT * FROM incidents WHERE incident_id=?", (incident_id,)).fetchone()
+            if incident is None:
+                return "missing"
+            if incident["status"] != "open" or incident["merged_into"] is not None:
+                return "merged"
+            # No second automated closure after a manual or evidence-driven
+            # reopen. An explicit pending row is distinct from a new incident.
+            if (db.execute("SELECT 1 FROM incident_triage WHERE incident_id=?", (incident_id,)).fetchone()
+                    or db.execute("SELECT 1 FROM incident_triage_log WHERE incident_id=? LIMIT 1",
+                                  (incident_id,)).fetchone()):
+                return "prior_triage"
+            snapshot = self._ai_snapshot(db, incident_id, limit)
+            if snapshot["related_incident_ids"] != [incident_id]:
+                return "merged"
+            if revision != snapshot["revision"]:
+                return "stale"
+            records = snapshot["records"]
+            if (snapshot["completeness_reasons"] or len(records) != snapshot["evidence_count"]
+                    or db.execute("SELECT 1 FROM incident_evidence WHERE incident_id=? LIMIT 1 OFFSET ?",
+                                  (incident_id, len(records))).fetchone()):
+                return "incomplete"
+            source = db.execute("""SELECT s.status, c.last_batch_at FROM sources s
+                JOIN source_collection c USING(source_id) WHERE s.source_id=?""", (incident["source_id"],)).fetchone()
+            if (not source or source["status"] != "ok" or not source["last_batch_at"]
+                    or not _iso(now - timedelta(seconds=collection.SILENCE_SECONDS)) <= source["last_batch_at"] <= _iso(now)
+                    or incident["last_ts"] > now.timestamp()):
+                return "incomplete"
+            score = scoring.read(db, incident_id)
+            rules = {r[0] for r in db.execute("SELECT rule_id FROM incident_rules WHERE incident_id=?", (incident_id,))}
+            if (score["status"] != "scored" or score["surfaced"] or not 0 <= score["score"] < score["threshold"]
+                    or rules != {"burst"}):
+                return "high_risk"
+            if not self._safe_ai_evidence(incident, records):
+                return "unsafe_evidence"
+            day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            count = db.execute("""SELECT count(*) FROM incident_triage_log
+                WHERE cause='ai' AND to_state='resolved' AND ts>=? AND ts<?""",
+                (day.timestamp(), (day + timedelta(days=1)).timestamp())).fetchone()[0]
+            if count >= daily_limit:
+                return "daily_limit"
+            if verify_policy is not None and verify_policy() is not True:
+                return "authorization_changed"
+            self._set_triage(db, incident_id, "resolved", _iso(now), actor="system:ai", cause="ai", reference=job_id)
+            return "resolved"
 
     def set_triage(self, incident_ids: list[str], state: str, *, actor: str,
                    note: str | None = None) -> dict[str, Any]:
@@ -1136,10 +1313,12 @@ class TelemetryStore:
 
     @staticmethod
     def _source(db: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
-        counts = db.execute(f"""SELECT count(*),
-            coalesce(sum(event_type IN ({_FAILURE_SQL})),0),
-            coalesce(sum(event_type IN (?,?)),0) FROM events WHERE source_id=?""",
-            (*_FAILURE_TYPES, *_SUCCESS_TYPES, row["source_id"])).fetchone()
+        counts = source_totals.read(db, row["source_id"], _FAILURE_TYPES, _SUCCESS_TYPES)
+        if counts is None:
+            counts = db.execute(f"""SELECT count(*),
+                coalesce(sum(event_type IN ({_FAILURE_SQL})),0),
+                coalesce(sum(event_type IN (?,?)),0) FROM events WHERE source_id=?""",
+                (*_FAILURE_TYPES, *_SUCCESS_TYPES, row["source_id"])).fetchone()
         where, params = TelemetryStore._incident_filter(row["source_id"])
         incidents = db.execute(f"SELECT count(*) FROM incidents WHERE status!='merged' {where}", params).fetchone()[0]
         return {**dict(row), "event_count": counts[0], "ssh_failure_count": counts[1],
@@ -1215,7 +1394,7 @@ class TelemetryStore:
                     if (updated["event_type"] in FAILURE_KINDS and updated["src_ip"] is not None
                             and (row["event_type"] not in _FAILURE_TYPES or row["src_ip"] != updated["src_ip"])):
                         newly_detectable.append((row["event_ts"], row["source_id"], row["event_id"]))
-            rows = db.execute("SELECT source_id,event_id,snapshot_json FROM incident_evidence ORDER BY source_id,event_id")
+            rows = db.execute("SELECT source_id,event_id,incident_id,snapshot_json FROM incident_evidence ORDER BY source_id,event_id")
             while batch := rows.fetchmany(500):
                 for row in batch:
                     old = json.loads(row["snapshot_json"])
@@ -1225,6 +1404,10 @@ class TelemetryStore:
                             raise ValueError("Parser changes retained incident evidence; review before applying")
                         db.execute("UPDATE incident_evidence SET snapshot_json=? WHERE source_id=? AND event_id=?",
                                    (_json(updated), row["source_id"], row["event_id"]))
+                        if self._ai_resolved(db, row["incident_id"]):
+                            self._set_triage(db, row["incident_id"], "pending", _iso(_now()), actor="system",
+                                             cause="evidence", reference=_json({"source_id": row["source_id"],
+                                                                               "event_id": row["event_id"]}))
                         changed_evidence += 1
             dirty = set()
             triggers = []

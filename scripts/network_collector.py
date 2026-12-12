@@ -29,7 +29,7 @@ from app.telemetry.network_protocol import (
 from network_export import (
     ExportError, command_chunks, decode, secure_file, wall_deadline,
 )
-from telemetry_collector import CollectorError, fsync_directory, post_batch
+from telemetry_collector import CollectorError, DeliveryStats, fsync_directory, post_batch
 
 MAX_SPOOL_BYTES = 16 * 1024 * 1024
 MAX_PENDING_BYTES = MAX_BATCH_BYTES + 4096
@@ -267,14 +267,22 @@ def _next_state(mapping, body, received_at):
             'received_at_us': received_at}
 
 
-def collect_page(config, *, deadline, fetch=ssh_export, send=post_batch, clock=time.monotonic):
+def _validate_ack(ack, body):
+    try:
+        validate_ack(ack, body)
+    except (ValueError, TypeError):
+        raise CollectorError('invalid_network_ack') from None
+
+
+def collect_page(config, *, deadline, fetch=ssh_export, send=post_batch, clock=time.monotonic, stats=None):
     directory = Path(config['state_dir'])
     state_path, pending_path = directory / 'network.state.json', directory / 'network.pending.json'
     profile = profile_from_dict(config['profile'])
     mapping = identity(config)
     _reserve_spool(directory, config['max_spool_bytes'], 0)
     state = _load_state(state_path, mapping)
-    if pending_path.exists() or pending_path.is_symlink():
+    retry = pending_path.exists() or pending_path.is_symlink()
+    if retry:
         pending = _read_state_file(pending_path, maximum=MAX_PENDING_BYTES, code='invalid_network_spool')
         body = _validate_pending(pending, mapping, profile, state)
     else:
@@ -294,12 +302,13 @@ def collect_page(config, *, deadline, fetch=ssh_export, send=post_batch, clock=t
         _reserve_spool(directory, config['max_spool_bytes'], len(encode(pending)) + state_reserve)
         atomic_write(pending_path, pending)
     _reserve_spool(directory, config['max_spool_bytes'], len(encode(_next_state(mapping, body, MAX_REALTIME_US))))
-    ack = send(config['endpoint'], config['token'], body,
-               _remaining(deadline, config['http_timeout_seconds'], clock))
-    try:
-        validate_ack(ack, body)
-    except (ValueError, TypeError):
-        raise CollectorError('invalid_network_ack') from None
+    reports = set(body["reports"])
+    ack = (stats or DeliveryStats()).upload(
+        send, config, config["token"], body, _remaining(deadline, config["http_timeout_seconds"], clock),
+        _validate_ack, retry=retry, behind="catching_up" in reports,
+        degraded=reports & {"profile_drift", "journal_cursor_unavailable"}
+        or any("rejection" in item for item in body["entries"]),
+        gap=reports & {"coverage_start", "profile_boundary", "journal_cursor_unavailable"})
     atomic_write(state_path, _next_state(mapping, body, ack['received_at_us']))
     # The durable state commit precedes unlink. A crash here must resend the
     # original batch, even though its cursor_before no longer equals state.
@@ -320,6 +329,7 @@ def run_once(config, fetch=ssh_export, send=post_batch, *, clock=time.monotonic)
     started = clock()
     deadline = started + config['max_seconds_per_run']
     pages = records = rejected = 0
+    stats = DeliveryStats()
     reports = set()
     rejection_codes = set()
     caught_up = False
@@ -327,7 +337,7 @@ def run_once(config, fetch=ssh_export, send=post_batch, *, clock=time.monotonic)
     try:
         with collector_lock(directory), wall_deadline(config['max_seconds_per_run'], CollectorError):
             while pages < config['max_pages_per_run']:
-                page = collect_page(config, deadline=deadline, fetch=fetch, send=send, clock=clock)
+                page = collect_page(config, deadline=deadline, fetch=fetch, send=send, clock=clock, stats=stats)
                 pages += 1
                 records += page['records']
                 rejected += page['rejected_records']
@@ -350,7 +360,7 @@ def run_once(config, fetch=ssh_export, send=post_batch, *, clock=time.monotonic)
             status, code = 'degraded', 'network_records_rejected'
     return {'source_id': profile.source_id, 'status': status, 'code': code, 'pages': pages,
             'records': records, 'rejected_records': rejected, 'rejection_codes': sorted(rejection_codes),
-            'caught_up': caught_up, 'report_codes': sorted(reports),
+            'caught_up': caught_up, 'report_codes': sorted(reports), 'delivery': stats.summary(),
             'duration_ms': round((clock() - started) * 1000)}
 
 

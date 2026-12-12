@@ -5,8 +5,9 @@ human review** workflow. It starts disabled. Opening an incident does not submit
 a model request. Enabling offline mode exercises the workflow without credentials
 or network calls; its result always asks for human review.
 
-This is an implementation foundation for issue #118. It is not a production
-rollout or approval to send real telemetry to a provider. The latest
+This page covers the default manual workflow for issue #118. For opt-in
+scheduling, managed credentials, monthly budgets and the limited SSH closure
+policy, see [SOC monitoring](./ai-monitoring.md). The latest
 [three-model synthetic comparison](eval/triage-pilot-model-comparison.md)
 supports trying Luna low under human review; production model selection remains
 open.
@@ -29,9 +30,11 @@ open.
    recent jobs are shown, including jobs belonging to merged incident identities.
    A disposition-only change does not invalidate an unchanged dossier.
 
-Rule scores, advice and human disposition have separate meanings. No suggestion
-dismisses, acknowledges, resolves or blocks an incident automatically. The current
-application has one authenticated operator, not an analyst-role or approval system.
+The default manual workflow leaves disposition to the operator. With the
+separate SSH closure policy enabled, a paid, evidence-backed recommendation
+must also pass local authorization, freshness, risk and audit checks. No
+model suggestion changes traffic handling. The application has one
+authenticated operator.
 
 ## Configuration and modes
 

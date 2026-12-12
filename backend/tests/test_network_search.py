@@ -214,3 +214,21 @@ def test_search_preserves_database_and_next_ingest_after_read_failure(store, mon
     monkeypatch.undo()
     ingest(store, [event(3)], number=2, before=checkpoint)
     assert len(search(store)["items"]) == 3
+
+
+def test_protocol_search_uses_observed_numbers_and_filters_before_lookahead(store):
+    def example(index, token):
+        return journal_entry({
+            "_TRANSPORT": "kernel", "_BOOT_ID": "1" * 32, "__CURSOR": f"search-cursor-{index}",
+            "__REALTIME_TIMESTAMP": str(START), "__MONOTONIC_TIMESTAMP": str(1000 + index),
+            "MESSAGE": (f"[UFW BLOCK] IN=eth0 OUT= SRC={PEER} DST=192.0.2.15 "
+                        f"LEN=60 PROTO={token} SPT=40000 DPT=53"),
+        }, profile())
+    ingest(store, [example(1, "47"), example(2, "17"), example(3, "253"),
+                   example(4, "UDP"), example(5, "6")])
+    page = search(store, limit=1, protocol="UDP")
+    assert page["items"][0]["observed_protocol"] == "17" and page["next_cursor"]
+    next_page = search(store, limit=1, protocol="UDP", cursor=page["next_cursor"])
+    assert next_page["items"][0]["observed_protocol"] == "UDP" and next_page["next_cursor"] is None
+    assert search(store, protocol="unknown")["items"][0]["observed_protocol"] == "253"
+    assert search(store, protocol="TCP")["items"][0]["observed_protocol"] == "6"

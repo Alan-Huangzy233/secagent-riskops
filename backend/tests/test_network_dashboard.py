@@ -159,6 +159,8 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
   const context=await browser.newContext({viewport,serviceWorkers:'block'}),errors=[],calls=[],writes=[],external=[];
   const {networkRecord,networkFixture,networkEvent}=new Function(input.fixture+';return {networkRecord,networkFixture,networkEvent};')();
   networkFixture.sources[0].status='degraded';networkFixture.analysis.missing_raw_records=1;
+  Object.assign(networkFixture,{counts:{events:21,receipts:100,batches:70},page_count:75,page_limit:100});
+  Object.assign(networkFixture.limits,{events:100,receipts:100,batches:100});
   networkFixture.analysis.coverage_issues=[{source_id:'net-a',coverage:['raw_history_expired_before_analysis']}];networkFixture.analysis.source_coverage=[{source_id:'net-a',coverage:['journal_cursor_unavailable']}];
   networkFixture.coverage=['event_history_expired'];networkFixture.expired_events=7;networkFixture.capacity_available=false;networkFixture.exhausted=['receipts'];
   networkEvent.ingress_interface='<img src=x onerror=alert(1)>';
@@ -187,6 +189,12 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
   assert.match(await page.locator('#network-health').textContent(),/检测覆盖不完整/);
   assert.match(await page.locator('#network-health').textContent(),/已过期 7 条原始事件/);
   assert.match(await page.locator('#network-health').textContent(),/容量已耗尽/);
+  assert.match(await page.locator('#network-capacity-summary').textContent(),/已达上限 去重凭据.*接近上限 采集批次.*数据库页/);
+  await page.locator('#network-capacity-summary').click();
+  assert.equal(await page.locator('#network-capacity-rows meter').count(),5);
+  assert.match(await page.locator('#network-capacity-rows').textContent(),/剩余 30 批.*剩余 25 页.*剩余 255.0 MiB/s);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  await page.locator('#network-capacity-summary').click();
   assert.equal(await page.locator('#network-source-quality').evaluate(el=>el.open),false);
   await page.locator('#network-quality-summary').click();
   assert.match(await page.locator('#network-sources').textContent(),/历史可能有缺口/);
@@ -233,3 +241,42 @@ def test_optional_real_browser_network_workspace():
         {'viewport': name, 'passed': True, 'page_errors': 0, 'writes': 0, 'external_requests': 0}
         for name in ('desktop', 'mobile')
     ]
+
+
+def test_capacity_headroom_thresholds_and_incomplete_coverage_are_independent():
+    run_dashboard(FIXTURE + r"""
+const state={...networkFixture,counts:{receipts:69999,batches:70,events:1},page_count:700,page_limit:1000,
+ limits:{receipts:100000,batches:100,events:100000,storage_bytes:100*1048576},storage_bytes:70*1048576};
+networkHealth(state);
+const heading=$('network-capacity-summary'),rows=$('network-capacity-rows');
+assert.equal($('network-capacity').hidden,false);assert.equal(heading.dataset.level,'near');
+assert.match(heading.textContent,/接近上限 采集批次 70%（剩余 30 批）.*数据库页 70%（剩余 300 页）.*存储总量 70%（剩余 30.0 MiB）/);
+assert.doesNotMatch(heading.textContent,/去重凭据/);
+assert.match(rows.textContent,/去重凭据.*69.9%.*剩余 30,001 条/);
+assert.doesNotMatch($('network-health').textContent,/防火墙日志覆盖可能不完整/);
+state.counts.receipts=70000;state.counts.events=70001;state.counts.batches=101;
+state.storage_bytes=state.limits.storage_bytes-1;state.sources[0].status='stale';
+networkHealth(state);
+assert.equal(heading.dataset.level,'full');assert.match(heading.textContent,/已达上限 采集批次.*去重凭据.*保留事件/);
+assert.match(rows.textContent,/剩余 0 批.*剩余 <0.1 MiB/);assert.doesNotMatch(rows.textContent,/剩余 -/);
+assert.match($('network-health').textContent,/防火墙日志覆盖可能不完整，1 个来源/);
+state.counts={receipts:50,batches:2,events:0};state.storage_bytes=0;state.page_count=3;
+networkHealth(state);assert.match(heading.textContent,/均低于 70%/);assert.equal(heading.dataset.level,'');
+assert.doesNotMatch(heading.textContent,/接近上限|已达上限/);
+""")
+
+
+def test_capacity_missing_data_disabled_and_refresh_failures_do_not_keep_old_numbers():
+    run_dashboard(FIXTURE + r"""
+await loadNetwork();
+const rows=$('network-capacity-rows'),panel=$('network-capacity');
+assert.match($('network-capacity-summary').textContent,/4 项暂无数据/);
+assert.doesNotMatch(rows.textContent,/NaN|undefined|Infinity/);
+networkHealth({...networkFixture,page_count:10,page_limit:0,counts:{receipts:true}});
+assert.match($('network-capacity-summary').textContent,/4 项暂无数据/);
+networkHealth({enabled:false});assert.equal(panel.hidden,true);assert.equal(rows.textContent,'');
+await loadNetwork();assert.equal(panel.hidden,false);
+route=()=>({ok:false,status:503,json:async()=>({})});await loadNetwork();
+assert.equal(panel.hidden,true);assert.equal(rows.textContent,'');
+assert.match($('network-health').textContent,/当前日志覆盖情况未知/);
+""")

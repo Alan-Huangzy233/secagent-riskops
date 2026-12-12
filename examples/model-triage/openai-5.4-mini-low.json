@@ -1,0 +1,17 @@
+{
+  "provider": "openai",
+  "api_format": "openai-responses",
+  "endpoint": "https://api.openai.com/v1/responses",
+  "model": "gpt-5.4-mini",
+  "key_name": "OPENAI_API_KEY",
+  "effort": "low",
+  "prices": {
+    "as_of": "2026-12-11",
+    "input": "0.75",
+    "output": "4.50",
+    "cache_read": "0.075",
+    "cache_write": "0.75"
+  },
+  "max_output_tokens": 8192,
+  "max_input_tokens": 65536
+}

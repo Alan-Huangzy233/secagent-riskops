@@ -9,6 +9,7 @@ from fastapi import Depends, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from .ai_summary import Aliases
+from .evidence_review import joint_review
 from .joint_ai_preview import JointPreviewError, preview
 from .joint_ai_service import JointAIPausedError
 from .joint_ai_summary import JointSummaryError
@@ -69,7 +70,8 @@ def register_routes(application, operator):
 
     @application.get("/api/joint/cases/{identity}", dependencies=[Depends(operator)])
     def case(request: Request, identity: str, revision: int = Query(ge=1, le=2**31-1)):
-        return read(request, "case_detail", identity, revision)
+        detail = read(request, "case_detail", identity, revision)
+        return {**detail, "evidence_review": joint_review(detail)}
 
     @application.get("/api/joint/cases/{identity}/timeline", dependencies=[Depends(operator)])
     def timeline(request: Request, identity: str, revision: int = Query(ge=1, le=2**31-1),

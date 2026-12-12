@@ -1,0 +1,455 @@
+{
+  "additional_episodes": 16,
+  "alerts": 32458,
+  "baseline": {
+    "false_per_day": 1.0,
+    "false_positives": 7,
+    "precision": 0.86,
+    "recall": 0.6833333333333333,
+    "reviews": 50,
+    "reviews_per_day": 7.142857142857143
+  },
+  "baseline_misses": [
+    {
+      "episode": "EP-025",
+      "family": "low_and_slow",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-027",
+      "family": "low_and_slow",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-029",
+      "family": "low_and_slow",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-031",
+      "family": "low_and_slow",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-032",
+      "family": "low_and_slow",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-033",
+      "family": "low_and_slow",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-034",
+      "family": "low_and_slow",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-037",
+      "family": "distributed_spray",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-038",
+      "family": "distributed_spray",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-039",
+      "family": "distributed_spray",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-040",
+      "family": "distributed_spray",
+      "lost_at": "rules",
+      "recovered": false
+    },
+    {
+      "episode": "EP-041",
+      "family": "distributed_spray",
+      "lost_at": "rules",
+      "recovered": false
+    },
+    {
+      "episode": "EP-042",
+      "family": "distributed_spray",
+      "lost_at": "rules",
+      "recovered": false
+    },
+    {
+      "episode": "EP-043",
+      "family": "distributed_spray",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-044",
+      "family": "distributed_spray",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-045",
+      "family": "distributed_spray",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-046",
+      "family": "distributed_spray",
+      "lost_at": "surfaced",
+      "recovered": true
+    },
+    {
+      "episode": "EP-047",
+      "family": "distributed_spray",
+      "lost_at": "rules",
+      "recovered": true
+    },
+    {
+      "episode": "EP-048",
+      "family": "distributed_spray",
+      "lost_at": "rules",
+      "recovered": true
+    }
+  ],
+  "by_scenario": {
+    "brute_force_success": {
+      "aggregated": 12,
+      "collected": 12,
+      "episodes": 12,
+      "experimental": 12,
+      "parsed": 12,
+      "recorded": 12,
+      "rules": 12,
+      "scored": 12,
+      "surfaced": 12
+    },
+    "distributed_spray": {
+      "aggregated": 1,
+      "collected": 12,
+      "episodes": 12,
+      "experimental": 9,
+      "parsed": 12,
+      "recorded": 0,
+      "rules": 1,
+      "scored": 1,
+      "surfaced": 0
+    },
+    "low_and_slow": {
+      "aggregated": 5,
+      "collected": 12,
+      "episodes": 12,
+      "experimental": 12,
+      "parsed": 12,
+      "recorded": 5,
+      "rules": 5,
+      "scored": 5,
+      "surfaced": 5
+    },
+    "password_spray": {
+      "aggregated": 12,
+      "collected": 12,
+      "episodes": 12,
+      "experimental": 12,
+      "parsed": 12,
+      "recorded": 12,
+      "rules": 12,
+      "scored": 12,
+      "surfaced": 12
+    },
+    "stuffing_then_success": {
+      "aggregated": 12,
+      "collected": 12,
+      "episodes": 12,
+      "experimental": 12,
+      "parsed": 12,
+      "recorded": 12,
+      "rules": 12,
+      "scored": 12,
+      "surfaced": 12
+    }
+  },
+  "checks": {
+    "false_per_day": true,
+    "gain": true,
+    "reviews_per_day": true
+  },
+  "collected_records": 169649,
+  "days": 7,
+  "experimental": {
+    "false_per_day": 1.2857142857142858,
+    "false_positives": 9,
+    "mixed": 7,
+    "precision": 0.88,
+    "recall": 0.95,
+    "repeats_or_already_seen": 7,
+    "reviews": 75,
+    "reviews_per_day": 10.714285714285714
+  },
+  "live_calls": 0,
+  "normalized_records": 157198,
+  "paid_usd": 0,
+  "recorded_replay": {
+    "checked_escalate": 42,
+    "checked_false_dismissals": 0,
+    "checked_review": 8,
+    "raw_dismiss": 5,
+    "raw_escalate": 45,
+    "raw_false_dismissals": 0,
+    "raw_false_escalations": 2,
+    "replayed": 50,
+    "unsupported_or_missing_reference": 3
+  },
+  "retained_episodes": 57,
+  "samples": 60,
+  "stages": {
+    "aggregated": 42,
+    "collected": 60,
+    "parsed": 60,
+    "recorded": 41,
+    "rules": 42,
+    "scored": 42,
+    "surfaced": 41
+  },
+  "supplemental": [
+    {
+      "episode": "EP-031",
+      "episodes_in_window": 1,
+      "matching_rows": 18,
+      "other_rows": 0,
+      "rows": 18,
+      "rule": "ssh_persistence",
+      "sha256": "95e9fa364cf0f3ff1c705c8eaf8bee5fb325973345545725555dfcbfd2ee0800"
+    },
+    {
+      "episode": "EP-030",
+      "episodes_in_window": 1,
+      "matching_rows": 41,
+      "other_rows": 0,
+      "rows": 41,
+      "rule": "ssh_persistence",
+      "sha256": "75357b4c72aa1c2655e0997da3111779cc32f9c014a09a4d87275ca0adb147fe"
+    },
+    {
+      "episode": "EP-035",
+      "episodes_in_window": 1,
+      "matching_rows": 66,
+      "other_rows": 0,
+      "rows": 66,
+      "rule": "ssh_persistence",
+      "sha256": "4433e614a6f16d86a01bd8473b804ede303cd35c48b41d0888c308c50b1bd1e0"
+    },
+    {
+      "episode": "EP-033",
+      "episodes_in_window": 1,
+      "matching_rows": 30,
+      "other_rows": 0,
+      "rows": 30,
+      "rule": "ssh_persistence",
+      "sha256": "c9fd208a96f71c122c4a426fea13d4bac50666a0401430c6b3ed434346023f31"
+    },
+    {
+      "episode": "EP-025",
+      "episodes_in_window": 1,
+      "matching_rows": 40,
+      "other_rows": 0,
+      "rows": 40,
+      "rule": "ssh_persistence",
+      "sha256": "6d08b0212558c72c69cad7f55f589ae70ed66ff33f3d21a9c1e2599d88966246"
+    },
+    {
+      "episode": "EP-029",
+      "episodes_in_window": 1,
+      "matching_rows": 42,
+      "other_rows": 0,
+      "rows": 42,
+      "rule": "ssh_persistence",
+      "sha256": "bb0c386f49b46e6fe1aca495e3ad4a984d76f3d5109350c86fa3285d6036d43a"
+    },
+    {
+      "episode": "EP-039",
+      "episodes_in_window": 1,
+      "matching_rows": 17,
+      "other_rows": 0,
+      "rows": 17,
+      "rule": "ssh_realm",
+      "sha256": "318c7426e22fbf4a06b2629dfd8f6f2f735872f8e67768c38cb4538b30b3d0bb"
+    },
+    {
+      "episode": "EP-047",
+      "episodes_in_window": 1,
+      "matching_rows": 23,
+      "other_rows": 0,
+      "rows": 23,
+      "rule": "ssh_realm",
+      "sha256": "ff6a095bde26155eec753ce8f2614209810b944a7d8809e7294eb0e479518965"
+    },
+    {
+      "episode": "EP-034",
+      "episodes_in_window": 1,
+      "matching_rows": 17,
+      "other_rows": 0,
+      "rows": 17,
+      "rule": "ssh_persistence",
+      "sha256": "f1b0579864cf6cbda1f5bbeeda6e5c46ab8be29a77b2e079e0c93fa6826e92ae"
+    },
+    {
+      "episode": "EP-048",
+      "episodes_in_window": 3,
+      "matching_rows": 21,
+      "other_rows": 18,
+      "rows": 39,
+      "rule": "ssh_realm",
+      "sha256": "181c208ea39c1c036b6d04fa5e77843467f3cd9ca574ae7287a5f794479d0a83"
+    },
+    {
+      "episode": "EP-048",
+      "episodes_in_window": 4,
+      "matching_rows": 21,
+      "other_rows": 7,
+      "rows": 28,
+      "rule": "ssh_realm",
+      "sha256": "0c8c874498c65c38e57d9416f6bbe97203b19f244821fb6103ed4d4200bf249d"
+    },
+    {
+      "episode": null,
+      "episodes_in_window": 4,
+      "matching_rows": 5,
+      "other_rows": 7,
+      "rows": 12,
+      "rule": "ssh_realm",
+      "sha256": "c9f9f17e5eff395340a0803732f46d7ecb9ba992f6a2ce37cb505e298da206c4"
+    },
+    {
+      "episode": "EP-043",
+      "episodes_in_window": 3,
+      "matching_rows": 32,
+      "other_rows": 27,
+      "rows": 59,
+      "rule": "ssh_realm",
+      "sha256": "12a852c7950fb0ae89848dd76e250c76f7aa5b3dd800ec166dcf385412520a60"
+    },
+    {
+      "episode": "EP-037",
+      "episodes_in_window": 2,
+      "matching_rows": 9,
+      "other_rows": 8,
+      "rows": 17,
+      "rule": "ssh_realm",
+      "sha256": "26a6c104217c212075ba2ab521f22ee1fbc53f16450bb1153fdb6e39e37db4db"
+    },
+    {
+      "episode": "EP-044",
+      "episodes_in_window": 1,
+      "matching_rows": 50,
+      "other_rows": 0,
+      "rows": 50,
+      "rule": "ssh_realm",
+      "sha256": "f876a336cb2bb51d7c8dd4015b63a5fb32c5f4890b75cb8d956427098a822aba"
+    },
+    {
+      "episode": "EP-044",
+      "episodes_in_window": 1,
+      "matching_rows": 10,
+      "other_rows": 0,
+      "rows": 10,
+      "rule": "ssh_realm",
+      "sha256": "851e0ef0e596bae9f637cbd37552809b56f76bce8c6b8ec6c2b402c7e7d040ca"
+    },
+    {
+      "episode": "EP-045",
+      "episodes_in_window": 1,
+      "matching_rows": 28,
+      "other_rows": 0,
+      "rows": 28,
+      "rule": "ssh_realm",
+      "sha256": "8d5df158bc03dca49cfd4782f908549f4b449f0b93ee66b977659a81609c90e4"
+    },
+    {
+      "episode": "EP-038",
+      "episodes_in_window": 1,
+      "matching_rows": 28,
+      "other_rows": 0,
+      "rows": 28,
+      "rule": "ssh_realm",
+      "sha256": "9807310af19b6c27040a0f8fcfc59e01f288f289bc3fd91940d3b86ae264e1df"
+    },
+    {
+      "episode": "EP-028",
+      "episodes_in_window": 1,
+      "matching_rows": 98,
+      "other_rows": 0,
+      "rows": 98,
+      "rule": "ssh_persistence",
+      "sha256": "cc343b931405f3f0cbb820830e9503b5f90ba4816ad4f543e220f6fd95d795cc"
+    },
+    {
+      "episode": null,
+      "episodes_in_window": 3,
+      "matching_rows": 22,
+      "other_rows": 33,
+      "rows": 55,
+      "rule": "ssh_realm",
+      "sha256": "85a5ec8e27828cf922418fa32a8f2f1394ff837b6f03f5625fcd6d13459b9d59"
+    },
+    {
+      "episode": "EP-046",
+      "episodes_in_window": 4,
+      "matching_rows": 24,
+      "other_rows": 17,
+      "rows": 41,
+      "rule": "ssh_realm",
+      "sha256": "bfc944c9e5f2335d5ea12f0936979e6a6255b37853d3bcd9086748a6aaf7ae5e"
+    },
+    {
+      "episode": "EP-026",
+      "episodes_in_window": 1,
+      "matching_rows": 59,
+      "other_rows": 0,
+      "rows": 59,
+      "rule": "ssh_persistence",
+      "sha256": "1b52e0b2806565b52b8aa5163fd9c68bf0f50e7e3adcf49ea3f1e9f65d7944e9"
+    },
+    {
+      "episode": "EP-036",
+      "episodes_in_window": 1,
+      "matching_rows": 29,
+      "other_rows": 0,
+      "rows": 29,
+      "rule": "ssh_persistence",
+      "sha256": "323de3b70f3ddd52f96cb652dc70d749e4d8fd61ec09334397ade40b6f3a221f"
+    },
+    {
+      "episode": "EP-032",
+      "episodes_in_window": 1,
+      "matching_rows": 26,
+      "other_rows": 0,
+      "rows": 26,
+      "rule": "ssh_persistence",
+      "sha256": "678e08da6d9e60fd73c983427ddef6bb7ecebb34be4e8f7d596b594b814c4b9d"
+    },
+    {
+      "episode": "EP-027",
+      "episodes_in_window": 1,
+      "matching_rows": 26,
+      "other_rows": 0,
+      "rows": 26,
+      "rule": "ssh_persistence",
+      "sha256": "19bfe50a361d0f722720639df0ff45ddd7d325019b96c7e8a5b22bc00609cb15"
+    }
+  ],
+  "version": "week-review-v1"
+}

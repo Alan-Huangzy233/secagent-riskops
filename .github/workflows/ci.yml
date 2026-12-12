@@ -9,6 +9,30 @@ permissions:
   contents: read
 
 jobs:
+  browser-acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONPATH: backend
+      RISKOPS_PLAYWRIGHT_MODULE: ${{ github.workspace }}/tools/browser/node_modules/playwright
+      RISKOPS_BROWSER_EXECUTABLE: ${{ github.workspace }}/.browsers/chromium_headless_shell-1194/chrome-linux/headless_shell
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.browsers
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.20.0"
+      - name: Install the locked browser and Python test dependencies
+        run: |
+          python -m pip install -e '.[dev,ai]'
+          npm ci --prefix tools/browser --ignore-scripts --no-audit --no-fund
+          tools/browser/node_modules/.bin/playwright install --with-deps --only-shell chromium
+      - name: Require all offline browser cases including AI settings
+        run: python scripts/browser_acceptance.py --junit "$RUNNER_TEMP/browser.xml"
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -27,6 +51,13 @@ jobs:
 
       - name: Run tests
         run: python -m pytest
+
+      - name: Rehearse isolated collaboration and verify the exported audit
+        env:
+          PYTHONPATH: backend
+        run: |
+          python scripts/rehearse_team.py --evidence "$RUNNER_TEMP/team-audit"
+          python scripts/verify_team_audit.py "$RUNNER_TEMP/team-audit/audit.json" --anchor "$RUNNER_TEMP/team-audit/anchor.json"
 
       - name: Backup lock works across service accounts
         run: >-

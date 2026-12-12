@@ -38,6 +38,12 @@ CODE_REFERENCES = {
 }
 
 PATTERNS = [
+    # Protect the collaboration passphrase fields, also for quoted phrases
+    # containing spaces. Runtime references in source are not string literals.
+    ("HIGH", "passphrase-literal", re.compile(
+        r'''(?ix)(?<![a-z0-9_])(?:[a-z0-9]+_)*passphrase\b["']?\s*[:=](?!=)\s*'''
+        r'''(?:[rubf]{0,2})["'`][^"'\r\n`]+'''
+    )),
     ("HIGH", "private-key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
     ("HIGH", "github-token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")),
     ("HIGH", "aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
@@ -85,6 +91,9 @@ def scan_text(text, location, *, fixture_path=None):
     findings = []
     rel = (fixture_path or location).replace("\\", "/")
     for line_no, line in enumerate(text.splitlines(), 1):
+        if (not rel.endswith((".py", ".js", ".ts"))
+                and re.search(r"(?i)^\s*(?:export\s+)?(?:[a-z0-9]+_)*passphrase\s*[:=]\s*[^\s\"']+", line)):
+            findings.append(finding("HIGH", "passphrase-setting", location, line_no))
         for severity, rule, pattern in PATTERNS:
             for match in pattern.finditer(line):
                 if rule == "credential-assignment":

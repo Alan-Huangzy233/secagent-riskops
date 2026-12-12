@@ -118,3 +118,34 @@ networkLogEnabled=false;networkLogSourceList=[];await showNetworkIncident('NET-e
 networkLogEnabled=false;networkLogSourceList=[];let finish;const normal=route;route=path=>path==='/api/network/status'?new Promise(resolve=>{finish=()=>resolve(response(networkFixture));}):normal(path);
 const pending=networkLogAction(networkRecord).listeners.click({stopPropagation(){}});for(let i=0;i<10;i++)await Promise.resolve();$('network-log-ip').value='198.51.100.99';$('network-log-ip').listeners.input();finish();await pending;assert.equal(searchCalls().length,before+1);assert.equal($('network-log-ip').value,'198.51.100.99');assert.equal($('network-log-rows').children.length,0);
 """)
+
+
+def test_protocol_filter_labels_trust_scope_and_pivot_reset():
+    run_dashboard(SEARCH_FIXTURE + r"""
+$('network-log-protocol').value='UDP';$('network-log-protocol').listeners.change();
+route=path=>{
+ const data=logPage(path);
+ data.query.protocol='UDP';data.items[0].event_id='event-a';data.items[0].observed_protocol='17';
+ data.protocols={'event-a':{transport:'UDP',basis:'number',service_hint:'DNS'}};
+ return response(data);
+};
+await submitLogs();assert.equal(new URLSearchParams(searchCalls().at(-1).path.split('?')[1]).get('protocol'),'UDP');
+assert.match($('network-log-rows').textContent,/UDP.*PROTO=17.*目的端口推测 DNS/s);
+assert.doesNotMatch($('network-log-rows').textContent,/SYN|标志/);
+$('network-log-protocol').value='GRE';$('network-log-protocol').listeners.change();
+assert.equal($('network-log-rows').textContent,'');assert.equal(networkLogPages.length,0);
+await submitLogs();assert.match($('network-log-status').textContent,/返回异常/);
+route=path=>response(logPage(path));await networkLogAction(networkRecord).listeners.click({stopPropagation(){}});
+assert.equal($('network-log-protocol').value,'');assert.equal(new URLSearchParams(searchCalls().at(-1).path.split('?')[1]).has('protocol'),false);
+""")
+
+
+def test_protocol_rendering_disambiguates_unknown_flags_and_current_source_state():
+    run_dashboard(SEARCH_FIXTURE + r"""
+const item={event_id:'a',protocol:'OTHER',observed_protocol:'58'};
+assert.match(networkProtocolLabel(item,{protocols:{a:{transport:'unknown',reason:'family_mismatch'}}}),/未识别.*PROTO=58.*IP 版本冲突/s);
+assert.match(networkProtocolLabel({...networkEvent,tcp_flags:[]},{}),/无标志/);
+assert.match(networkProtocolLabel({...networkEvent,tcp_flags:null},{}),/标志未知/);
+assert.match(networkSourceState({status:'degraded',last_report:{reports:['profile_drift'],caught_up:false}}),/本批：来源规则配置发生变化/);
+assert.doesNotMatch(networkSourceState({status:'current',last_report:{reports:[],caught_up:true}}),/本批|变化/);
+""")

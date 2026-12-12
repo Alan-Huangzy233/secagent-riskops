@@ -25,7 +25,7 @@ from ..agents.triage_budget import CallUncertain
 from .ai_jobs import Jobs, Ledger, InvalidAnalysisReceipt
 from .ai_triage import Service as SSHService, Settings as SSHSettings
 from .ai_summary import Aliases, canonical
-from . import joint_ai_recorded
+from . import ai_policy, joint_ai_recorded
 from .joint_ai_preview import preview as saved_preview
 from .joint_ai_summary import ENVELOPE_VERSION, VERSION
 from .joint_config import JointRuntimeSpec
@@ -103,6 +103,7 @@ class Service:
         self.clock, self.provider, self.error = clock, provider, error
         self.ssh_service, self.transport = ssh_service, transport
         self.profile = self._ssh_binding = None
+        self.profile_gate = ai_policy.ProfileGate()
         self.jobs = None
         self.recording = None
         self.thread = None
@@ -119,9 +120,7 @@ class Service:
             if (ssh_settings.mode != "api" or type(owner) is not Jobs or owner.queue_kind != "ssh"
                     or owner.budget_owner is not None or type(ssh_service.profile) is not APIConfig):
                 raise ValueError("joint_ai_existing_api_required")
-            self.profile = APIConfig.model_validate(ssh_service.profile.model_dump())
-            self._ssh_binding = canonical([ssh_settings.model_dump(mode="json"),
-                                           self.profile.model_dump(mode="json"), ssh_service.config_sha])
+            self.profile_gate = ssh_service.profile_gate
             owner_aliases = ssh_service.aliases
             if (type(owner_aliases) is not Aliases or owner_aliases.secret != owner.secret()
                     or (aliases is not None and (type(aliases) is not Aliases
@@ -157,12 +156,21 @@ class Service:
         if self.recording is not None:
             material.update(recording_sha256=self.recording.digest,
                             recording_protocol=joint_ai_recorded.protocol())
-        if self.profile is not None:
+        self._base_material = material
+        self.bind_profile()
+        self.jobs = Jobs(settings.database_path, clock=clock, queue_kind="joint", budget_owner=owner)
+
+    def bind_profile(self):
+        material = dict(self._base_material)
+        if self.settings.mode == "api":
+            ssh = self.ssh_service
+            self.profile = APIConfig.model_validate(ssh.profile.model_dump())
+            self._ssh_binding = canonical([ssh.settings.model_dump(mode="json"),
+                                           self.profile.model_dump(mode="json"), ssh.config_sha])
             material.update(profile=self.profile.model_dump(mode="json"),
-                            ssh_configuration_sha256=ssh_service.config_sha,
+                            ssh_configuration_sha256=ssh.config_sha,
                             protocol=joint_triage_api.protocol())
         self.config_sha = hashlib.sha256(canonical(material).encode()).hexdigest()
-        self.jobs = Jobs(settings.database_path, clock=clock, queue_kind="joint", budget_owner=owner)
 
     @staticmethod
     def _ssh_paths(service):
@@ -197,6 +205,7 @@ class Service:
     def enabled(self):
         return self.jobs is not None
 
+    @ai_policy.bound_profile
     def status(self):
         mode = self.settings.mode if self.enabled else "disabled"
         status = {"enabled": self.enabled, "mode": mode,
@@ -222,13 +231,12 @@ class Service:
             budget = self.jobs.budget()
         except Exception:
             return "joint_ai_shared_budget_unavailable", None
-        if not self.settings.allow_external:
+        from .ai_policy import fits_budget, key_ready
+        if not self.settings.allow_external or ssh.payments_paused or not key_ready(ssh):
             return "joint_ai_external_calls_paused", budget
         if self.settings.approved_summary_version != VERSION:
             return "joint_ai_summary_approval_required", budget
-        reservation = self.profile.reservation() / 1_000_000
-        if (budget["halted"] or budget["charged_usd"] + budget["reserved_usd"] + reservation > budget["total_usd"]
-                or budget["today_committed_usd"] + reservation > budget["daily_usd"]):
+        if not fits_budget(budget, self.profile.reservation()):
             return "joint_ai_shared_budget_exhausted", budget
         return None, budget
 
@@ -236,6 +244,7 @@ class Service:
         if not self.enabled:
             raise RuntimeError("joint_ai_disabled")
 
+    @ai_policy.bound_profile
     def _bundle(self, case_id, revision):
         self._require()
         if (type(case_id) is not str or not re.fullmatch(r"JOINT-[0-9a-f]{32}", case_id)
@@ -258,6 +267,7 @@ class Service:
     def preview(self, case_id, revision):
         return {**self._bundle(case_id, revision), "execution": self.status()}
 
+    @ai_policy.bound_profile
     def enqueue(self, case_id, revision, preview_key, actor):
         bundle = self._bundle(case_id, revision)
         if preview_key != bundle["preview_key"]:
@@ -348,6 +358,7 @@ class Service:
                              **freshness})
         return result
 
+    @ai_policy.bound_profile
     def run_once(self):
         if not self.enabled:
             return False
@@ -402,12 +413,12 @@ class Service:
         return True
 
     def _run_api(self, job, case, meta, revision):
+        key = None
         try:
             if meta.get("execution_mode") != "api":
                 self.jobs.finish(job, "stale", error="joint_ai_request_changed")
                 return
             cached = self.jobs.cached_call(job)
-            key = None
             if cached is None:
                 current = self._current(job["incident_id"], revision)
                 if (current is None or current["preview_key"] != job["cache_key"]
@@ -436,7 +447,10 @@ class Service:
             self.jobs.finish(job, "review", error="invalid_analysis_record")
         except BudgetExceeded:
             self.jobs.finish(job, "budget_exhausted", error="budget_exhausted")
-        except (APIError, CallUncertain):
+        except (APIError, CallUncertain) as exc:
+            if str(exc) in ("http_401", "http_403"):
+                from .ai_policy import reject_key
+                reject_key(self.ssh_service, key)
             self.jobs.finish(job, "uncertain", error="provider_outcome_unknown")
         except Exception:
             # A saved receipt is retained in the owner for local revalidation;

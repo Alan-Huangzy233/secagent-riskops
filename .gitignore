@@ -47,3 +47,7 @@ __pycache__/
 venv/
 build/
 dist/
+
+# Locked browser acceptance dependencies and local Chromium
+/tools/browser/node_modules/
+/.browsers/

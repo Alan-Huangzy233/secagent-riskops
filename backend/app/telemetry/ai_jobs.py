@@ -183,7 +183,7 @@ class Jobs:
                 or owner.path.resolve() != owner.path):
             raise ValueError("shared_budget_owner_unavailable")
         meta = dict(db.execute("SELECT name,value FROM ai_meta WHERE name IN "
-                               "('alias_secret','total_limit','daily_limit','halted')"))
+                               "('alias_secret','total_limit','daily_limit','halted','budget_period')"))
         try:
             total, daily = int(meta["total_limit"]), int(meta["daily_limit"])
             if (str(total) != meta["total_limit"] or str(daily) != meta["daily_limit"]
@@ -194,7 +194,9 @@ class Jobs:
                 raise ValueError
         except (KeyError, TypeError, ValueError):
             raise ValueError("shared_budget_not_configured") from None
-        return {"version": 1, "path": str(owner.path), "device": info.st_dev,
+        if meta.get("budget_period", "lifetime") not in ("lifetime", "monthly"):
+            raise ValueError("shared_budget_not_configured")
+        return {"version": 2 if meta.get("budget_period") == "monthly" else 1, "path": str(owner.path), "device": info.st_dev,
                 "inode": info.st_ino, "alias_sha256": hashlib.sha256(alias).hexdigest(),
                 "total_limit": total, "daily_limit": daily}
 
@@ -248,7 +250,7 @@ class Jobs:
         if row is not None and row[0] != canonical(self._owner_binding):
             raise ValueError("shared_budget_owner_mismatch")
         if (db.execute("SELECT 1 FROM ai_calls LIMIT 1").fetchone()
-                or db.execute("SELECT 1 FROM ai_meta WHERE name IN ('total_limit','daily_limit')").fetchone()):
+                or db.execute("SELECT 1 FROM ai_meta WHERE name IN ('total_limit','daily_limit','budget_period')").fetchone()):
             raise ValueError("shared_budget_local_accounting")
         with self._owner_connection():
             pass
@@ -333,7 +335,9 @@ class Jobs:
             return
         with self.accounting(db) as account:
             for job in rows:
-                call = account.execute("SELECT * FROM ai_calls WHERE id=?", (job["call_id"],)).fetchone()
+                # Receipt text may itself be damaged. Only decode it inside
+                # cached_call so a single malformed row cannot abort all claims.
+                call = account.execute("SELECT charged FROM ai_calls WHERE id=?", (job["call_id"],)).fetchone()
                 if call and call["charged"] is not None:
                     state = "recoverable"
                 elif job["state"] == "uncertain":
@@ -353,6 +357,19 @@ class Jobs:
             raise ValueError("invalid analysis recovery selector")
         with self.connection(write=True) as db:
             self._recover(db, max_attempts)
+            # Do not let an interrupted slot block scheduled backups or spend
+            # money on old observations after a key rotation. Never touch a
+            # running job, a submitted attempt or an operator's pending work.
+            if self.queue_kind == "ssh":
+                now = self.clock()
+                expired = db.execute("""SELECT id FROM ai_jobs WHERE state='queued'
+                    AND actor IN ('scheduler:ssh','scheduler:traffic') AND created<?
+                    AND NOT EXISTS (SELECT 1 FROM ai_attempts a JOIN ai_calls c ON a.call_id=c.id
+                                    WHERE a.job_id=ai_jobs.id) LIMIT 100""", (now - 900,)).fetchall()
+                for item in expired:
+                    db.execute("UPDATE ai_jobs SET state='stale',error_code='expired_slot',updated=? WHERE id=?",
+                               (now, item["id"]))
+                    self._audit(db, item["id"], "stale", error_code="expired_slot")
             # A paused caller may settle/display existing paid work without
             # claiming an unpaid queue item or spending another attempt.
             states = "state='recoverable'" if recover_only else "state IN ('queued','recoverable')"
@@ -373,19 +390,22 @@ class Jobs:
                 attempt_count=?,run_id=?,call_id=?,error_code=NULL WHERE id=?""",
                 (token, now + lease_seconds, now, job["attempt_count"], job["run_id"], job["call_id"], job["id"]))
             self._audit(db, job["id"], "claimed", attempt=job["attempt_count"])
-            job.update(state="running", lease_token=token, lease_until=now+lease_seconds)
+            job.update(state="running", lease_token=token, lease_until=now+lease_seconds,
+                       recovering=row["state"] == "recoverable")
             return job
 
     def cached_call(self, job):
         with self.connection() as db:
             Ledger(self, job)._attempt(db)
             with self.accounting(db) as account:
-                row = account.execute("SELECT record FROM ai_calls WHERE id=? AND charged IS NOT NULL",
+                row = account.execute("SELECT CAST(record AS BLOB) FROM ai_calls WHERE id=? AND charged IS NOT NULL",
                                       (job["call_id"],)).fetchone()
                 if row is None:
+                    if job.get("recovering"):
+                        raise InvalidAnalysisReceipt()
                     return None
                 try:
-                    record = json.loads(row[0])
+                    record = json.loads(row[0].decode("utf-8") if row[0] is not None else None)
                     if type(record) is not dict:
                         raise ValueError
                 except (ValueError, TypeError, RecursionError):
@@ -447,12 +467,20 @@ class Jobs:
                 raise ValueError("analysis is still running")
             self._audit(db, job_id, "reviewed", actor=actor, verdict=verdict, note=note)
 
-    def set_budget(self, total: int, daily: int):
+    def set_budget(self, total: int, daily: int, *, monthly=False):
         if self.budget_owner is not None:
             raise ValueError("shared_budget_owner_controls_limits")
-        if type(total) is not int or type(daily) is not int or not 0 < daily <= total <= 2**63 - 1:
+        if type(monthly) is not bool or type(total) is not int or type(daily) is not int or not 0 < daily <= total <= 2**63 - 1:
             raise ValueError("positive daily budget must not exceed total budget")
         with self.connection(write=True) as db:
+            period = "monthly" if monthly else "lifetime"
+            existing = db.execute("SELECT value FROM ai_meta WHERE name='budget_period'").fetchone()
+            if ((existing and existing[0] != period) or (monthly and not existing and (
+                    db.execute("SELECT 1 FROM ai_meta WHERE name IN ('total_limit','daily_limit')").fetchone()
+                    or db.execute("SELECT 1 FROM ai_calls LIMIT 1").fetchone()))):
+                raise ValueError("existing analysis budget period changed")
+            if monthly:
+                db.execute("INSERT OR IGNORE INTO ai_meta VALUES('budget_period','monthly')")
             for name, value in (("total_limit", total), ("daily_limit", daily)):
                 db.execute("INSERT OR IGNORE INTO ai_meta VALUES(?,?)", (name, str(value)))
                 if db.execute("SELECT value FROM ai_meta WHERE name=?", (name,)).fetchone()[0] != str(value):
@@ -469,14 +497,26 @@ class Jobs:
     def _budget(self, db, now):
         day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
         meta = {r["name"]: r["value"] for r in db.execute(
-                "SELECT name,value FROM ai_meta WHERE name IN ('total_limit','daily_limit','halted')")}
-        charged, reserved, uncertain = db.execute("""SELECT coalesce(sum(charged),0),
-                coalesce(sum(CASE WHEN charged IS NULL THEN reserved ELSE 0 END),0),
-                coalesce(sum(CASE WHEN charged IS NULL THEN 1 ELSE 0 END),0) FROM ai_calls""").fetchone()
+                "SELECT name,value FROM ai_meta WHERE name IN ('total_limit','daily_limit','halted','budget_period')")}
+        charged, reserved, uncertain = _period_totals(db, meta, day)
         today = db.execute("SELECT coalesce(sum(coalesce(charged,reserved)),0) FROM ai_calls WHERE day=?", (day,)).fetchone()[0]
-        return {"total_usd": int(meta.get("total_limit", 0))/1e6, "daily_usd": int(meta.get("daily_limit", 0))/1e6,
+        return {**({"period": "monthly", "month": day[:7]} if meta.get("budget_period") == "monthly" else {}),
+                "total_usd": int(meta.get("total_limit", 0))/1e6, "daily_usd": int(meta.get("daily_limit", 0))/1e6,
                 "charged_usd": charged/1e6, "reserved_usd": reserved/1e6, "today_committed_usd": today/1e6,
                 "unresolved_calls": uncertain, "halted": meta.get("halted") == "1"}
+
+
+def _period_totals(db, meta, day):
+    # Attribute a charge to its original UTC reservation day, even on late settlement.
+    period = meta.get("budget_period", "lifetime")
+    if period not in ("lifetime", "monthly"):
+        raise ValueError("invalid_budget_period")
+    where = " WHERE day>=? AND day<=?" if period == "monthly" else ""
+    params = (day[:7] + "-01", day[:7] + "-31") if where else ()
+    return db.execute("""SELECT coalesce(sum(charged),0),
+           coalesce(sum(CASE WHEN charged IS NULL THEN reserved ELSE 0 END),0),
+           coalesce(sum(CASE WHEN charged IS NULL THEN 1 ELSE 0 END),0)
+           FROM ai_calls""" + where, params).fetchone()
 
 
 class Ledger:
@@ -486,8 +526,9 @@ class Ledger:
     held. Recovery takes that same lock and consults the owner before retrying.
     No cross-database commit is needed: only the owner stores financial state.
     """
-    def __init__(self, jobs: Jobs, job: dict):
+    def __init__(self, jobs: Jobs, job: dict, *, before_reserve=None):
         self.jobs, self.job = jobs, dict(job)
+        self.before_reserve = before_reserve
 
     def _attempt(self, db, *, active=False):
         job = self.job
@@ -509,6 +550,8 @@ class Ledger:
         self._call(call_id)
         if type(amount) is not int or not 0 < amount <= 2**63 - 1:
             raise ValueError("invalid analysis reservation")
+        if self.before_reserve is not None:
+            self.before_reserve()  # No ledger write lock during telemetry reads.
         with self.jobs.connection(write=True) as db:
             self._attempt(db)
             with self.jobs.accounting(db, write=True) as account:
@@ -523,10 +566,12 @@ class Ledger:
                 now = (self.jobs.budget_owner or self.jobs).clock()
                 day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
                 meta = dict(account.execute("SELECT name,value FROM ai_meta "
-                                             "WHERE name IN ('total_limit','daily_limit','halted')"))
-                total = account.execute("SELECT coalesce(sum(coalesce(charged,reserved)),0) FROM ai_calls").fetchone()[0]
+                                             "WHERE name IN ('total_limit','daily_limit','halted','budget_period')"))
+                spent, held, _ = _period_totals(account, meta, day)
+                total = spent + held
                 today = account.execute("SELECT coalesce(sum(coalesce(charged,reserved)),0) FROM ai_calls WHERE day=?", (day,)).fetchone()[0]
-                if (meta.get("halted") == "1" or total + amount > int(meta.get("total_limit", 0))
+                if (account.execute("SELECT 1 FROM ai_meta WHERE name IN ('payments_paused','credential_rejected')").fetchone()
+                        or meta.get("halted") == "1" or total + amount > int(meta.get("total_limit", 0))
                         or today + amount > int(meta.get("daily_limit", 0))):
                     raise BudgetExceeded("analysis total or daily budget exhausted")
                 account.execute("INSERT INTO ai_calls VALUES(?,?,?,NULL,'reserved',NULL,NULL)", (call_id, day, amount))

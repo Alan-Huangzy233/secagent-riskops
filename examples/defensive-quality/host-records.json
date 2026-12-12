@@ -1,0 +1,17 @@
+[
+  {
+    "source_id": "linux-fixture",
+    "event_id": "local-observation-1",
+    "raw": {
+      "version": 1,
+      "event_ts": 1775001600,
+      "actor": "authored-actor",
+      "actor_uid": 1020,
+      "target": "authored-target",
+      "action": "group_member_added",
+      "group": "wheel",
+      "result": "success",
+      "change_id": "unmatched-example"
+    }
+  }
+]

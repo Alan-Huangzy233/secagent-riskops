@@ -41,9 +41,9 @@ class Prices(BaseModel):
 class APIConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     provider: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")
-    api_format: Literal["openai-responses", "openai-chat"]
+    api_format: Literal["openai-responses", "openai-chat", "anthropic-messages"]
     endpoint: str
-    model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$")
+    model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,159}$")
     key_name: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,79}$")
     effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
     thinking: Literal["enabled", "disabled"] | None = None
@@ -60,6 +60,8 @@ class APIConfig(BaseModel):
                 or endpoint.password is not None or endpoint.query or endpoint.fragment
                 or not endpoint.path or any(c.isspace() for c in self.endpoint)):
             raise ValueError("endpoint must be an explicit HTTPS URL without credentials, query, or fragment")
+        if self.api_format == "anthropic-messages" and self.effort is not None:
+            raise ValueError("omit reasoning effort for the Messages adapter")
         if self.thinking is not None and self.api_format != "openai-chat":
             raise ValueError("thinking is supported only for the chat adapter")
         if self.thinking == "disabled" and self.effort is not None:
@@ -75,6 +77,12 @@ class APIConfig(BaseModel):
         mode = f"thinking {self.thinking}" if self.thinking else "default thinking"
         return f"{self.provider}/{self.model}, {mode}, effort {self.effort or 'default'}"
 
+    def headers(self, key: str) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_format == "anthropic-messages":
+            return {**headers, "x-api-key": key, "anthropic-version": "2026-10-21"}
+        return {**headers, "Authorization": f"Bearer {key}"}
+
     def request(self, case: dict) -> dict:
         version, system, schema = protocol(case)
         user = render(case)
@@ -85,6 +93,11 @@ class APIConfig(BaseModel):
                         text={"format": {"type": "json_schema", "name": "triage", "strict": True, "schema": schema}})
             if self.effort:
                 body["reasoning"] = {"effort": self.effort}
+        elif self.api_format == "anthropic-messages":
+            # Each system prompt includes the precise JSON schema. No tools,
+            # prefills, or model-specific sampling parameters are required.
+            body.update(max_tokens=self.max_output_tokens, system=system, service_tier="standard_only",
+                        messages=[{"role": "user", "content": user}])
         else:
             body.update(max_tokens=self.max_output_tokens, messages=[{"role": "user", "content": user}])
             body["messages"].insert(0, {"role": "system", "content": system})
@@ -111,7 +124,11 @@ class APIConfig(BaseModel):
                           + self.max_output_tokens * self.prices.output) / 1_000_000)
 
 
-def protocol(case: dict) -> tuple[int, str, dict]:
+def protocol(case: dict) -> tuple[int | str, str, dict]:
+    if case.get("dossier_version") == "traffic-v1":
+        from ..telemetry import traffic_review
+        traffic_review.validate_case(case)
+        return traffic_review.VERSION, traffic_review.SYSTEM, traffic_review.SCHEMA
     if "dossier_version" not in case:
         return FORMAT_VERSION, SYSTEM, SCHEMA
     triage_evidence.Dossier.model_validate(case)
@@ -154,8 +171,26 @@ def normalize(config: APIConfig, payload: dict) -> tuple[str, str, str, dict]:
         stop = payload.get("status")
         text = "".join(block["text"] for item in payload["output"] if item.get("type") == "message"
                        for block in item["content"] if block.get("type") == "output_text")
-        accepted = stop == "completed"
+        accepted = stop == "completed" and not any(
+            block.get("type") == "refusal" for item in payload["output"] if item.get("type") == "message"
+            for block in item["content"])
         inputs -= cached + written
+    elif config.api_format == "anthropic-messages":
+        # Messages reports ordinary input independently of cache reads and
+        # writes. Never subtract cached tokens from the ordinary input count.
+        if usage.get("service_tier", "standard") != "standard":
+            raise APIError("unpriced_service_tier")
+        inputs, outputs = _count(usage, "input_tokens"), _count(usage, "output_tokens")
+        cached = _count(usage, "cache_read_input_tokens", optional=True)
+        written = _count(usage, "cache_creation_input_tokens", optional=True)
+        stop = payload.get("stop_reason")
+        blocks = payload.get("content")
+        accepted = (stop == "end_turn" and payload.get("role") == "assistant"
+                    and payload.get("type") == "message" and isinstance(blocks, list)
+                    and all(isinstance(block, dict) and block.get("type") in ("text", "thinking", "redacted_thinking")
+                            for block in blocks))
+        texts = [block.get("text") for block in blocks if block["type"] == "text"] if accepted else []
+        text = texts[0] if len(texts) == 1 and isinstance(texts[0], str) else ""
     else:
         inputs, outputs = _count(usage, "prompt_tokens"), _count(usage, "completion_tokens")
         cached = _count(usage, "prompt_cache_hit_tokens") if "prompt_cache_hit_tokens" in usage else _count(
@@ -166,7 +201,9 @@ def normalize(config: APIConfig, payload: dict) -> tuple[str, str, str, dict]:
             raise APIError("invalid_choices")
         stop = choices[0].get("finish_reason")
         text = choices[0]["message"].get("content") or ""
-        accepted = stop == "stop" and not choices[0]["message"].get("refusal")
+        message = choices[0]["message"]
+        accepted = (stop == "stop" and message.get("role", "assistant") == "assistant"
+                    and not any(message.get(field) for field in ("refusal", "tool_calls", "function_call")))
         inputs -= cached
     if inputs < 0 or reasoning > outputs:
         raise APIError("invalid_usage")
@@ -230,7 +267,7 @@ class APITriage:
     def _send(self, body: dict) -> dict:
         import httpx
 
-        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}
+        headers = self.config.headers(self._api_key)
         try:
             with httpx.Client(timeout=180, trust_env=False, follow_redirects=False, transport=self.transport) as client:
                 with client.stream("POST", self.config.endpoint, json=body, headers=headers) as response:
@@ -257,8 +294,11 @@ class APITriage:
             payload = self._send(config.request(case))
             served, stop, text, usage = normalize(config, payload)
             details = None
-            if protocol(case)[0] == triage_evidence.VERSION:
-                verdict, details = triage_evidence.validate(text, case)
+            version = protocol(case)[0]
+            if version in (triage_evidence.VERSION, "traffic-v1"):
+                from ..telemetry import traffic_review
+                validator = traffic_review if version == "traffic-v1" else triage_evidence
+                verdict, details = validator.validate(text, case)
                 validation = details["reasons"][0]["code"] if details["reasons"] else "valid"
             else:
                 verdict, validation = validate_verdict(text, case)

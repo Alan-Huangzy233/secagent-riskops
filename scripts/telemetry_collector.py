@@ -42,6 +42,57 @@ SOURCE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 class CollectorError(Exception):
     """A public, non-sensitive reason code; never include command output."""
 
+    def __init__(self, code, *, status=None):
+        super().__init__(code)
+        if code == "http_rejected":
+            self.category = {409: "http_409", 422: "http_422", 429: "http_429",
+                             503: "http_503"}.get(status, "http_other")
+        elif code in ("invalid_ack", "invalid_network_ack"):
+            self.category = "invalid_ack"
+        elif code in ("http_timeout", "run_deadline"):
+            self.category = "timeout"
+        else:
+            self.category = "connection_failed"
+
+
+class DeliveryStats:
+    """Run-local counters. An accepted page can be delayed and degraded at once."""
+
+    def __init__(self):
+        self.counts = dict(upload_failures=0, accepted=0, accepted_degraded=0, delayed_batches=0,
+                           gap_reports=0, retry_successes=0)
+        self.category = "not_sent"
+        self.seconds = 0.0
+
+    def upload(self, send, config, token, body, timeout, validate, *, retry, degraded, behind, gap):
+        started = time.monotonic()
+        try:
+            try:
+                ack = send(config["endpoint"], token, body, timeout)
+            finally:
+                self.seconds += time.monotonic() - started
+            validate(ack, body)
+        except CollectorError as exc:
+            self.counts["upload_failures"] += 1
+            self.category = exc.category
+            raise
+        self.category = "accepted"
+        self.counts["accepted"] += 1
+        self.counts["accepted_degraded"] += int(bool(degraded))
+        self.counts["retry_successes"] += int(retry)
+        self.counts["gap_reports"] += int(bool(gap))
+        try:
+            stamp = (body["collected_at_us"] / 1e6 if "collected_at_us" in body
+                     else datetime.fromisoformat(body["collected_at"].replace("Z", "+00:00")).timestamp())
+            late = ack.get("received_at_us", time.time_ns() // 1000) / 1e6 - stamp > 120
+        except (KeyError, ValueError, TypeError, AttributeError, OverflowError, OSError):
+            late = False  # Diagnostics must never invalidate a durable ACK.
+        self.counts["delayed_batches"] += int(bool(behind or late))
+        return ack
+
+    def summary(self):
+        return dict(self.counts, category=self.category, upload_ms=round(self.seconds * 1000))
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -302,6 +353,13 @@ class NoRedirect(HTTPRedirectHandler):
         return None  # Never forward a source credential to a redirected host.
 
 
+def _distinct_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate confirmation field")
+    return value
+
+
 def post_batch(endpoint: str, token: str, body: dict, timeout: int) -> dict:
     request = Request(endpoint, data=encode(body), method="POST",
                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
@@ -313,13 +371,17 @@ def post_batch(endpoint: str, token: str, body: dict, timeout: int) -> dict:
         opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=context))
         with opener.open(request, timeout=timeout) as response:
             if not 200 <= response.status < 300:
-                raise CollectorError("http_rejected")
+                raise CollectorError("http_rejected", status=response.status)
             payload = response.read(65537)
             if len(payload) > 65536:
                 raise CollectorError("invalid_ack")
-            return json.loads(payload)
-    except HTTPError:
-        raise CollectorError("http_rejected") from None
+            ack = json.loads(payload, object_pairs_hook=_distinct_fields)
+            if not isinstance(ack, dict):
+                raise CollectorError("invalid_ack")
+            return ack
+    except HTTPError as exc:
+        exc.close()
+        raise CollectorError("http_rejected", status=exc.code) from None
     except (URLError, TimeoutError, OSError, HTTPException) as exc:
         reason = exc.reason if isinstance(exc, URLError) else exc
         if isinstance(reason, TimeoutError):
@@ -329,7 +391,7 @@ def post_batch(endpoint: str, token: str, body: dict, timeout: int) -> dict:
         else:
             code = "http_unavailable"
         raise CollectorError(code) from None
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         raise CollectorError("invalid_ack") from None
 
 
@@ -369,13 +431,19 @@ def build_pending(source: dict, cursor: str | None, fetch: Callable, timeout: in
     return {"version": 1, "body": body, "next_cursor": next_cursor, "source_error": source_error}
 
 
+def _validate_ack(ack, body):
+    if not isinstance(ack, dict) or ack.get("durable") is not True or ack.get("batch_id") != body["batch_id"]:
+        raise CollectorError("invalid_ack")
+
+
 def collect_page(config: dict, source: dict, fetch: Callable = ssh_export,
-                 send: Callable = post_batch) -> dict:
+                 send: Callable = post_batch, *, stats=None) -> dict:
     directory = Path(config["state_dir"])
     sid = source["id"]
     state_path = directory / (sid + ".state.json")
     pending_path = directory / (sid + ".pending.json")
-    if pending_path.exists():
+    retry = pending_path.exists()
+    if retry:
         pending = read_json(pending_path, "invalid_spool")
     else:
         state = read_json(state_path, "invalid_cursor_state") if state_path.exists() else {"cursor": None}
@@ -401,36 +469,38 @@ def collect_page(config: dict, source: dict, fetch: Callable = ssh_export,
             or (body["records"] and body["records"][-1].get("event_id") != next_cursor)
             or len(encode(body)) > MAX_BATCH_BYTES):
         raise CollectorError("invalid_spool")
-    ack = send(config["endpoint"], source["token"], body, config["http_timeout_seconds"])
-    if not isinstance(ack, dict) or ack.get("durable") is not True or ack.get("batch_id") != body["batch_id"]:
-        raise CollectorError("invalid_ack")
+    codes = [item.get("code") for item in body.get("reports", []) if isinstance(item, dict)]
+    behind = any(c in MORE_WAITING for c in codes)
+    (stats or DeliveryStats()).upload(
+        send, config, source["token"], body, config["http_timeout_seconds"], _validate_ack, retry=retry,
+        degraded=pending.get("source_error") or "retention_gap" in codes or "message_truncated" in codes,
+        behind=behind, gap="retention_gap" in codes or "coverage_start" in codes)
     # Commit the cursor first. A crash before deleting the pending file safely
     # resends the identical batch; both server deduplication and this commit are
     # idempotent. A 2xx response alone never advances a cursor.
     atomic_write(state_path, {"cursor": next_cursor, "last_ack_at": utc_now()})
     pending_path.unlink()
     fsync_directory(directory)
-    codes = [item.get("code") for item in body.get("reports", []) if isinstance(item, dict)]
     return {"source_id": sid, "status": "source_error" if pending.get("source_error") else "acknowledged",
             "code": pending.get("source_error"), "records": len(body["records"]),
             "report_codes": codes, "more": not pending.get("source_error") and any(c in MORE_WAITING for c in codes)}
 
 
 def collect_source(config: dict, source: dict, fetch: Callable = ssh_export,
-                   send: Callable = post_batch, clock: Callable[[], float] = time.monotonic) -> dict:
+                   send: Callable = post_batch, clock: Callable[[], float] = time.monotonic, *, stats=None) -> dict:
     """Collect one page, then keep going while pages come back full, within the run's bounds.
 
     Every page is its own spool -> durable ACK -> cursor commit, so stopping
     anywhere (a limit, an error, a crash) loses nothing.
     """
     started = clock()
-    page = collect_page(config, source, fetch, send)
+    page = collect_page(config, source, fetch, send, stats=stats)
     pages, records, codes = 1, page["records"], list(page["report_codes"])
     status, code = page["status"], page["code"]
     while (page["more"] and pages < config["max_pages_per_run"]
            and clock() - started < config["max_seconds_per_source"]):
         try:
-            page = collect_page(config, source, fetch, send)
+            page = collect_page(config, source, fetch, send, stats=stats)
         except CollectorError as exc:
             status, code, page = "error", str(exc), {"more": True}
             break
@@ -439,7 +509,7 @@ def collect_source(config: dict, source: dict, fetch: Callable = ssh_export,
         codes += page["report_codes"]
         status, code = page["status"], page["code"]
     return {"source_id": source["id"], "status": status, "code": code, "records": records, "pages": pages,
-            "caught_up": not page["more"], "report_codes": sorted(set(codes))}
+            "caught_up": status == "acknowledged" and not page["more"], "report_codes": sorted(set(codes))}
 
 
 def run_once(config: dict, fetch: Callable = ssh_export, send: Callable = post_batch) -> list[dict]:
@@ -447,12 +517,15 @@ def run_once(config: dict, fetch: Callable = ssh_export, send: Callable = post_b
     with collector_lock(Path(config["state_dir"])):
         for source in config["sources"]:
             started = time.monotonic()
+            stats = DeliveryStats()
             try:
-                results.append(collect_source(config, source, fetch, send))
+                results.append(collect_source(config, source, fetch, send, stats=stats))
             except CollectorError as exc:
                 results.append({"source_id": source["id"], "status": "error", "code": str(exc)})
             except OSError:
                 results.append({"source_id": source["id"], "status": "error", "code": "local_storage_failed"})
+            results[-1].setdefault("caught_up", False)
+            results[-1]["delivery"] = stats.summary()
             results[-1]["duration_ms"] = round((time.monotonic() - started) * 1000)
     return results
 

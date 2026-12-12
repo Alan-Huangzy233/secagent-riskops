@@ -64,6 +64,9 @@ def request(config: APIConfig, case: dict) -> dict:
                                       "schema": json.loads(joint_triage.canonical(joint_triage.SCHEMA))}})
         if config.effort:
             body["reasoning"] = {"effort": config.effort}
+    elif config.api_format == "anthropic-messages":
+        body.update(max_tokens=config.max_output_tokens, system=joint_triage.SYSTEM, service_tier="standard_only",
+                    messages=[{"role": "user", "content": text}])
     else:
         body.update(max_tokens=config.max_output_tokens,
                     messages=[{"role": "system", "content": joint_triage.SYSTEM},
@@ -98,6 +101,8 @@ def _billing(config, payload):
     # These placeholders are never validated or returned as model advice.
     if config.api_format == "openai-responses":
         usage_payload = {**payload, "status": "completed", "output": []}
+    elif config.api_format == "anthropic-messages":
+        usage_payload = {**payload, "stop_reason": "end_turn", "content": []}
     else:
         usage_payload = {**payload, "choices": [{"finish_reason": "stop", "message": {"content": ""}}]}
     served, _, _, usage = normalize(config, usage_payload)
@@ -160,7 +165,7 @@ class JointAPITriage:
     def _send(self, body):
         import httpx
 
-        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}
+        headers = self.config.headers(self._api_key)
         try:
             with httpx.Client(timeout=180, trust_env=False, follow_redirects=False, transport=self.transport) as client:
                 with client.stream("POST", self.config.endpoint, json=body, headers=headers) as response:

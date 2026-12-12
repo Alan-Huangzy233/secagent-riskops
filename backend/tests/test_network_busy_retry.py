@@ -45,13 +45,15 @@ def test_busy_api_preserves_original_pending_and_cursor_until_durable_retry(conf
             if response.status_code != 200:
                 assert response.status_code == 503 and response.json()['detail'] == 'network_storage_busy'
                 assert 'durable' not in response.json()
-                raise collector.CollectorError('http_rejected')
+                raise collector.CollectorError('http_rejected', status=response.status_code)
             validate_ack(response.json(), batch)
             return response.json()
 
         try:
             result = collector.run_once(cc, fetch=lambda *_: encode(body), send=send)
             assert result['status'] == 'error' and statuses == [503]
+            assert result['delivery']['category'] == 'http_503'
+            assert result['delivery']['upload_failures'] == 1
             pending = tmp_path / 'state/network.pending.json'
             state = tmp_path / 'state/network.state.json'
             original = pending.read_bytes()

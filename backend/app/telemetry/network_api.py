@@ -8,6 +8,8 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
 
+from . import capacity
+from .network_classify import with_protocols
 from .network_protocol import MAX_BATCH_BYTES, decode, validate_batch
 from .network_store import NetworkStoreError
 from .network_search import NetworkSearchInvalid, NetworkSearchUnavailable, search_events
@@ -71,8 +73,10 @@ def register_routes(application, operator):
         if not any(source.id == source_id for source in config.sources):
             raise HTTPException(404, "Network source is not configured")
         try:
-            return request.app.state.network_store.page(source_id, after=after, limit=limit,
-                snapshot=snapshot, batches=request.url.path.endswith("/batches"))
+            batches = request.url.path.endswith("/batches")
+            result = request.app.state.network_store.page(source_id, after=after, limit=limit,
+                                                          snapshot=snapshot, batches=batches)
+            return result if batches else with_protocols(result)
         except Exception:
             raise HTTPException(503, "Network evidence unavailable") from None
 
@@ -82,13 +86,15 @@ def register_routes(application, operator):
                      start: str = Query(min_length=1, max_length=64),
                      end: str = Query(min_length=1, max_length=64),
                      limit: int = Query(50, ge=1, le=100),
+                     protocol: str | None = Query(None, min_length=1, max_length=16),
                      cursor: str | None = Query(None, min_length=1, max_length=2048)):
         config = enabled(request)
         if not any(source.id == source_id for source in config.sources):
             raise HTTPException(404, "Network source is not configured")
         try:
-            return search_events(request.app.state.network_store, source_id=source_id,
-                                 ip=ip, start=start, end=end, limit=limit, cursor=cursor)
+            result = search_events(request.app.state.network_store, source_id=source_id, ip=ip,
+                                   start=start, end=end, protocol=protocol, limit=limit, cursor=cursor)
+            return with_protocols(result)
         except NetworkSearchInvalid:
             raise HTTPException(422, "invalid_network_search") from None
         except NetworkSearchUnavailable:
@@ -129,8 +135,10 @@ def register_routes(application, operator):
         if request.app.state.config.network_ingest is None:
             return {"enabled": False}
         try:
+            usage = request.app.state.network_store.status()
             return {"enabled": True, "analysis_enabled": True,
-                    **request.app.state.network_store.status(), "sources": source_status(request),
+                    **usage, "forecast": capacity.overview(request.app.state.store, usage, time.time()),
+                    "sources": source_status(request),
                     "analysis": request.app.state.network_store.analysis_status()}
         except Exception:
             raise HTTPException(503, "Network storage status unavailable") from None
@@ -172,4 +180,4 @@ def register_routes(application, operator):
             raise HTTPException(503, "Network evidence unavailable") from None
         if result is None:
             raise HTTPException(404, "Network incident revision not found")
-        return result
+        return with_protocols(result)

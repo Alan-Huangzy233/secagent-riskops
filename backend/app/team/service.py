@@ -1,0 +1,150 @@
+"""Explicit resource matrix and adapters used by both the SOC and collaboration UI."""
+
+from __future__ import annotations
+
+from ..investigation import cases, search
+from ..investigation.access import Rejected
+from . import audit, evidence, migration, plans
+from .base import metadata, require, transaction
+from .identity import (
+    Account,
+    ChangePassword,
+    Command,
+    Confirm,
+    Directory,
+    Login,
+    Revoke,
+)
+
+# (strict input, required operation, fresh passphrase). Read-only POST routes keep
+# sensitive filters and object IDs out of URLs and server access logs.
+POST = {
+    "login": (Login, None, False),
+    "logout": (Command, None, False),
+    "sessions/revoke": (Revoke, None, True),
+    "passphrase": (ChangePassword, None, True),
+    "accounts": (Account, "accounts", True),
+    "settings": (evidence.Setting, "settings", True),
+    "cases/export": (evidence.ExportCase, "cases.export", True),
+    "plans/preview": (plans.Preview, "request", False),
+    "plans/submit": (plans.Apply, "request", True),
+    "plans/list": (plans.Page, "decisions", False),
+    "plans/read": (plans.Select, "decisions", False),
+    "plans/decide": (plans.Decide, "decisions", True),
+    "audit/trace": (plans.Select, "audit", False),
+    "audit/export": (Confirm, "audit.export", True),
+}
+GET = {
+    "me": None,
+    "accounts": "accounts",
+    "settings": "settings",
+    "budget": "budget",
+    "audit/anchor": "audit.export",
+}
+
+
+class Team:
+    review_schema = evidence.Review
+
+    def __init__(self, site, config):
+        self.site = site
+        self.auth = Directory(site, migration.keys(config))
+
+    def session(self, request):
+        with transaction(self.site) as db:
+            p = self.auth.check(db, request.state.actor.session)
+            migration._archives(self.site, metadata(db, self.site))
+            return self.auth.viewer(p), self.auth.csrf(p.session)
+
+    def _validate(self, db, viewer):
+        current = self.auth.check(db, viewer.session)
+        require(self.auth.viewer(current) == viewer, "login", 401)
+        return current
+
+    def recent(self, state, viewer):
+        with transaction(self.site) as db:
+            self._validate(db, viewer)
+            return evidence.recent(db, self.site, state, viewer)
+
+    def search(self, state, viewer, command):
+        result = search.search(state, viewer, command)
+        with transaction(self.site) as db:
+            self._validate(db, viewer)
+        return result
+
+    def detail(self, state, viewer, command):
+        result = cases.detail(state, viewer, command)
+        with transaction(self.site) as db:
+            self._validate(db, viewer)
+            evidence.history(db, self.site, state, viewer, result)
+        return result
+
+    def review(self, state, viewer, command):
+        with transaction(self.site) as db:
+            p = self._validate(db, viewer)
+        return self.auth.sensitive(
+            p,
+            command,
+            "review",
+            lambda db, a, c: evidence.review(
+                db, self.site, state, a, self.auth.viewer(a), c
+            ),
+        )
+
+    def get(self, actor, resource):
+        if resource == "me":
+            return self.auth.me(actor)
+        if resource == "accounts":
+            return self.auth.accounts(actor)
+        with transaction(self.site) as db:
+            self.auth.check(db, actor.session).need(GET[resource])
+            if resource == "settings":
+                return evidence.visible_settings(db, self.site)
+            if resource == "budget":
+                return evidence.budget(db, self.site)
+            if resource == "audit/anchor":
+                return audit.anchor(db, self.site)
+        raise Rejected()
+
+    def post(self, state, actor, resource, command):
+        _, permission, fresh = POST[resource]
+        if resource == "logout":
+            return self.auth.logout(actor)
+        if permission:
+            actor.need(permission)
+
+        def run(db, a, c):
+            site = self.site
+            if resource == "settings":
+                return evidence.configure(db, site, a, c)
+            if resource == "audit/export":
+                a.need("audit.export")
+                audit.record(db, site, a, "audit.exported", reason="independent_check")
+                return dict(events=audit.export(db, site))
+            viewer = self.auth.viewer(a)
+            if resource == "cases/export":
+                return evidence.export_case(db, site, state, a, viewer, c)
+            if resource == "plans/preview":
+                return plans.preview(db, site, state, a, viewer, c)
+            fn = {
+                "plans/submit": plans.submit,
+                "plans/list": plans.listing,
+                "plans/read": plans.read,
+                "plans/decide": plans.decide,
+                "audit/trace": plans.trace,
+            }.get(resource)
+            if fn:
+                return fn(db, site, state, self.auth.enrolled, a, viewer, c)
+            raise Rejected()
+
+        if fresh:
+            handler = {
+                "sessions/revoke": self.auth.revoke,
+                "passphrase": self.auth.change,
+                "accounts": self.auth.change,
+            }.get(resource, run)
+            return self.auth.sensitive(actor, command, permission, handler)
+        with transaction(self.site, write=resource != "plans/preview") as db:
+            current = self.auth.check(db, actor.session)
+            current.need(permission)
+            return run(db, current, command)

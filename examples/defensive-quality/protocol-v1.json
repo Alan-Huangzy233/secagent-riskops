@@ -1,0 +1,55 @@
+{
+  "version": "defensive-quality-v1",
+  "positive": "analyst_review_required",
+  "negative": "no_escalation_expected",
+  "days": {"development": 10, "holdout": 14},
+  "seeds": {"development": 693541, "holdout": 867214},
+  "families": {
+    "development": {
+      "credential_transition": "ssh",
+      "many_user_errors": "ssh",
+      "browser_navigation": "http",
+      "repeated_denials": "http",
+      "single_edge_sweep": "network",
+      "sudo_membership": "linux"
+    },
+    "holdout": {
+      "mapped_realm": "ssh",
+      "shift_boundary": "ssh",
+      "reordered_session": "ssh",
+      "portal_limits": "http",
+      "inventory_paths": "http",
+      "edge_convergence": "network",
+      "second_boot": "network",
+      "delegated_membership": "linux"
+    }
+  },
+  "controls_only": {
+    "development": {"normal_operator": "ssh", "non_privileged_group": "linux"},
+    "holdout": {
+      "service_account_retry": "ssh",
+      "shared_egress": "ssh",
+      "missing_fields": "linux",
+      "duplicate_delivery": "network",
+      "clock_discontinuity": "network",
+      "short_peak": "http"
+    }
+  },
+  "gate": {
+    "minimum_holdout_recall": 0.78,
+    "minimum_precision": 0.85,
+    "minimum_recall_gain": 0.2,
+    "maximum_mean_false_positives_per_day": 1.0,
+    "maximum_mean_reviews_per_day": 10.0,
+    "minimum_blindspot_family_recall": 0.6,
+    "maximum_auto_actions": 0,
+    "maximum_validated_error_downgrades": 0,
+    "minimum_original_week_recall_gain": 0.1,
+    "maximum_original_week_mean_false_positives_per_day": 2.0,
+    "maximum_original_week_mean_reviews_per_day": 14.0
+  },
+  "evaluation_unit": "one isolated case per family, condition and synthetic day, collapse repeated observations into one review",
+  "uncertainty": "two-sided Wilson 95 percent intervals, report undefined rates as null",
+  "original_week": "Keep every previously surfaced incident. Score supplemental observations as separate review units. Credit at most one episode with at least two records and a strict majority of all unique references, otherwise count a false positive. Report cross-episode mixtures and overlaps separately.",
+  "operational_policy": "Experimental only, disabled by default. Require separate real source validation before considering adoption. AI recommendations never mutate source states or authorize actions."
+}

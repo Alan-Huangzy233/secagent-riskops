@@ -33,20 +33,8 @@ class AuditLog:
         payload: dict[str, Any] | None = None,
     ) -> AuditEvent:
         prev_hash = self._events[-1].entry_hash if self._events else GENESIS
-        recorded_at = _iso(self._clock)
-        event_id = self._ids.next("AUD")
-        body = {
-            "event_id": event_id,
-            "event_type": event_type,
-            "actor": actor,
-            "flow_id": flow_id,
-            "subject_ref": subject_ref,
-            "payload": payload or {},
-            "recorded_at": recorded_at,
-            "prev_hash": prev_hash,
-        }
-        entry_hash = content_hash(canonical_json(body).encode("utf-8"))
-        event = AuditEvent(**body, entry_hash=entry_hash)
+        event = make_event(prev_hash, _iso(self._clock), self._ids.next("AUD"),
+                           event_type, actor, flow_id, subject_ref, payload)
         self._events.append(event)
         return event
 
@@ -56,6 +44,23 @@ class AuditLog:
     def verify_chain(self) -> bool:
         """Recompute every entry hash and confirm the chain is intact."""
         return first_break([event.model_dump() for event in self._events]) is None
+
+
+def make_event(prev_hash: str, recorded_at: str, event_id: str,
+               event_type: str, actor: str, flow_id: str | None,
+               subject_ref: str | None, payload: dict[str, Any] | None) -> AuditEvent:
+    """Use the same canonical body for in-memory and transactional audit sinks."""
+    body = {
+        "event_id": event_id,
+        "event_type": event_type,
+        "actor": actor,
+        "flow_id": flow_id,
+        "subject_ref": subject_ref,
+        "payload": payload or {},
+        "recorded_at": recorded_at,
+        "prev_hash": prev_hash,
+    }
+    return AuditEvent(**body, entry_hash=content_hash(canonical_json(body).encode("utf-8")))
 
 
 def first_break(rows: list[dict[str, Any]]) -> int | None:

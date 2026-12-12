@@ -63,7 +63,8 @@ def test_explicit_storage_budget_reaches_the_application_store(tmp_path, monkeyp
                   "token_sha256": "a" * 64}],
         operator_username="operator",
         operator_password_pbkdf2=hash_operator_password("synthetic-budget-test-password"),
-        network_ingest=configuration(tmp_path, max_storage_bytes=budget),
+        network_ingest=configuration(tmp_path, max_storage_bytes=budget,
+                                     max_receipts=10_000_000, max_batches=1_000_000),
     )
     config_path = tmp_path / "synthetic-config.json"
     config_path.write_text(config.model_dump_json())
@@ -74,6 +75,8 @@ def test_explicit_storage_budget_reaches_the_application_store(tmp_path, monkeyp
         assert store.max_storage_bytes == budget
         status = store.status()
         assert status["limits"]["storage_bytes"] == budget
+        assert status["limits"]["events"] == status["limits"]["receipts"] == 10_000_000
+        assert status["limits"]["batches"] == 1_000_000
         with sqlite3.connect(Path(store.path).as_uri() + "?mode=ro", uri=True) as db:
             page_size = db.execute("PRAGMA page_size").fetchone()[0]
         assert status["page_limit"] == (budget // 3 - 65536) // page_size
@@ -141,3 +144,20 @@ def test_expansion_preserves_receipts_and_replay_and_unsafe_lowering_preserves_d
     assert reopened.ingest(pending, profile(), now_us=NOW) == recovered_ack
     assert reopened.ingest(first, profile(), now_us=NOW) == first_ack
     assert saved_database(path) == committed
+
+
+@pytest.mark.parametrize("field,default,maximum", [
+    ("max_receipts", 100_000, 10_000_000),
+    ("max_batches", 10_000, 1_000_000),
+])
+def test_network_row_caps_match_store_and_reject_coercion(tmp_path, field, default, maximum):
+    assert getattr(configuration(tmp_path), field) == default
+    for value in (1, default, maximum - 1, maximum):
+        config = configuration(tmp_path, **{field: value})
+        assert getattr(config, field) == value
+        store = NetworkStore(config.database_path, **{field: value})
+        assert getattr(store, field) == value
+    for value in (0, -1, maximum + 1, True, False, float(maximum), str(maximum), None):
+        with pytest.raises(ValidationError) as error:
+            configuration(tmp_path, **{field: value})
+        assert {item["loc"] for item in error.value.errors()} == {(field,)}

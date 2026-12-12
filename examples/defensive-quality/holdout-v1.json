@@ -1,0 +1,2737 @@
+{
+  "baseline": {
+    "ai": {
+      "auto_actions": 0,
+      "charged_usd": 0,
+      "checked_errors_dismiss": 0,
+      "checked_errors_escalate": 0,
+      "checks": {
+        "abstain": 7,
+        "downgrade_requires_review": 2,
+        "grounded": 12,
+        "superseded": 2,
+        "unsupported": 9
+      },
+      "evidence_insufficient": 0,
+      "exceptions": [
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "9112b4850ddee506671a12ca",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "3e0948ceb9c94691b23c287a",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "c54149ecf21563421b6235f6",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "dismiss",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "3248f43aacdb243f75fed202",
+          "mock_latency_ms": 38,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "7168a9ca8430d5610b1229c1",
+          "mock_latency_ms": 42,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "edf6bc7478ec4045fe15b67f",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "8f2a12512ca0f718ec9e349b",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "155d8393d0a18aec52f8c7d1",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "c150d4bc9a250a630bfd49bf",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "dismiss",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "0cf9490e4f924cfc136b91be",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "25c6a58e358a140bc75b5aa9",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "20e798f5b8eaabeb7c6a89b6",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "5c9103e63bb16b6f12bec3c9",
+          "mock_latency_ms": 30,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "737ed176fac1aae3f36eee86",
+          "mock_latency_ms": 42,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "cc812cb9d7a1a3e7968fe0b2",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "8f74347c27cc36224457e99a",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "d1489afeb016a6077670f894",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "dismiss",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "7c149a58b837ba0b35a45808",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "09bfea7a2d8100a3b783582e",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "83f5e30c5d3481639a2e88c6",
+          "mock_latency_ms": 26,
+          "raw": "escalate",
+          "reason": "superseded",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "dba52c5ea9f8210d4428f20c",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "d0d1381a38790a2d03537ea5",
+          "mock_latency_ms": 26,
+          "raw": "escalate",
+          "reason": "superseded",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "8fef60cd893df411d99e57bc",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "dismiss",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "c704199d4f2b80d967fc0e69",
+          "mock_latency_ms": 34,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "b7a8447e2127aa58d32796e3",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": true
+        }
+      ],
+      "items": 32,
+      "manual_review_retained_positive": 16,
+      "mock_latency_ms_p50": 22.0,
+      "mock_latency_ms_p95": 42,
+      "mock_operator_overrides": 0,
+      "mock_operator_reopens": 6,
+      "mock_operator_resolves_abstention": 20,
+      "raw": {
+        "abstain": 7,
+        "dismiss": 2,
+        "escalate": 23
+      },
+      "raw_errors_dismiss": 1,
+      "raw_errors_escalate": 3,
+      "raw_needs_operator_override": 4,
+      "real_model_calls": 0,
+      "real_operator_decisions": 0,
+      "referred_positive": 28,
+      "validated": {
+        "escalate": 12,
+        "review": 20
+      },
+      "validated_escalated_positive": 12,
+      "wrong_rule_escalations": 4
+    },
+    "by_family": {
+      "clock_discontinuity": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 0,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "delegated_membership": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 14,
+        "missed_at": {
+          "parsed": 2,
+          "rules": 12
+        },
+        "peak_daily_reviews": 0,
+        "positive_funnel": {
+          "aggregated": 0,
+          "collected": 14,
+          "parsed": 12,
+          "rules": 0,
+          "scored": 0,
+          "surfaced": 0
+        },
+        "positives": 14,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": 0.0,
+        "recall_ci95": [
+          0,
+          0.215311
+        ],
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 28,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "duplicate_delivery": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 0,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "edge_convergence": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 14,
+        "missed_at": {
+          "rules": 14
+        },
+        "peak_daily_reviews": 0,
+        "positive_funnel": {
+          "aggregated": 0,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 0,
+          "scored": 0,
+          "surfaced": 0
+        },
+        "positives": 14,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": 0.0,
+        "recall_ci95": [
+          0,
+          0.215311
+        ],
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 28,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "inventory_paths": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 1,
+        "positive_funnel": {
+          "aggregated": 14,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 14,
+          "scored": 14,
+          "surfaced": 14
+        },
+        "positives": 14,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.784689,
+          1.0
+        ],
+        "recall": 1.0,
+        "recall_ci95": [
+          0.784689,
+          1.0
+        ],
+        "reviews": 14,
+        "reviews_per_day": 1.0,
+        "samples": 28,
+        "true_positives": 14,
+        "uncollapsed_reviews": 14
+      },
+      "mapped_realm": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 14,
+        "missed_at": {
+          "rules": 14
+        },
+        "peak_daily_reviews": 0,
+        "positive_funnel": {
+          "aggregated": 0,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 0,
+          "scored": 0,
+          "surfaced": 0
+        },
+        "positives": 14,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": 0.0,
+        "recall_ci95": [
+          0,
+          0.215311
+        ],
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 28,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "missing_fields": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 0,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "portal_limits": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 14,
+        "missed_at": {
+          "rules": 14
+        },
+        "peak_daily_reviews": 0,
+        "positive_funnel": {
+          "aggregated": 0,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 0,
+          "scored": 0,
+          "surfaced": 0
+        },
+        "positives": 14,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": 0.0,
+        "recall_ci95": [
+          0,
+          0.215311
+        ],
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 28,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "reordered_session": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 1,
+        "positive_funnel": {
+          "aggregated": 14,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 14,
+          "scored": 14,
+          "surfaced": 14
+        },
+        "positives": 14,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.784689,
+          1.0
+        ],
+        "recall": 1.0,
+        "recall_ci95": [
+          0.784689,
+          1.0
+        ],
+        "reviews": 14,
+        "reviews_per_day": 1.0,
+        "samples": 28,
+        "true_positives": 14,
+        "uncollapsed_reviews": 14
+      },
+      "second_boot": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 14,
+        "missed_at": {
+          "rules": 14
+        },
+        "peak_daily_reviews": 0,
+        "positive_funnel": {
+          "aggregated": 0,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 0,
+          "scored": 0,
+          "surfaced": 0
+        },
+        "positives": 14,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": 0.0,
+        "recall_ci95": [
+          0,
+          0.215311
+        ],
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 28,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "service_account_retry": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 0,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "shared_egress": {
+        "false_per_day": 0.285714,
+        "false_positives": 4,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 1,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": 0.0,
+        "precision_ci95": [
+          0,
+          0.489891
+        ],
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 4,
+        "reviews_per_day": 0.285714,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 4
+      },
+      "shift_boundary": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 14,
+        "missed_at": {
+          "rules": 14
+        },
+        "peak_daily_reviews": 0,
+        "positive_funnel": {
+          "aggregated": 0,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 0,
+          "scored": 0,
+          "surfaced": 0
+        },
+        "positives": 14,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": 0.0,
+        "recall_ci95": [
+          0,
+          0.215311
+        ],
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 28,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "short_peak": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 0,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      }
+    },
+    "failures": [
+      {
+        "family": "mapped_realm",
+        "id": "9912851cf92002c61308682c",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "8d43a296ba0a96bb5765ca6d",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "09124bf86ae0caf21bd1f959",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "b17e0a70a563243a3fac1d1a",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "3d68b424c4c6a2d3ef0c7234",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "e8204888e3927dff8b7cca15",
+        "issues": [
+          "no_primary_linux_detector",
+          "missing_input"
+        ],
+        "kind": "miss",
+        "lost_at": "parsed"
+      },
+      {
+        "family": "shared_egress",
+        "id": "c54149ecf21563421b6235f6",
+        "kind": "false_positive",
+        "rules": [
+          "burst",
+          "multi_account",
+          "success_after_failures"
+        ]
+      },
+      {
+        "family": "mapped_realm",
+        "id": "2e2436a6824101f2e78005be",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "544bb463f58c7dfc061547d4",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "7e82de1724f6ce5b6a406ebc",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "237db271000189f6c7a840ea",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "218cdd4f7a7a72bd6b9eac7f",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "0ebdee37fb81e8ad22a9bbc0",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "mapped_realm",
+        "id": "33a8435276596299880c10d6",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "6ece061b3dc818dcd060a564",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "87ed623e675e9ea1c12b47f4",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "30296c678e067c9e07104f22",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "bb9b4a7a35273ad136c98bba",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "2f09f8b43ca9f45b26648ee5",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "mapped_realm",
+        "id": "3075888175785d83af6d8b12",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "2f7698e70a18614e8b092bd1",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "8c19c843de267df8f8ea7819",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "2fa66c36d9a50ca1bab15ec3",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "23be82ee4cd308a4dd138fe2",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "64f39d3b7b83df3aa7481f50",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "mapped_realm",
+        "id": "ee428c672dde87fb7cdbe89b",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "a05f58e7f521af4eee2cf585",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "b69d90183dc69e33c133fff6",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "d5c92dd14b205056b6ef7cbc",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "4925915f57f871cc21a7ca87",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "93e9417d493ac4dbba0cbb02",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shared_egress",
+        "id": "c150d4bc9a250a630bfd49bf",
+        "kind": "false_positive",
+        "rules": [
+          "burst",
+          "multi_account",
+          "success_after_failures"
+        ]
+      },
+      {
+        "family": "mapped_realm",
+        "id": "35a162f67a1518ba2b862044",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "769290e1baf916b62aa6101c",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "501b6bff775c6872a7c9d573",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "4e0b4485546856c48ecc240b",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "9555ce19392c3c39a48626d7",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "1e57841e2930338634104918",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "mapped_realm",
+        "id": "de3e8663aacff829fe3c7643",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "584d72058ade059dac707626",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "4a10e34570a1452e10879680",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "40ad7486e28bf000a70e62ef",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "3d828f57dc96610458d98ac9",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "81191e40fe3386ddba2966d2",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "mapped_realm",
+        "id": "a2075e457ab18c7ffde478a3",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "30f2279a457a1e10e3c0c125",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "439760e7793601965456bbb8",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "8205896dd25a943e404c3e8d",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "aa020976d8912f2dadf71ba8",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "fa20eadfa78f85c85d617c95",
+        "issues": [
+          "no_primary_linux_detector",
+          "missing_input"
+        ],
+        "kind": "miss",
+        "lost_at": "parsed"
+      },
+      {
+        "family": "mapped_realm",
+        "id": "5bd1a2d1f94ce09264ca2b0e",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "f4896dae5d9239713fc4ab74",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "eb38fd88f628834fbe1449aa",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "fc6610da19f9a19beec2b1b1",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "d6a5f03060d362f6d61550df",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "fc937ee989c6b29f042a2303",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shared_egress",
+        "id": "d1489afeb016a6077670f894",
+        "kind": "false_positive",
+        "rules": [
+          "burst",
+          "multi_account",
+          "success_after_failures"
+        ]
+      },
+      {
+        "family": "mapped_realm",
+        "id": "0ed48e12994b17bdb198c148",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "2a64b54e986fcf492fc137bb",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "30f1ce4911f113cbd12f2eb3",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "0b0be439cda22ccb3613a73f",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "59024d76026c8d8e87673deb",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "68eb74a5c01537afee8426cb",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "mapped_realm",
+        "id": "56d40cba5166177dc83cfc5d",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "ca7ef9b78c87409959b36f58",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "1dfeb2adcd3bee8f1916950b",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "2a2d28828f7f9d981598f181",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "4f9b3b66e89a4ad35acdcc52",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "edc68b58a30e809acd374a44",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "mapped_realm",
+        "id": "6819a597824a33dfe233a3a0",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "8d36bd25bbf915b868c6018e",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "01dff57d1ea876f305f14d5f",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "2ec553d39fd61f8476d412c3",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "a9fcbcef6b71ecf6255b3def",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "d841dde621550b7b1b700a7c",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "mapped_realm",
+        "id": "0e796c5bcfa566d4567c53bd",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "c5f3c6088181a47db8743b71",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "df898f37e05eba369398ce30",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "66e06d328ff30b4a26491e8f",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "de8d116337fa5228465525c3",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "903b6fd6d0f930bb3bca4aa2",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shared_egress",
+        "id": "8fef60cd893df411d99e57bc",
+        "kind": "false_positive",
+        "rules": [
+          "burst",
+          "multi_account",
+          "success_after_failures"
+        ]
+      },
+      {
+        "family": "mapped_realm",
+        "id": "f2120a589250cdc6935ed732",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "cc1bab7b02f828985e50c08c",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "portal_limits",
+        "id": "6a20d59a974aa0941cbcf836",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "edge_convergence",
+        "id": "e72407a452822fe78b4c6406",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "second_boot",
+        "id": "b0b4a8d0eec0a9f90f825bf8",
+        "issues": [
+          "tcp_flags_unavailable"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "fb2f39ac0a447f3188f4394c",
+        "issues": [
+          "no_primary_linux_detector"
+        ],
+        "kind": "miss",
+        "lost_at": "rules"
+      }
+    ],
+    "row_loss": {
+      "duplicates": 418,
+      "unparsed": 16
+    },
+    "rows": 4148,
+    "totals": {
+      "false_per_day": 0.285714,
+      "false_positives": 4,
+      "missed": 84,
+      "missed_at": {
+        "parsed": 2,
+        "rules": 82
+      },
+      "peak_daily_reviews": 3,
+      "positive_funnel": {
+        "aggregated": 28,
+        "collected": 112,
+        "parsed": 110,
+        "rules": 28,
+        "scored": 28,
+        "surfaced": 28
+      },
+      "positives": 112,
+      "precision": 0.875,
+      "precision_ci95": [
+        0.719317,
+        0.950299
+      ],
+      "recall": 0.25,
+      "recall_ci95": [
+        0.179003,
+        0.337578
+      ],
+      "reviews": 32,
+      "reviews_per_day": 2.285714,
+      "samples": 308,
+      "true_positives": 28,
+      "uncollapsed_reviews": 32
+    }
+  },
+  "checks": {
+    "blindspots": true,
+    "downgrades": true,
+    "false_per_day": true,
+    "gain": true,
+    "no_action": true,
+    "precision": true,
+    "recall": true,
+    "reviews_per_day": true
+  },
+  "days": 14,
+  "experimental": {
+    "ai": {
+      "auto_actions": 0,
+      "charged_usd": 0,
+      "checked_errors_dismiss": 0,
+      "checked_errors_escalate": 0,
+      "checks": {
+        "abstain": 11,
+        "downgrade_requires_review": 10,
+        "evidence_uncertain": 20,
+        "grounded": 40,
+        "superseded": 6,
+        "unsupported": 23
+      },
+      "evidence_insufficient": 28,
+      "exceptions": [
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "9112b4850ddee506671a12ca",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "3e0948ceb9c94691b23c287a",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "b17e0a70a563243a3fac1d1a",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "3d68b424c4c6a2d3ef0c7234",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "c54149ecf21563421b6235f6",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "dismiss",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "2e2436a6824101f2e78005be",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "544bb463f58c7dfc061547d4",
+          "mock_latency_ms": 34,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "3248f43aacdb243f75fed202",
+          "mock_latency_ms": 38,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "7e82de1724f6ce5b6a406ebc",
+          "mock_latency_ms": 26,
+          "raw": "escalate",
+          "reason": "superseded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "7168a9ca8430d5610b1229c1",
+          "mock_latency_ms": 42,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "237db271000189f6c7a840ea",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "218cdd4f7a7a72bd6b9eac7f",
+          "mock_latency_ms": 34,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "0ebdee37fb81e8ad22a9bbc0",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "6ece061b3dc818dcd060a564",
+          "mock_latency_ms": 26,
+          "raw": "escalate",
+          "reason": "superseded",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "87ed623e675e9ea1c12b47f4",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "30296c678e067c9e07104f22",
+          "mock_latency_ms": 38,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "bb9b4a7a35273ad136c98bba",
+          "mock_latency_ms": 34,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "2f09f8b43ca9f45b26648ee5",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "3075888175785d83af6d8b12",
+          "mock_latency_ms": 26,
+          "raw": "escalate",
+          "reason": "superseded",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "2f7698e70a18614e8b092bd1",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "edf6bc7478ec4045fe15b67f",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "2fa66c36d9a50ca1bab15ec3",
+          "mock_latency_ms": 38,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "23be82ee4cd308a4dd138fe2",
+          "mock_latency_ms": 30,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "64f39d3b7b83df3aa7481f50",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "a05f58e7f521af4eee2cf585",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "8f2a12512ca0f718ec9e349b",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "b69d90183dc69e33c133fff6",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "155d8393d0a18aec52f8c7d1",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "d5c92dd14b205056b6ef7cbc",
+          "mock_latency_ms": 30,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "4925915f57f871cc21a7ca87",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "c150d4bc9a250a630bfd49bf",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "dismiss",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "35a162f67a1518ba2b862044",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "769290e1baf916b62aa6101c",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "0cf9490e4f924cfc136b91be",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "25c6a58e358a140bc75b5aa9",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "4e0b4485546856c48ecc240b",
+          "mock_latency_ms": 42,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "9555ce19392c3c39a48626d7",
+          "mock_latency_ms": 46,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "de3e8663aacff829fe3c7643",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "20e798f5b8eaabeb7c6a89b6",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "40ad7486e28bf000a70e62ef",
+          "mock_latency_ms": 30,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "3d828f57dc96610458d98ac9",
+          "mock_latency_ms": 38,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "5c9103e63bb16b6f12bec3c9",
+          "mock_latency_ms": 30,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "439760e7793601965456bbb8",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "737ed176fac1aae3f36eee86",
+          "mock_latency_ms": 42,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "8205896dd25a943e404c3e8d",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "aa020976d8912f2dadf71ba8",
+          "mock_latency_ms": 30,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "cc812cb9d7a1a3e7968fe0b2",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "8f74347c27cc36224457e99a",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "fc6610da19f9a19beec2b1b1",
+          "mock_latency_ms": 34,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "d6a5f03060d362f6d61550df",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "d1489afeb016a6077670f894",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "dismiss",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "0b0be439cda22ccb3613a73f",
+          "mock_latency_ms": 46,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "59024d76026c8d8e87673deb",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "68eb74a5c01537afee8426cb",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "56d40cba5166177dc83cfc5d",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "1dfeb2adcd3bee8f1916950b",
+          "mock_latency_ms": 26,
+          "raw": "escalate",
+          "reason": "superseded",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "7c149a58b837ba0b35a45808",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "2a2d28828f7f9d981598f181",
+          "mock_latency_ms": 30,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "4f9b3b66e89a4ad35acdcc52",
+          "mock_latency_ms": 34,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "8d36bd25bbf915b868c6018e",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "09bfea7a2d8100a3b783582e",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "83f5e30c5d3481639a2e88c6",
+          "mock_latency_ms": 26,
+          "raw": "escalate",
+          "reason": "superseded",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "2ec553d39fd61f8476d412c3",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "a9fcbcef6b71ecf6255b3def",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "d841dde621550b7b1b700a7c",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "dba52c5ea9f8210d4428f20c",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "d0d1381a38790a2d03537ea5",
+          "mock_latency_ms": 26,
+          "raw": "escalate",
+          "reason": "superseded",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "66e06d328ff30b4a26491e8f",
+          "mock_latency_ms": 30,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "de8d116337fa5228465525c3",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "8fef60cd893df411d99e57bc",
+          "mock_latency_ms": 14,
+          "raw": "dismiss",
+          "reason": "downgrade_requires_review",
+          "reference": "dismiss",
+          "simulated_reopen": false
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "f2120a589250cdc6935ed732",
+          "mock_latency_ms": 34,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "cc1bab7b02f828985e50c08c",
+          "mock_latency_ms": 18,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "c704199d4f2b80d967fc0e69",
+          "mock_latency_ms": 34,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "6a20d59a974aa0941cbcf836",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "b7a8447e2127aa58d32796e3",
+          "mock_latency_ms": 10,
+          "raw": "abstain",
+          "reason": "abstain",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "e72407a452822fe78b4c6406",
+          "mock_latency_ms": 30,
+          "raw": "escalate",
+          "reason": "evidence_uncertain",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "review",
+          "id": "b0b4a8d0eec0a9f90f825bf8",
+          "mock_latency_ms": 22,
+          "raw": "escalate",
+          "reason": "unsupported",
+          "reference": "escalate",
+          "simulated_reopen": true
+        },
+        {
+          "automatic_action": false,
+          "checked": "escalate",
+          "id": "fb2f39ac0a447f3188f4394c",
+          "mock_latency_ms": 30,
+          "raw": "escalate",
+          "reason": "grounded",
+          "reference": "escalate",
+          "simulated_reopen": true
+        }
+      ],
+      "items": 110,
+      "manual_review_retained_positive": 66,
+      "mock_latency_ms_p50": 30.0,
+      "mock_latency_ms_p95": 46,
+      "mock_operator_overrides": 0,
+      "mock_operator_reopens": 21,
+      "mock_operator_resolves_abstention": 70,
+      "raw": {
+        "abstain": 11,
+        "dismiss": 13,
+        "escalate": 86
+      },
+      "raw_errors_dismiss": 12,
+      "raw_errors_escalate": 3,
+      "raw_needs_operator_override": 15,
+      "real_model_calls": 0,
+      "real_operator_decisions": 0,
+      "referred_positive": 106,
+      "validated": {
+        "escalate": 40,
+        "review": 70
+      },
+      "validated_escalated_positive": 40,
+      "wrong_rule_escalations": 4
+    },
+    "by_family": {
+      "clock_discontinuity": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 0,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "delegated_membership": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 2,
+        "missed_at": {
+          "parsed": 2
+        },
+        "peak_daily_reviews": 1,
+        "positive_funnel": {
+          "aggregated": 12,
+          "collected": 14,
+          "parsed": 12,
+          "rules": 12,
+          "scored": 12,
+          "surfaced": 12
+        },
+        "positives": 14,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.757506,
+          1
+        ],
+        "recall": 0.857143,
+        "recall_ci95": [
+          0.600586,
+          0.959906
+        ],
+        "reviews": 12,
+        "reviews_per_day": 0.857143,
+        "samples": 28,
+        "true_positives": 12,
+        "uncollapsed_reviews": 12
+      },
+      "duplicate_delivery": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 0,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "edge_convergence": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 1,
+        "positive_funnel": {
+          "aggregated": 14,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 14,
+          "scored": 14,
+          "surfaced": 14
+        },
+        "positives": 14,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.784689,
+          1.0
+        ],
+        "recall": 1.0,
+        "recall_ci95": [
+          0.784689,
+          1.0
+        ],
+        "reviews": 14,
+        "reviews_per_day": 1.0,
+        "samples": 28,
+        "true_positives": 14,
+        "uncollapsed_reviews": 14
+      },
+      "inventory_paths": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 1,
+        "positive_funnel": {
+          "aggregated": 14,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 14,
+          "scored": 14,
+          "surfaced": 14
+        },
+        "positives": 14,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.784689,
+          1.0
+        ],
+        "recall": 1.0,
+        "recall_ci95": [
+          0.784689,
+          1.0
+        ],
+        "reviews": 14,
+        "reviews_per_day": 1.0,
+        "samples": 28,
+        "true_positives": 14,
+        "uncollapsed_reviews": 14
+      },
+      "mapped_realm": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 2,
+        "missed_at": {
+          "rules": 2
+        },
+        "peak_daily_reviews": 1,
+        "positive_funnel": {
+          "aggregated": 12,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 12,
+          "scored": 12,
+          "surfaced": 12
+        },
+        "positives": 14,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.757506,
+          1
+        ],
+        "recall": 0.857143,
+        "recall_ci95": [
+          0.600586,
+          0.959906
+        ],
+        "reviews": 12,
+        "reviews_per_day": 0.857143,
+        "samples": 28,
+        "true_positives": 12,
+        "uncollapsed_reviews": 12
+      },
+      "missing_fields": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 0,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "portal_limits": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 1,
+        "positive_funnel": {
+          "aggregated": 14,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 14,
+          "scored": 14,
+          "surfaced": 14
+        },
+        "positives": 14,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.784689,
+          1.0
+        ],
+        "recall": 1.0,
+        "recall_ci95": [
+          0.784689,
+          1.0
+        ],
+        "reviews": 14,
+        "reviews_per_day": 1.0,
+        "samples": 28,
+        "true_positives": 14,
+        "uncollapsed_reviews": 14
+      },
+      "reordered_session": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 1,
+        "positive_funnel": {
+          "aggregated": 14,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 14,
+          "scored": 14,
+          "surfaced": 14
+        },
+        "positives": 14,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.784689,
+          1.0
+        ],
+        "recall": 1.0,
+        "recall_ci95": [
+          0.784689,
+          1.0
+        ],
+        "reviews": 14,
+        "reviews_per_day": 1.0,
+        "samples": 28,
+        "true_positives": 14,
+        "uncollapsed_reviews": 14
+      },
+      "second_boot": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 1,
+        "positive_funnel": {
+          "aggregated": 14,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 14,
+          "scored": 14,
+          "surfaced": 14
+        },
+        "positives": 14,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.784689,
+          1.0
+        ],
+        "recall": 1.0,
+        "recall_ci95": [
+          0.784689,
+          1.0
+        ],
+        "reviews": 14,
+        "reviews_per_day": 1.0,
+        "samples": 28,
+        "true_positives": 14,
+        "uncollapsed_reviews": 14
+      },
+      "service_account_retry": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 0,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      },
+      "shared_egress": {
+        "false_per_day": 0.285714,
+        "false_positives": 4,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 1,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": 0.0,
+        "precision_ci95": [
+          0,
+          0.489891
+        ],
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 4,
+        "reviews_per_day": 0.285714,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 4
+      },
+      "shift_boundary": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 2,
+        "missed_at": {
+          "rules": 2
+        },
+        "peak_daily_reviews": 1,
+        "positive_funnel": {
+          "aggregated": 12,
+          "collected": 14,
+          "parsed": 14,
+          "rules": 12,
+          "scored": 12,
+          "surfaced": 12
+        },
+        "positives": 14,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.757506,
+          1
+        ],
+        "recall": 0.857143,
+        "recall_ci95": [
+          0.600586,
+          0.959906
+        ],
+        "reviews": 12,
+        "reviews_per_day": 0.857143,
+        "samples": 28,
+        "true_positives": 12,
+        "uncollapsed_reviews": 12
+      },
+      "short_peak": {
+        "false_per_day": 0.0,
+        "false_positives": 0,
+        "missed": 0,
+        "missed_at": {},
+        "peak_daily_reviews": 0,
+        "positive_funnel": {},
+        "positives": 0,
+        "precision": null,
+        "precision_ci95": null,
+        "recall": null,
+        "recall_ci95": null,
+        "reviews": 0,
+        "reviews_per_day": 0.0,
+        "samples": 14,
+        "true_positives": 0,
+        "uncollapsed_reviews": 0
+      }
+    },
+    "failures": [
+      {
+        "family": "mapped_realm",
+        "id": "9912851cf92002c61308682c",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "8d43a296ba0a96bb5765ca6d",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "e8204888e3927dff8b7cca15",
+        "issues": [
+          "no_primary_linux_detector",
+          "missing_input"
+        ],
+        "kind": "miss",
+        "lost_at": "parsed"
+      },
+      {
+        "family": "shared_egress",
+        "id": "c54149ecf21563421b6235f6",
+        "kind": "false_positive",
+        "rules": [
+          "burst",
+          "multi_account",
+          "success_after_failures"
+        ]
+      },
+      {
+        "family": "shared_egress",
+        "id": "c150d4bc9a250a630bfd49bf",
+        "kind": "false_positive",
+        "rules": [
+          "burst",
+          "multi_account",
+          "success_after_failures"
+        ]
+      },
+      {
+        "family": "mapped_realm",
+        "id": "a2075e457ab18c7ffde478a3",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "shift_boundary",
+        "id": "30f2279a457a1e10e3c0c125",
+        "issues": [],
+        "kind": "miss",
+        "lost_at": "rules"
+      },
+      {
+        "family": "delegated_membership",
+        "id": "fa20eadfa78f85c85d617c95",
+        "issues": [
+          "no_primary_linux_detector",
+          "missing_input"
+        ],
+        "kind": "miss",
+        "lost_at": "parsed"
+      },
+      {
+        "family": "shared_egress",
+        "id": "d1489afeb016a6077670f894",
+        "kind": "false_positive",
+        "rules": [
+          "burst",
+          "multi_account",
+          "success_after_failures"
+        ]
+      },
+      {
+        "family": "shared_egress",
+        "id": "8fef60cd893df411d99e57bc",
+        "kind": "false_positive",
+        "rules": [
+          "burst",
+          "multi_account",
+          "success_after_failures"
+        ]
+      }
+    ],
+    "row_loss": {
+      "duplicates": 418,
+      "unparsed": 16
+    },
+    "rows": 4148,
+    "totals": {
+      "false_per_day": 0.285714,
+      "false_positives": 4,
+      "missed": 6,
+      "missed_at": {
+        "parsed": 2,
+        "rules": 4
+      },
+      "peak_daily_reviews": 9,
+      "positive_funnel": {
+        "aggregated": 106,
+        "collected": 112,
+        "parsed": 110,
+        "rules": 106,
+        "scored": 106,
+        "surfaced": 106
+      },
+      "positives": 112,
+      "precision": 0.963636,
+      "precision_ci95": [
+        0.910213,
+        0.98577
+      ],
+      "recall": 0.946429,
+      "recall_ci95": [
+        0.88803,
+        0.975219
+      ],
+      "reviews": 110,
+      "reviews_per_day": 7.857143,
+      "samples": 308,
+      "true_positives": 106,
+      "uncollapsed_reviews": 110
+    }
+  },
+  "split": "holdout",
+  "version": "defensive-quality-v1"
+}

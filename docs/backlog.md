@@ -9,6 +9,12 @@ The issue bodies carry deliverable checklists and dependencies. Private operatin
 inventories, credentials, addresses, raw logs and backup locations stay outside
 public tracking.
 
+## Offline candidate review, 2026-12-12
+
+See [acceptance and issue drafts](release-candidate.md) for current evidence.
+The additions below are local to the review candidate. Deployment and
+real-source qualification each require their own decision.
+
 ## Delivery order
 
 1. Delivered: visible exact-IP search in SSH alerts/logs and network→SSH pivots (#145).
@@ -39,8 +45,8 @@ public tracking.
 
 [Scoped network raw-log lookup](network-search.md) implements the first slice of
 #146: exact source-IP search in one configured source and a bounded time window.
-All-source, HTTP and grouped cross-type lookup remain; their indexes/migrations
-can progress alongside retained-evidence correlation.
+The [investigation workspace](investigation.md) adds grouped, scoped SSH, HTTP
+case and network lookup. Raw HTTP and production index governance remain open.
 
 Network sustained operation and storage/resource work run alongside these steps;
 necessary reliability fixes take priority. HTTP real-source activation still
@@ -56,21 +62,20 @@ paused. No date is promised for deferred product or exploratory work.
 | [#10](https://github.com/Alan-Huangzy233/secagent-riskops/issues/10) | Typed schema/evidence and unsafe-dismissal validation | New network/joint types and independent semantic acceptance; no mandatory second paid model |
 | [#119](https://github.com/Alan-Huangzy233/secagent-riskops/issues/119) | HTTP collection, cases, scoring, notifications/briefings and isolated HTTPS/workload/recovery | Blocked on real business source and source-specific format/proxy/TLS/resource/recovery acceptance |
 | [#120](https://github.com/Alan-Huangzy233/secagent-riskops/issues/120) | Reviewed initial passive network enrollment, TCP findings and limited UDP observation path | Sustained operation, coverage, capacity/receipt governance and change-specific recovery checks |
-| [#121](https://github.com/Alan-Huangzy233/secagent-riskops/issues/121) | Existing SSH authentication coverage only | Source-backed Linux actor/target/operation/outcome rules, evidence and staged source acceptance |
-| [#73](https://github.com/Alan-Huangzy233/secagent-riskops/issues/73) | Limited demo approval and single-operator manual controls | Formal authenticated approval-service/policy integration; approval does not invoke an executor |
+| [#121](https://github.com/Alan-Huangzy233/secagent-riskops/issues/121) | SSH coverage and a [synthetic Linux group membership parser](defensive-quality.md) | Verify actor, target, operation and outcome on an authorized source and label normal changes |
+| [#73](https://github.com/Alan-Huangzy233/secagent-riskops/issues/73) | Single-operator controls and [isolated two-person approvals](team-collaboration.md) | Product routing, identity governance and production review. A decision has no automatic executor |
 | [#105](https://github.com/Alan-Huangzy233/secagent-riskops/issues/105) | Runnable synthetic demo baseline | Paused: recording, release tag/notes and independent timed walkthrough |
 
 ## Next investigation increments
 
 [HTTP incident lookup](http-search.md) adds exact connection-IP filtering to
 retained analyzed cases, with source/service scope and explicit address provenance.
-This is a partial #146 increment; raw HTTP logs and grouped cross-type results
-remain separate work.
+The grouped #146 view includes analyzed cases only. Raw HTTP lookup remains open.
 
 | Issue | Work | Stage |
 | --- | --- | --- |
 | [#145](https://github.com/Alan-Huangzy233/secagent-riskops/issues/145) | Make IP search visible and pivot from network findings to SSH evidence | deployed |
-| [#146](https://github.com/Alan-Huangzy233/secagent-riskops/issues/146) | Add scoped IP lookup across network, HTTP and SSH records | [single-source/time-bounded network log search](network-search.md); all-source, HTTP and grouped cross-type lookup remain |
+| [#146](https://github.com/Alan-Huangzy233/secagent-riskops/issues/146) | Add scoped IP lookup across network, HTTP and SSH records | [grouped SSH, HTTP case and network lookup](investigation.md) passed offline. Raw HTTP and sustained index upkeep remain |
 | [#147](https://github.com/Alan-Huangzy233/secagent-riskops/issues/147) | Correlate SSH and network evidence into traceable investigation cases | foundation, readers, derived observations, explicit discovery/recovery, console and optional bounded refresh implemented |
 | [#148](https://github.com/Alan-Huangzy233/secagent-riskops/issues/148) | Extend manual AI review to network and correlated SSH evidence | [dossier contract and local preview](joint-ai-contract.md), [offline manual jobs/history and recording adapter](joint-ai-workflow.md), [synthetic replay](joint-ai-replay.md), [shared-budget queue foundation](joint-ai-budget.md), and [HTTP transport](joint-ai-transport.md) and separately approved manual API integration implemented; outgoing-field approval, live provider qualification, explanation review and explicit pilot approval remain |
 
@@ -78,22 +83,22 @@ remain separate work.
 
 | Issue | Work | Stage |
 | --- | --- | --- |
-| [#151](https://github.com/Alan-Huangzy233/secagent-riskops/issues/151) | Expand network detections using verified source coverage and baselines | planned |
-| [#149](https://github.com/Alan-Huangzy233/secagent-riskops/issues/149) | Qualify optional automatic AI analysis with bounded cost and throughput | later |
-| [#152](https://github.com/Alan-Huangzy233/secagent-riskops/issues/152) | Bound telemetry receipt growth and validate long-term capacity | ongoing |
-| [#153](https://github.com/Alan-Huangzy233/secagent-riskops/issues/153) | Complete deferred recovery, remote backup and key-lifecycle acceptance | deferred |
+| [#151](https://github.com/Alan-Huangzy233/secagent-riskops/issues/151) | Expand network detections using verified source coverage and baselines | [held-out defensive signal replay](defensive-quality.md) passed locally. Real baselines and staffing remain unmeasured |
+| [#149](https://github.com/Alan-Huangzy233/secagent-riskops/issues/149) | Qualify optional automatic AI analysis with bounded cost and throughput | [scheduled job reliability and recovery](reliability-review.md) tested offline. Real cost and throughput still need approval |
+| [#152](https://github.com/Alan-Huangzy233/secagent-riskops/issues/152) | Bound telemetry receipt growth and validate long-term capacity | [incremental counts, reconciliation and forecast](collection-performance.md) passed offline. Review sustained growth and write cost |
+| [#153](https://github.com/Alan-Huangzy233/secagent-riskops/issues/153) | Complete deferred recovery, remote backup and key-lifecycle acceptance | [same-copy component recovery](offline-recovery.md) exercised. Remote backup, rebuild and key rotation deferred |
 | [#154](https://github.com/Alan-Huangzy233/secagent-riskops/issues/154) | Add reviewed external notification transports and delivery operations | deferred |
-| [#155](https://github.com/Alan-Huangzy233/secagent-riskops/issues/155) | Extend SOC briefings with priority groups, evidence links and export | later |
+| [#155](https://github.com/Alan-Huangzy233/secagent-riskops/issues/155) | Extend SOC briefings with priority groups, evidence links and export | [case links and review timeline](investigation.md) available offline. Briefing priority groups and export remain |
 | [#169](https://github.com/Alan-Huangzy233/secagent-riskops/issues/169) | Maintain capability documentation, dependency health and repository hygiene | ongoing |
 
 ## Formal product foundations
 
 | Issue | Work | Stage |
 | --- | --- | --- |
-| [#156](https://github.com/Alan-Huangzy233/secagent-riskops/issues/156) | Persist the product workflow, evidence and audit runtime | later |
-| [#157](https://github.com/Alan-Huangzy233/secagent-riskops/issues/157) | Integrate live telemetry and agent contracts into the product SOC workflow | later |
-| [#158](https://github.com/Alan-Huangzy233/secagent-riskops/issues/158) | Implement product sessions, roles and approval-service prerequisites | later |
-| [#159](https://github.com/Alan-Huangzy233/secagent-riskops/issues/159) | Build the formal multi-user SOC and approval console | later |
+| [#156](https://github.com/Alan-Huangzy233/secagent-riskops/issues/156) | Persist the product workflow, evidence and audit runtime | [SQLite workflow and audit trail](team-api.md) exercised in isolation. Product storage and externally witnessed anchors remain |
+| [#157](https://github.com/Alan-Huangzy233/secagent-riskops/issues/157) | Integrate live telemetry and agent contracts into the product SOC workflow | Synthetic SSH evidence and archived AI references integrated. Production intake and agent contract acceptance remain |
+| [#158](https://github.com/Alan-Huangzy233/secagent-riskops/issues/158) | Implement product sessions, roles and approval-service prerequisites | [standalone sessions, roles and independent decisions](team-collaboration.md) exercised offline. Production identity controls remain |
+| [#159](https://github.com/Alan-Huangzy233/secagent-riskops/issues/159) | Build the formal multi-user SOC and approval console | Separate investigation and collaboration views tested at three widths. Product-wide UI and operational rollout remain |
 
 ## Later evidence, GRC and response workflows
 
@@ -106,8 +111,8 @@ remain separate work.
 | [#164](https://github.com/Alan-Huangzy233/secagent-riskops/issues/164) | Complete assessment authorization and Rules of Engagement service | later |
 | [#165](https://github.com/Alan-Huangzy233/secagent-riskops/issues/165) | Implement authorized service discovery, web checks and scanner orchestration | later |
 | [#166](https://github.com/Alan-Huangzy233/secagent-riskops/issues/166) | Implement real typed remediation adapters with verification and recovery | later |
-| [#150](https://github.com/Alan-Huangzy233/secagent-riskops/issues/150) | Design and qualify policy-controlled automatic response | later |
-| [#167](https://github.com/Alan-Huangzy233/secagent-riskops/issues/167) | Validate the full production evidence-to-remediation-and-knowledge workflow | later |
+| [#150](https://github.com/Alan-Huangzy233/secagent-riskops/issues/150) | Design and qualify policy-controlled automatic response | Manual synthetic label simulation only. No unattended or real response added |
+| [#167](https://github.com/Alan-Huangzy233/secagent-riskops/issues/167) | Validate the full production evidence-to-remediation-and-knowledge workflow | [Offline evidence through simulation and restore](team-migration.md) exercised. Real execution, reviewed knowledge and production acceptance remain |
 
 ## Long-term exploration
 

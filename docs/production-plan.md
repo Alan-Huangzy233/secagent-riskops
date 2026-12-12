@@ -9,6 +9,25 @@ Historical issue-seeding files in `docs/process/` are provenance, not a live
 copy of GitHub. The [complete known-work inventory](backlog.md) links active,
 deferred and exploratory requirements to current issue owners.
 
+## Candidate review on 2026-12-12
+
+Use the [release checklist and issue drafts](release-candidate.md) before
+considering a rollout. The [implementation matrix](implementation-status.md)
+tracks code, offline results, deployment and source acceptance separately.
+The current candidate requires independent decisions on the following items.
+
+1. Approve a [single-factor collector comparison](reliability-review.md),
+   matching load, disk latency, retry and receipt measurements. Confirm
+   [retention and write costs](collection-performance.md) before backfill.
+2. Verify [recovery and ledger ownership](offline-recovery.md) including
+   an independently protected copy, machine rebuild and key lifecycle.
+3. Obtain explicit real-source, outgoing-field, weekly allowance and review
+   capacity approval before expanding [detection](defensive-quality.md) or AI use.
+4. Measure index age and search budgets for the [investigation UI](investigation.md).
+   Qualify the separate [team workflow](team-collaboration.md), authentication,
+   team database recovery and audit anchors independently. No production executor
+   is connected. Keep real automatic action off.
+
 ## Baseline and active work
 
 Collection integrity, durable incident scoring, console notifications and UTC
@@ -83,9 +102,9 @@ bounded provider requests and receipt-first accounting. The manual service and
 console integrate separately approved API submissions, shared limits and
 pause-safe history/receipt recovery. The workflow defaults off. Outgoing-field
 approval, live provider qualification, explanation review and explicit pilot
-approval remain separate. Grouped cross-type search [#146](https://github.com/Alan-Huangzy233/secagent-riskops/issues/146) ships in
-bounded increments; its raw-log index/migration work does not block retained-case
-correlation. Linux #121 source inventory can run alongside these steps and does
+approval remain separate. Grouped cross-type search [#146](https://github.com/Alan-Huangzy233/secagent-riskops/issues/146) has
+offline coverage for SSH, HTTP cases and network records. Raw HTTP lookup and
+operational index governance remain open. Linux #121 source inventory can run alongside these steps and does
 not wait for paid AI approval. HTTP real-source acceptance still waits for an
 available business service. Automatic analysis [#149](https://github.com/Alan-Huangzy233/secagent-riskops/issues/149) and
 automatic response [#150](https://github.com/Alan-Huangzy233/secagent-riskops/issues/150) remain separate later stages.
