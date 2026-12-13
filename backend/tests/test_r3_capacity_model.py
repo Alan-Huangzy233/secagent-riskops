@@ -26,13 +26,13 @@ def by_worker(arrivals, am, pm):
             staff = pm if part % 2 else am
             choices = []
             for seat in range(offset + 1, offset + staff + 1):
-                free, left = remaining.get((part, seat), (part * HALF, 4))
+                free, left, used_at = remaining.get((part, seat), (part * HALF, 4, -1))
                 if left and max(time, free) + 900 <= (part + 1) * HALF:
-                    choices.append((free, seat, left))
+                    choices.append((free, used_at, seat, left))
             if choices:
-                free, seat, left = min(choices)
+                free, _, seat, left = min(choices)
                 start = max(free, time)
-                remaining[part, seat] = (start + 900, left - 1)
+                remaining[part, seat] = (start + 900, left - 1, len(result))
                 result.append((start, seat))
                 break
             part += 1
@@ -190,3 +190,13 @@ def test_independent_accounting_detects_missing_overlapping_or_ineligible_shifts
 def test_no_vacuous_recommendation():
     with pytest.raises(ValueError, match="empty"):
         model.report([])
+
+
+def test_equal_free_times_keep_the_oldest_idle_reviewer_first():
+    # At 1800 both are free. Preferring worker 1 by number leaves that
+    # worker a single credit, delaying the final review of the 06:00 burst.
+    times = [0, 900, 900, 900, 21600, 21600, 21600, 21600]
+    row = model.relay(times, 2, 2)
+    assert row.starts == (0, 900, 900, 1800, 21600, 21600, 22500, 22500)
+    assert row.workers == (1, 2, 1, 2, 1, 2, 1, 2)
+    assert list(zip(row.starts, row.workers, strict=True)) == by_worker(times, 2, 2)
