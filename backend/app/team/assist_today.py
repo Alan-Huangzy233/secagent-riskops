@@ -33,27 +33,47 @@ class _Prefix(NamedTuple):
 EMPTY = _Prefix(0, 0, 0, ())
 
 
-def _partitions(schedule, claimable, times):
-    # After i items and j transfers, the next two slots depend on i,j alone.
-    # All objectives are additive, and an earlier rank prefix wins equal ties
-    # under any common suffix. Keep at most five prefixes instead of subsets.
-    states = [EMPTY]
+def _slack(booking, at, closing):
+    """How many seconds can both people defer today's start for this item?"""
+    last = closing
+    due = booking.job.due
+    if due is not None and at + SERVICE < due:
+        last = min(last, due - SERVICE - 1)
+    return last - at
+
+
+def _partitions(schedule, claimable, times, closing, now):
+    # After i jobs and j transfers, the next two slots depend on i,j alone.
+    # Feasibility at the next actionable second is local to each assignment.
+    # Reject it *before* comparing prefixes. Otherwise a higher nominal score
+    # can hide a still-usable choice with the same number of transfers.
+    first = times[0]
+    states = {0: EMPTY}
     for i, booking in enumerate(schedule):
-        updated = [
-            prefix.add(booking, schedule[i - j].start)
-            for j, prefix in enumerate(states)
-        ]
-        if booking.job.key in claimable:
-            for j, prefix in enumerate(states[: len(times)]):
-                if times[j] > booking.start:
-                    continue
-                moved = prefix.add(booking, times[j], i + 1)
-                if j + 1 == len(updated):
-                    updated.append(moved)
-                else:
-                    updated[j + 1] = max(updated[j + 1], moved)
+        updated = {}
+        for j, prefix in states.items():
+            # Tomorrow's assignments have independent calendars. For today's
+            # work either person can be the one limiting the joint start.
+            mine = schedule[i - j].start
+            if mine > closing or first + _slack(booking, mine, closing) > now:
+                proposal = prefix.add(booking, mine)
+                if j not in updated or proposal > updated[j]:
+                    updated[j] = proposal
+            if j == len(times) or booking.job.key not in claimable:
+                continue
+            other = times[j]
+            if other > booking.start or first + _slack(booking, other, closing) <= now:
+                continue
+            proposal = prefix.add(booking, other, i + 1)
+            if j + 1 not in updated or proposal > updated[j + 1]:
+                updated[j + 1] = proposal
+        if not updated:
+            return
         states = updated
-    return states
+    # Some budgets can be infeasible even when a larger one works.
+    for j in range(1, len(times) + 1):
+        if j in states:
+            yield states[j]
 
 
 def _scenario(plan, schedule, times, day, now):
@@ -70,11 +90,7 @@ def _scenario(plan, schedule, times, day, now):
             break
         working.append((next(original), slot.start))
     for booking, at in working:
-        last = closing
-        due = booking.job.due
-        if due is not None and at + SERVICE < due:
-            last = min(last, due - SERVICE - 1)
-        start_by = min(start_by, last - (at - times[0]))
+        start_by = min(start_by, times[0] + _slack(booking, at, closing))
     if start_by <= now:
         return None
     end = max(
@@ -113,11 +129,12 @@ def compare(schedule: list[Booking], claimable: set[str], as_of: int, now: int):
         return []
     rows = []
     best = EMPTY
-    for plan in _partitions(schedule, claimable, times)[1:]:
+    closing = day * DAY + SLOTS[-1]
+    for plan in _partitions(schedule, claimable, times, closing, now):
         if plan[:3] <= best[:3]:
             continue
-        best = plan
         candidate = _scenario(plan, schedule, times, day, now)
         if candidate:
+            best = plan
             rows.append(candidate)
     return rows

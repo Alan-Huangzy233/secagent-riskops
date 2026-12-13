@@ -1,16 +1,19 @@
 """Independent splits, budget boundaries and least-privilege access to shared estimates."""
 
 from copy import deepcopy
+from datetime import timedelta
 from itertools import combinations
 import json
 import random
+from unittest.mock import patch
 
 import pytest
 
 from app.investigation.access import Navigation, Rejected
 from app.investigation.review_calendar import flexible, Job
-from app.team import assist_today
-from scripts.r2_fixture import shift_policy, shift_team
+from app.team import assist_today, generations, migration
+from app.telemetry.store import TelemetryStore
+from scripts.r2_fixture import START, late_config, shift_policy, shift_team
 from team_support import account, send, session
 from test_r2_shifts import action
 from test_r3_planning import compute, enable, estimate, item
@@ -63,24 +66,25 @@ def enumerate_options(due, claimable, remaining, as_of, now):
                 sum(original) - sum(starts),
                 sum(a < b for a, b in zip(starts, original, strict=True)),
             )
-            options.append((score, indices, starts))
+            # Test the complete combination, including the primary reviewer's
+            # remaining work. An unusable maximum must not hide a valid runner-up.
+            today = [i for i, t in enumerate(starts) if t // DAY == date]
+            spare = [date * DAY + 64800 - starts[i] for i in today]
+            spare.extend(
+                due[i] - 1 - starts[i] - 900
+                for i in today
+                if due[i] is not None and starts[i] + 900 < due[i]
+            )
+            last = max(as_of, date * DAY + 21600) + min(spare)
+            if last > now:
+                options.append((score, indices, starts, today, last))
         if not options:
             continue
         # combinations() is lexicographic, max with a key retains the first tie.
-        score, indices, times = max(options, key=lambda trial: trial[0])
+        score, indices, times, today, last = max(options, key=lambda trial: trial[0])
         if score <= best:
             continue
         best = score
-        today = [i for i, t in enumerate(times) if t // DAY == date]
-        spare = [date * DAY + 64800 - times[i] for i in today]
-        spare.extend(
-            due[i] - 1 - times[i] - 900
-            for i in today
-            if due[i] is not None and times[i] + 900 < due[i]
-        )
-        last = max(as_of, date * DAY + 21600) + min(spare)
-        if last <= now:
-            continue
         trials.append(
             dict(
                 extra=k,
@@ -261,3 +265,97 @@ def test_claimed_and_revoked_cases_invalidate_all_suggestions(tmp_path):
     reduced = estimate(renewed, t, 0)
     assert reduced["projection"]["help_today"] == []
     assert t.west not in json.dumps(reduced)
+
+
+def test_unusable_front_job_does_not_hide_a_still_timely_option():
+    # With both jobs claimable, the first nominal optimum is already expiring.
+    # The second job has a strictly actionable window and must remain visible.
+    due = [AT + 901, AT + 1300]
+    expected = simulate(due, {1}, 0)
+    assert len(expected) == 1 and expected[0]["usable_seconds"] == 399
+    assert expected[0]["slots"] == [dict(rank=2, start=AT)]
+    assert simulate(due, {0, 1}, 0) == expected
+    assert simulate(due, {0, 1}, 0, delay=398)[0]["usable_seconds"] == 1
+    assert simulate(due, {0, 1}, 0, delay=399) == []
+
+
+def test_help_can_require_two_transfers_even_if_no_single_transfer_is_live():
+    # The original third task gets just one second of slack as the second
+    # task, so moving one job is insufficient. Moving the pair frees slot 1.
+    at = 62877
+    due = [at - 40376, at - 37675, at + 1801]
+    assert not simulate(due, {0}, 4, start=at)
+    (helpful,) = simulate(due, {0, 1}, 4, start=at)
+    assert helpful["saved"] == 1 and helpful["extra"] == 2
+    assert [s["rank"] for s in helpful["slots"]] == [1, 2]
+
+
+def test_find_the_viable_branch_beyond_the_first_visible_page():
+    rows = [item(i, 100 - i, None, "submit", "working") for i in range(21)]
+    rows[0] = item(0, 100, AT + 901)
+    rows[20] = item(20, 80, AT + 1300)
+    nav = Navigation(b"Y" * 32, clock=lambda: AT)
+    data = compute(rows, AT, 0, nav=nav)
+    (choice,) = data["projection"]["help_today"]
+    (slot,) = choice["slots"]
+    assert slot["rank"] == 21 and choice["usable_seconds"] == 399
+    next_page = compute(rows, AT, 0, nav=nav, cursor=slot["page"])
+    assert next_page["items"][0]["incident_id"] == rows[20]["incident_id"]
+    assert next_page["items"][0]["estimate"]["rank"] == 21
+    assert next_page["projection"]["help_today"] == []
+    assert data["projection"]["eligible"] == 21
+
+
+def staggered_team(root):
+    """Two older claims have no actionable slack. Add a later one via refresh."""
+    team = enable(shift_team(root, policy=shift_policy(case_seconds=1021)))
+    config = late_config(team.config, root / "refresh", heartbeat=True)
+    with (
+        patch("app.telemetry.store._now", return_value=START),
+        TelemetryStore(config.database_path, batch_writes=True) as store,
+    ):
+        added = store.ingest(
+            "east",
+            "east.example.invalid",
+            "other",
+            [
+                dict(
+                    event_id=f"independent-{n}",
+                    timestamp=(START - timedelta(seconds=41 + n)).isoformat(),
+                    message="Failed password for sample from 192.0.2.90 port 2222 ssh2",
+                    identifier="sshd",
+                )
+                for n in range(4)
+            ],
+        )
+    team.tick.value += 120
+    proposal = generations.preview(team.site, config, synthetic=True)
+    assert proposal["added"] == 1 and not proposal["changed"]
+    assert generations.switch(team.site, config, proposal["ticket"], synthetic=True)[
+        "applied"
+    ]
+    (new_id,) = added["incident_ids"]
+    return team, config, new_id
+
+
+def test_assistance_after_actual_generation_change_and_expiry(tmp_path):
+    team, config, new_id = staggered_team(tmp_path)
+    baseline = migration._inputs(config, None)
+    with session(team, "alice") as alice:
+        initial = send(alice, "shifts/list")
+        plan = estimate(alice, team, 0, limit=1)
+        (choice,) = plan["projection"]["help_today"]
+        assert choice["saved"] == 1 and choice["usable_seconds"] == 120
+        (slot,) = choice["slots"]
+        assert slot["rank"] == 3
+        page = estimate(alice, team, 0, limit=1, cursor=slot["page"])
+        assert page["items"][0]["incident_id"] == new_id
+        assert send(alice, "shifts/list") == initial
+        team.tick.value += 119
+        revisited = estimate(alice, team, 0, limit=1, cursor=plan["here"])
+        assert revisited["projection"]["help_today"][0]["usable_seconds"] == 1
+        team.tick.value += 1
+        expired = estimate(alice, team, 0, limit=1, cursor=plan["here"])
+        assert expired["projection"]["help_today"] == []
+        assert expired["counts"] == initial["counts"]
+    assert migration._inputs(config, None) == baseline
