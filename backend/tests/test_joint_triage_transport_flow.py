@@ -21,6 +21,7 @@ from app.agents.triage_api import APIConfig, APIError
 from app.agents.triage_budget import CallUncertain
 from app.evaluation.joint_ai_scenarios import scenarios
 from app.telemetry.ai_jobs import Jobs, Ledger
+from weekly_fixture import simulated_week
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +56,7 @@ def make_world(tmp_path, scenario=None, config=None, *, total=1_000_000):
     config = config or profile()
     tick = SimpleNamespace(value=1_770_000_000.0)
     owner = Jobs(tmp_path / "owner.sqlite", clock=lambda: tick.value)
-    owner.set_budget(total, total)
+    owner.set_budget(total, total, weekly=simulated_week())
     queue = Jobs(tmp_path / "joint.sqlite", queue_kind="joint", budget_owner=owner,
                  clock=lambda: tick.value)
     case = scenario["case"]

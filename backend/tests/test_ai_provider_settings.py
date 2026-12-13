@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.agents.triage_api import read_key
 from app.live_api import create_app
+from weekly_fixture import simulated_week
 from app.telemetry import ai_policy, provider_catalog
 from app.telemetry.ai_triage import Settings, Service
 from app.telemetry.joint_ai_service import Service as Joint, Settings as JointSettings
@@ -152,7 +153,7 @@ def test_previews_and_enqueued_cases_stay_bound_to_the_chosen_destination(world,
 def test_joint_sends_to_the_chosen_provider_using_only_its_key(saved, tmp_path):
     spec, case_id, _ = saved
     folder = tmp_path / "managed"
-    cfg = Settings(mode="api", database_path=folder/"jobs.sqlite", keys_file=folder/"openai-key.json",
+    cfg = Settings(mode="api", weekly=simulated_week(), database_path=folder/"jobs.sqlite", keys_file=folder/"openai-key.json",
                    profile_path=ROOT / "examples/model-triage/openai-luna-low.json",
                    allow_external=True, approved_summary_version=1, daily_budget_usd=5, total_budget_usd=100,
                    budget_period="monthly", manage_openai_key=True)

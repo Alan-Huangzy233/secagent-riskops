@@ -1,5 +1,8 @@
 # Configurable model triage evaluation
 
+> **R2 replay notice**
+> The CLI rejects `--live` before loading a profile or credential. The earlier USD 10 comparison and its commands below are historical. They confer no current spending authority. Replay saved tapes offline and see the [weekly policy](r2-weekly.md).
+
 The evaluator accepts an explicit API profile instead of a hard-coded Claude
 client. It supports OpenAI Responses, OpenAI-compatible Chat Completions
 (including DeepSeek and Z.AI). Changing a model, endpoint, thinking mode, output limit, or prices requires editing JSON rather

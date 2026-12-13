@@ -6,7 +6,7 @@ AI_PANEL = """
 <div id="ai-policy" hidden><p id="ai-policy-note"></p>
 <button id="ai-authorize" type="button">登记已核实的作业</button></div>
 <p id="ai-resolution" role="status"></p>
-<p id="ai-status" role="status"></p><p id="ai-meta" class="muted"></p>
+<p id="ai-status" role="status"></p><p id="ai-weekly" class="muted"></p><p id="ai-meta" class="muted"></p>
 <div class="actions"><button id="ai-preview-button" type="button">预览分析摘要</button>
 <button id="ai-start" type="button" disabled>开始分析</button>
 <button id="ai-reload" type="button">刷新结果</button></div>
@@ -25,6 +25,43 @@ AI_PANEL = """
 AI_SCRIPT = """
 let aiEpoch=0,aiPreview=null,aiConfig=null,aiJob=null,aiTimer=null,aiBusy=false;
 const aiDrafts=new Map(),aiSaving=new Set();
+function aiReason(code){
+ const labels={weekly_unknown:'周额度未核实',weekly_mismatch:'周策略或所有者不匹配',weekly_exhausted:'周余额不足',
+  weekly_approval_expired:'周授权不在有效期内',clock_rollback:'所有者时钟回退',reconciliation_required:'旧账或回执待核',
+  paused:'付费调用暂停',ledger_halted:'账本已暂停',credentials_unavailable:'凭据不可用',simulation_only:'仅供本地模拟',
+  insufficient_budget:'日限额或月度、累计额度不足',budget_period_changed:'额度周期已切换，请重新预览',unavailable:'无法读取共享账本',
+  summary_approval_required:'摘要外发未获准',scheduled_not_eligible:'定时条件不再满足'};
+ return Object.hasOwn(labels,code)?labels[code]:'';
+}
+function aiKnownWeek(cfg){
+ const w=cfg?.budget?.weekly;
+ return w?.known===true&&w.unit==='micro_usd'&&w.scope==='local_owner'&&w.reason===null&&
+  typeof w.simulation==='boolean'&&typeof w.timezone==='string'&&w.timezone.length>0&&
+  Number.isSafeInteger(w.reset_at)&&w.reset_at>0&&w.reset_at<253402300800&&
+  [w.limit,w.charged,w.reserved,w.left,w.all_reserved,w.all_unsettled,w.uncertain,w.conflicts]
+   .every(v=>Number.isSafeInteger(v)&&v>=0)&&w.limit>0&&w.conflicts===0&&
+  w.reserved<=w.all_reserved&&w.uncertain<=w.all_unsettled&&w.left===Math.max(0,w.limit-w.charged-w.reserved);
+}
+function aiCanSubmit(cfg){
+ if(!cfg?.enabled)return false;
+ if(cfg.mode!=='api')return ['offline','recorded'].includes(cfg.mode);
+ const w=cfg.budget?.weekly,cost=cfg.reservation_micro;
+ return cfg.external_calls===true&&!cfg.budget?.halted&&Array.isArray(cfg.blockers)&&!cfg.blockers.length&&
+  aiKnownWeek(cfg)&&(w.simulation||cfg.paid_available===true)&&Number.isSafeInteger(cost)&&cost>0&&w.left>=cost;
+}
+function aiWeekText(cfg){
+ if(cfg?.mode!=='api')return '';
+ const w=cfg.budget?.weekly,usd=n=>Number.isSafeInteger(n)?'$'+(n/1e6).toFixed(6):'未知';
+ const reason=(Array.isArray(cfg.blockers)?cfg.blockers.map(aiReason).filter(Boolean):[]).join('、');
+ const parts=[w?.simulation?'合成账本，本次不会真实付费':'本机共享账本，不含其他调用方'],known=aiKnownWeek(cfg);
+ parts.push(known?'本周可用 '+usd(w.left)+' / '+usd(w.limit)+'，已结 '+usd(w.charged)+'，预留 '+usd(w.reserved):'周额度未知');
+ if(w&&Number.isSafeInteger(w.reset_at)&&w.reset_at>0&&w.reset_at<253402300800&&w.timezone)
+  parts.push('下次重置 '+new Date(w.reset_at*1000).toISOString().slice(0,16).replace('T',' ')+' UTC（按 '+w.timezone+'）');
+ if(known)parts.push('全期未结 '+w.all_unsettled+' 笔 '+usd(w.all_reserved)+'，扣费不明 '+w.uncertain+' 笔，冲突 '+w.conflicts+' 笔');
+ if(known&&cfg.reservation_micro)parts.push('单次最多预留 '+usd(cfg.reservation_micro));
+ if(!aiCanSubmit(cfg))parts.push((reason||'无法确认付费条件')+'，仅可免费预览');
+ return parts.join(' · ');
+}
 function aiFeedbackEnabled(enabled){
  for(const key of ['ai-note','ai-review','ai-review-save'])$(key).disabled=!enabled;
 }
@@ -44,7 +81,7 @@ const aiStates={queued:'等待分析',running:'分析中',recoverable:'恢复已
  review:'需要人工复核',uncertain:'调用结果待核实，费用预留保留',budget_exhausted:'预算不足，未发起调用',
  failed:'分析失败',stale:'证据已更新，请重新预览'};
 function aiClear(){
- $('ai-policy').hidden=true;text('ai-resolution','');
+ $('ai-policy').hidden=true;text('ai-resolution','');text('ai-weekly','');
  ++aiEpoch;if(aiTimer!==null)clearTimeout(aiTimer);aiTimer=null;aiPreview=null;aiDetachJob();aiBusy=false;
  $('ai-panel').hidden=true;$('ai-preview').hidden=true;$('ai-result').hidden=true;$('ai-feedback').hidden=true;
  $('ai-start').disabled=true;$('ai-history').replaceChildren();text('ai-job-state','');text('ai-review-status','');
@@ -83,7 +120,7 @@ function aiRenderJob(job){
  const reviews=(job.audit||[]).filter(row=>row.event==='reviewed');
  text('ai-review-status',reviews.length?'最近复核：'+({agree:'同意',disagree:'不同意',needs_more:'需要更多证据'}[reviews[0].details.verdict]||'已记录')+
   (reviews[0].details.note?' · '+reviews[0].details.note:''):'');
- if(job.error_code)text('ai-status','本次状态：'+(aiStates[job.state]||job.state)+'。可保留给人工处理。');
+ if(job.error_code)text('ai-status','本次状态：'+(aiReason(job.error_code)||aiStates[job.state]||job.state)+'。可保留给人工处理。');
 }
 async function aiWatch(id,epoch=aiEpoch,attempt=0){
  try{
@@ -101,18 +138,20 @@ async function aiWatch(id,epoch=aiEpoch,attempt=0){
 async function loadAnalysis(id,showPreview=false){
  if(!id||id!==detailIncident)return;
  const epoch=++aiEpoch;if(aiTimer!==null)clearTimeout(aiTimer);aiTimer=null;
- $('ai-policy').hidden=true;text('ai-resolution','');$('ai-panel').hidden=false;$('ai-start').disabled=true;aiPreview=null;
+ $('ai-policy').hidden=true;text('ai-resolution','');text('ai-weekly','');$('ai-panel').hidden=false;$('ai-start').disabled=true;aiPreview=null;
  aiDetachJob();aiBusy=false;$('ai-authorize').disabled=false;
  $('ai-result').hidden=true;$('ai-feedback').hidden=true;$('ai-preview').hidden=true;
  text('ai-status','正在读取分析状态…');text('ai-job-state','');text('ai-review-status','');$('ai-history').replaceChildren();
  try{
-  const config=await get('/api/ai/status');
+  let config=await get('/api/ai/status');
   if(epoch!==aiEpoch||id!==detailIncident)return;
   aiConfig=config;$('ai-preview-button').disabled=!config.enabled;
   if(!config.enabled){text('ai-status',config.error?'分析配置暂不可用，事件仍可人工处理。':'人工 AI 分析尚未启用。');text('ai-meta','');return;}
   const preview=await get('/api/incidents/'+encodeURIComponent(id)+'/ai/preview');
   if(epoch!==aiEpoch||id!==detailIncident)return;
   aiPreview=preview;
+  if(preview.execution)aiConfig=config={...config,...preview.execution};
+  text('ai-weekly',aiWeekText(config));
   const expiry=preview.meta.authorization_expires;
   $('ai-policy').hidden=!config.auto_resolve;
   text('ai-policy-note','自动结案只适用于证据完整、低风险、已授权且模型高度确信的 SSH 告警。新证据会重开，不会更改防火墙。'+
@@ -124,8 +163,8 @@ async function loadAnalysis(id,showPreview=false){
   text('ai-meta','模型：'+config.model+' · 本次纳入 '+preview.meta.observed_included+' / '+preview.meta.evidence_count+
    ' 条观测 · '+({complete:'证据完整',gapped:'存在采集缺口',truncated:'摘要已截断',unknown:'完整性或部分字段未知',stale:'证据过期'}[preview.case.evidence_status]||'需复核'));
   text('ai-start',config.mode==='offline'?'提交本地演练':config.mode==='recorded'?'读取录制结果':'开始模型分析');
-  text('ai-preview',JSON.stringify(preview.case,null,2));$('ai-preview').hidden=!showPreview;$('ai-start').disabled=!showPreview||(config.mode==='api'&&!config.external_calls);
-  if(config.mode==='api'&&!config.external_calls)text('ai-status','付费调用暂停，请打开导航栏的「AI 设置」核对密钥或预算。');
+  text('ai-preview',JSON.stringify(preview.case,null,2));$('ai-preview').hidden=!showPreview;$('ai-start').disabled=!showPreview||!aiCanSubmit(config);
+  if(config.mode==='api'&&!aiCanSubmit(config))text('ai-status','付费调用暂停，请打开导航栏的「AI 设置」核对密钥或预算。');
   for(const job of preview.history){
    const button=document.createElement('button');button.type='button';
    button.textContent=when(job.created*1000)+' · '+(aiStates[job.state]||job.state)+(job.stale?' · 旧版本':'');
@@ -152,7 +191,7 @@ $('ai-authorize').addEventListener('click',async()=>{
 $('ai-preview-button').addEventListener('click',()=>loadAnalysis(detailIncident,true));
 $('ai-reload').addEventListener('click',()=>loadAnalysis(detailIncident));
 $('ai-start').addEventListener('click',async()=>{
- if(aiBusy||!aiPreview||!detailIncident)return;
+ if(aiBusy||!aiPreview||!detailIncident||$('ai-start').disabled||!aiCanSubmit(aiConfig))return;
  const epoch=++aiEpoch,id=detailIncident,preview=aiPreview;aiBusy=true;aiDetachJob();$('ai-start').disabled=true;
  try{
   const job=await aiPost('/api/incidents/'+encodeURIComponent(id)+'/ai',{preview_key:preview.preview_key});

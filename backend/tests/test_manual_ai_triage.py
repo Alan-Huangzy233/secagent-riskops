@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app.agents.triage_api import APIConfig, APITriage
 from app.agents.model_triage import BudgetExceeded
 from app.live_api import create_app
+from weekly_fixture import simulated_week
 from app.telemetry import store as telemetry_module
 from app.telemetry.ai_jobs import Ledger
 from app.telemetry.ai_summary import Aliases, build, inventory
@@ -88,6 +89,7 @@ def api_service(w, *, handler=None, total="1", daily="0.1"):
     settings = Settings(
         database_path=w.path / "paid-analysis.sqlite",
         mode="api",
+        weekly=simulated_week(),
         profile_path=ROOT / "examples/model-triage/openai-luna-low.json",
         keys_file=w.path / "unused-mocked-key.json",
         allow_external=True,

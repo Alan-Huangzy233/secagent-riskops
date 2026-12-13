@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.live_api import create_app
+from weekly_fixture import mock_transport, simulated_week
 from app.telemetry import ai_monitor, ai_policy, traffic_map
 from app.telemetry.ai_triage import Service, Settings
 from app.telemetry.config import LiveConfig
@@ -23,11 +24,11 @@ def model(w, *, handler=None, background=True):
     settings = Settings(
         database_path=folder / "analysis.sqlite", keys_file=folder / "openai-key.json",
         profile_path=ROOT / "examples/model-triage/openai-luna-low.json",
-        mode="api", allow_external=True, approved_summary_version=1,
+        mode="api", weekly=simulated_week(), allow_external=True, approved_summary_version=1,
         daily_budget_usd=5, total_budget_usd=100, budget_period="monthly",
         approved_traffic_version="traffic-v1", manage_openai_key=True, auto_resolve=True,
         background_analysis=background)
-    return Service(w.store, settings, provider=handler, clock=lambda: w.tick.value)
+    return Service(w.store, settings, provider=handler, transport=mock_transport(), clock=lambda: w.tick.value)
 
 
 def config(w, hashed):
@@ -177,7 +178,7 @@ def test_key_target_symlink_and_unapproved_cloud_blocked(world):
 
 def test_shared_preflight_exact_boundary():
     assert ai_policy.fits_budget(dict(halted=False, daily_usd=.3, today_committed_usd=.1, total_usd=.3,
-                                      charged_usd=.1, reserved_usd=0), 200000)
+                                      charged_usd=.1, reserved_usd=0, weekly=dict(known=True, left=200000)), 200000)
 
 
 def test_late_rejection_does_not_pause_rotated_key(world, monkeypatch):

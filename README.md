@@ -6,8 +6,16 @@
 
 **Why:** small security teams drown in duplicate, low-value alerts. Aggressive grouping cuts the noise but can hide an attack, and most tools never say how often that happens.
 
-**Current work:** production AI triage and detection beyond SSH. Further demo
-work is paused; the reproducible baseline below remains available. See the
+## Offline shift exercise
+
+With Python 3.12 and the development dependencies installed, run
+`python -IB scripts/r2_demo.py` from this source tree. The
+[walkthrough / 中文演练](docs/r2-demo.md) uses disposable records, two
+analysts and an independent reviewer. It opens no listener. The
+[shared weekly owner](docs/r2-weekly.md) now blocks new paid requests without
+verified authorization. Historical evaluation commands retain offline replay.
+
+**Current work:** production AI triage and detection beyond SSH. See the
 [production plan and active issues](./docs/production-plan.md). The
 [configurable model evaluator](./docs/model-triage.md) supports OpenAI, DeepSeek,
 Z.AI and compatible APIs with a shared evaluation budget. The

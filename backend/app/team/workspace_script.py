@@ -278,7 +278,15 @@ async function admin(){
   {history:!settings.history,version:settings.version},async()=>{await admin();notice('归档设置已保存。')})));
  tools.append(el('h4','账本快照'));
  const n=ledger.accounting;
+ if(n)tools.append(el('p','只读归档 · 迁移于 '+(ledger.as_of?dt(ledger.as_of):'未知时点')+' · 不代表当前可用余额。'));
  tools.append(n?fields([['已结算',n.charged_micro+' 微美元'],['已预留',n.reserved_micro+' 微美元'],['待结算',n.unresolved+' 笔']]):el('p','未关联账本。'));
+ if(n){
+  const week=ledger.period?.weekly;
+  if(week?.known===true)tools.append(fields([['归档周余额',week.left+' 微美元'],['归档周已结',week.charged+' 微美元'],
+     ['归档周预留',week.reserved+' 微美元'],['归档周重置',new Date(week.reset_at*1000).toISOString().slice(0,16).replace('T',' ')+' UTC（按 '+week.timezone+'）']]));
+  else tools.append(el('p','归档周额度未知，付费关闭。'));
+  if(Number.isSafeInteger(week?.uncertain))tools.append(fields([['全期扣费不明',week.uncertain+' 笔'],['全期冲突',week.conflicts+' 笔']]));
+ }
 }
 function auditTools(){
  const tools=$('tools');tools.hidden=false;

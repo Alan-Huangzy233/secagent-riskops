@@ -1,4 +1,4 @@
-"""Durable manual-analysis queue and total/daily budget reservations."""
+"""Durable analysis queue and one SSH-owned multi-period ledger."""
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
@@ -15,6 +15,7 @@ import time
 
 from ..agents.model_triage import BudgetExceeded
 from ..agents.triage_budget import CallUncertain
+from . import ai_weekly
 from .ai_summary import canonical
 
 
@@ -36,6 +37,7 @@ class Jobs:
         self.path = path.resolve()
         self.clock = clock
         self.budget_owner = budget_owner
+        self.weekly = None  # A stored policy alone cannot reauthorize a worker.
         self._owner_binding = None
         if budget_owner is not None:
             if (queue_kind != "joint" or not isinstance(budget_owner, Jobs)
@@ -121,6 +123,13 @@ class Jobs:
             raise ValueError("analysis_queue_kind_mismatch")
         row = db.execute("SELECT value FROM ai_meta WHERE name='queue_kind'").fetchone()
         if row is not None:
+            if self.queue_kind == "ssh" and row[0] == ai_weekly.OWNER_KIND:
+                ai_weekly.stored_policy(db, path=self.path)
+                return
+            if self.queue_kind == "ssh" and self.weekly is not None:
+                raise ValueError("weekly_owner_mismatch")
+            if row[0] == "ssh":
+                ai_weekly.stored_policy(db)  # Refuse a missing upgrade marker.
             if self.queue_kind == "joint" and row[0] == SHARED_QUEUE_KIND:
                 if self.budget_owner is None:
                     raise ValueError("shared_budget_owner_required")
@@ -137,6 +146,7 @@ class Jobs:
             return
         if not initialize or self.queue_kind != "ssh":
             raise ValueError("analysis_queue_kind_mismatch")
+        ai_weekly.stored_policy(db)  # A lost weekly marker is not a legacy queue.
         # Only the existing manual SSH format may acquire its missing marker.
         # Preserve its alias key, calls, uncertain reservations and audit rows.
         alias_row = db.execute("SELECT value FROM ai_meta WHERE name='alias_secret'").fetchone()
@@ -300,6 +310,21 @@ class Jobs:
             prior = db.execute("SELECT id FROM ai_jobs WHERE cache_key=?", (key,)).fetchone()
             if prior:
                 return prior[0]
+            if bundle["meta"].get("execution_mode") == "api":
+                # A policy upgrade changes the preview binding. It never
+                # authorizes retry of unresolved or previously paid legacy calls.
+                pending = db.execute("""SELECT id,call_id FROM ai_jobs WHERE incident_id=?
+                    AND request_sha=? AND call_id IS NOT NULL ORDER BY created DESC,id DESC""",
+                                     (incident_id, request_sha))
+                with self.accounting(db) as account:
+                    upgraded = ai_weekly.stored_policy(account) is not None
+                    fields = "charged,status,channel" if upgraded else "charged,status"
+                    for row in pending:
+                        result = account.execute(f"SELECT {fields} FROM ai_calls WHERE id=?",
+                                                 (row["call_id"],)).fetchone()
+                        if result and (result["charged"] is None or result["status"] == "conflict"
+                                       or upgraded and result["channel"] == "legacy"):
+                            return row["id"]
             if db.execute("SELECT count(*) FROM ai_jobs WHERE state IN ('queued','running','recoverable')").fetchone()[0] >= queue_limit:
                 raise ValueError("analysis queue is full")
             job_id, now = secrets.token_hex(16), self.clock()
@@ -333,7 +358,7 @@ class Jobs:
             rows.extend(pending)
         if not rows:
             return
-        with self.accounting(db) as account:
+        with self.accounting(db, write=any(j["state"] == "running" for j in rows)) as account:
             for job in rows:
                 # Receipt text may itself be damaged. Only decode it inside
                 # cached_call so a single malformed row cannot abort all claims.
@@ -344,6 +369,7 @@ class Jobs:
                     continue  # Only a durable receipt can reopen an uncertain job.
                 elif call:
                     state = "uncertain"
+                    self._unconfirmed(account, job["call_id"], "lease_expired")
                 else:
                     state = "queued" if job["attempt_count"] < max_attempts else "failed"
                 db.execute("UPDATE ai_jobs SET state=?,error_code='lease_expired',updated=? WHERE id=?",
@@ -398,13 +424,15 @@ class Jobs:
         with self.connection() as db:
             Ledger(self, job)._attempt(db)
             with self.accounting(db) as account:
-                row = account.execute("SELECT CAST(record AS BLOB) FROM ai_calls WHERE id=? AND charged IS NOT NULL",
+                row = account.execute("SELECT CAST(record AS BLOB),status FROM ai_calls WHERE id=? AND charged IS NOT NULL",
                                       (job["call_id"],)).fetchone()
                 if row is None:
                     if job.get("recovering"):
                         raise InvalidAnalysisReceipt()
                     return None
                 try:
+                    if row[1] != "complete":
+                        raise InvalidAnalysisReceipt()
                     record = json.loads(row[0].decode("utf-8") if row[0] is not None else None)
                     if type(record) is not dict:
                         raise ValueError
@@ -427,11 +455,21 @@ class Jobs:
         with self.connection(write=True) as db:
             self._finish(db, job, state, record=record, error=error)
 
+    def _unconfirmed(self, account, call_id, reason):
+        if ai_weekly.stored_policy(account):
+            changed = account.execute("""UPDATE ai_calls SET status='uncertain',error=?
+                                       WHERE id=? AND charged IS NULL AND status='reserved'""",
+                                      (reason, call_id)).rowcount
+            if changed:
+                ai_weekly.observe(account, (self.budget_owner or self).clock())
+
     def retry_unsubmitted(self, job, *, max_attempts=2):
         with self.connection(write=True) as db:
             Ledger(self, job)._attempt(db)
-            with self.accounting(db) as account:
+            with self.accounting(db, write=True) as account:
                 submitted = account.execute("SELECT 1 FROM ai_calls WHERE id=?", (job["call_id"],)).fetchone()
+                if submitted:
+                    self._unconfirmed(account, job["call_id"], "provider_unavailable")
             state = "uncertain" if submitted else ("queued" if job["attempt_count"] < max_attempts else "failed")
             self._finish(db, job, state, error="provider_unavailable")
 
@@ -467,7 +505,7 @@ class Jobs:
                 raise ValueError("analysis is still running")
             self._audit(db, job_id, "reviewed", actor=actor, verdict=verdict, note=note)
 
-    def set_budget(self, total: int, daily: int, *, monthly=False):
+    def set_budget(self, total: int, daily: int, *, monthly=False, weekly=None):
         if self.budget_owner is not None:
             raise ValueError("shared_budget_owner_controls_limits")
         if type(monthly) is not bool or type(total) is not int or type(daily) is not int or not 0 < daily <= total <= 2**63 - 1:
@@ -486,37 +524,32 @@ class Jobs:
                 if db.execute("SELECT value FROM ai_meta WHERE name=?", (name,)).fetchone()[0] != str(value):
                     raise ValueError("existing analysis budget limits changed; keep the original limits")
 
+            if weekly is not None:
+                ai_weekly.install(db, self.path, weekly, self.clock())
+        self.weekly = weekly
+
     def budget(self):
-        if self.budget_owner is not None:
-            # Validate the persisted binding before returning the common totals.
-            with self.connection() as db, self.accounting(db) as account:
-                return self._budget(account, self.budget_owner.clock())
-        with self.connection() as db:
-            return self._budget(db, self.clock())
+        return self._snapshot()[0]
+
+    def admission(self, amount):
+        """Preview on one owner snapshot. reserve() always repeats it under BEGIN IMMEDIATE."""
+        money, margins, policy = self._snapshot(include_unknown=True)
+        owner = self.budget_owner or self
+        reasons = ai_weekly.blockers(money, amount, margins=margins)
+        if policy != owner.weekly:
+            reasons.append("weekly_mismatch")
+        return money, reasons
+
+    def _snapshot(self, *, include_unknown=False):
+        with self.connection() as db, self.accounting(db) as account:
+            account.execute("BEGIN")
+            owner = self.budget_owner or self
+            owner._kind_guard(account)
+            return ai_weekly.snapshot(account, owner.clock(), include_unknown=include_unknown)
 
     def _budget(self, db, now):
-        day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
-        meta = {r["name"]: r["value"] for r in db.execute(
-                "SELECT name,value FROM ai_meta WHERE name IN ('total_limit','daily_limit','halted','budget_period')")}
-        charged, reserved, uncertain = _period_totals(db, meta, day)
-        today = db.execute("SELECT coalesce(sum(coalesce(charged,reserved)),0) FROM ai_calls WHERE day=?", (day,)).fetchone()[0]
-        return {**({"period": "monthly", "month": day[:7]} if meta.get("budget_period") == "monthly" else {}),
-                "total_usd": int(meta.get("total_limit", 0))/1e6, "daily_usd": int(meta.get("daily_limit", 0))/1e6,
-                "charged_usd": charged/1e6, "reserved_usd": reserved/1e6, "today_committed_usd": today/1e6,
-                "unresolved_calls": uncertain, "halted": meta.get("halted") == "1"}
-
-
-def _period_totals(db, meta, day):
-    # Attribute a charge to its original UTC reservation day, even on late settlement.
-    period = meta.get("budget_period", "lifetime")
-    if period not in ("lifetime", "monthly"):
-        raise ValueError("invalid_budget_period")
-    where = " WHERE day>=? AND day<=?" if period == "monthly" else ""
-    params = (day[:7] + "-01", day[:7] + "-31") if where else ()
-    return db.execute("""SELECT coalesce(sum(charged),0),
-           coalesce(sum(CASE WHEN charged IS NULL THEN reserved ELSE 0 END),0),
-           coalesce(sum(CASE WHEN charged IS NULL THEN 1 ELSE 0 END),0)
-           FROM ai_calls""" + where, params).fetchone()
+        # Also used on frozen team copies. No file/credential access or rebinding.
+        return ai_weekly.snapshot(db, now)[0]
 
 
 class Ledger:
@@ -526,13 +559,15 @@ class Ledger:
     held. Recovery takes that same lock and consults the owner before retrying.
     No cross-database commit is needed: only the owner stores financial state.
     """
-    def __init__(self, jobs: Jobs, job: dict, *, before_reserve=None):
+    def __init__(self, jobs: Jobs, job: dict, *, before_reserve=None, service=None):
         self.jobs, self.job = jobs, dict(job)
         self.before_reserve = before_reserve
+        self.service = service
+        self._permit = None
 
     def _attempt(self, db, *, active=False):
         job = self.job
-        row = db.execute("""SELECT j.state,j.lease_token,j.lease_until,j.call_id
+        row = db.execute("""SELECT j.*
             FROM ai_jobs j JOIN ai_attempts a ON a.job_id=j.id
             WHERE j.id=? AND j.request_sha=? AND a.call_id=? AND a.number=?""",
             (job["id"], job["request_sha"], job["call_id"], job["attempt_count"])).fetchone()
@@ -541,40 +576,169 @@ class Ledger:
         if active and (row["state"] != "running" or row["lease_token"] != job["lease_token"]
                        or row["call_id"] != job["call_id"] or row["lease_until"] <= self.jobs.clock()):
             raise CallUncertain("analysis lease is no longer active")
+        if active and any(row[k] != job[k] for k in ("incident_id", "config_sha", "cache_key", "dossier_json",
+                                                     "local_json", "actor", "run_id", "created")):
+            raise ValueError("analysis attempt changed")
 
     def _call(self, call_id):
         if not isinstance(call_id, str) or call_id != self.job["call_id"]:
             raise ValueError("wrong analysis call")
 
-    def reserve(self, call_id, amount):
+    def reserve_api(self, call_id, profile, key, body, transport):
+        """Bind the maximum cost, approved request and transport before any POST."""
+        from httpx import MockTransport
+        owner = self.jobs.budget_owner or self.jobs
+        policy = owner.weekly
+        if policy is None:
+            raise BudgetExceeded("weekly_unknown")
+        simulated = type(transport) is MockTransport
+        if (policy.scope == "synthetic") != simulated or not simulated and transport is not None:
+            raise BudgetExceeded("weekly_transport_mismatch")
+        if self.service is not None and profile != self.service.profile:
+            raise BudgetExceeded("weekly_mismatch")
+        binding = None
+        if not simulated:
+            if self.service is None:
+                raise BudgetExceeded("weekly_authorization_required")
+            binding = self._binding(profile, key, body)
+            approval = policy.approval
+            if (binding[0] != approval.profile_sha256 or binding[1] != approval.credential_sha256):
+                raise BudgetExceeded("weekly_mismatch")
+        previous = self.reserve(call_id, profile.reservation(), _binding=binding)
+        if previous is None:
+            self._permit = binding
+        return previous
+
+    @staticmethod
+    def _binding(profile, key, body):
+        return (ai_weekly.digest(profile.model_dump(mode="json")),
+                hashlib.sha256(key.encode()).hexdigest(), ai_weekly.digest(body))
+
+    def consume_permit(self, profile, key, body):
+        """Recheck a still-held reservation. Commit one durable permit per attempt.
+
+        A local flag by itself can be duplicated by a process fork. Use the
+        queue's existing audit log while holding the same queue -> owner locks as
+        reserve(). Never hold either lock during provider I/O. A crash after
+        authorization leaves the original reservation available for review only.
+        """
+        permit, self._permit = self._permit, None
+        if not permit or permit != self._binding(profile, key, body) or self.service is None:
+            raise BudgetExceeded("weekly_authorization_required")
+        owner = self.jobs.budget_owner or self.jobs
+        attempt = self.job["attempt_count"]
+        with self.jobs.connection(write=True) as db, self.jobs.accounting(db, write=True) as account:
+            self._attempt(db, active=True)
+            if db.execute("""SELECT 1 FROM ai_audit WHERE job_id=? AND event='dispatch_authorized'
+                         AND json_extract(details,'$.attempt')=? LIMIT 1""",
+                          (self.job["id"], attempt)).fetchone():
+                raise BudgetExceeded("weekly_authorization_required")
+            amount = profile.reservation()
+            self._authorize(amount, permit)
+            now = owner.clock()
+            budget, margins, policy = ai_weekly.snapshot(account, now, include_unknown=True)
+            if policy is None or not policy.approval or owner.weekly != policy:
+                raise BudgetExceeded("weekly_mismatch")
+            row = account.execute("""SELECT day,week_start FROM ai_calls WHERE id=? AND reserved=?
+                                  AND status='reserved' AND charged IS NULL AND policy_version=?""",
+                                  (self.job["call_id"], amount, policy.version)).fetchone()
+            if not row:
+                raise BudgetExceeded("weekly_authorization_required")
+            # The amount is already included. Do not require twice the funds.
+            week = budget["weekly"]
+            if budget["paused"] or budget["halted"] or budget["credential_rejected"] or not week["known"]:
+                raise BudgetExceeded(week["reason"] or "weekly_authorization_required")
+            if min(margins) < 0 or week["charged"] + week["reserved"] > week["limit"]:
+                raise BudgetExceeded("insufficient_budget")
+            self._attempt(db, active=True)
+            owner._kind_guard(account)
+            final = owner.clock()
+            if ai_weekly.micros(final) < ai_weekly.micros(now):
+                raise BudgetExceeded("clock_rollback")
+            if (row["day"] != datetime.fromtimestamp(int(final), timezone.utc).date().isoformat()
+                    or row["week_start"] != policy.window(final)[0] or final >= policy.approval.valid_until):
+                raise BudgetExceeded("budget_period_changed")
+            self.jobs._audit(db, self.job["id"], "dispatch_authorized", attempt=attempt)
+
+    def _authorize(self, amount, binding):
+        from . import ai_policy
+        from .ai_triage import Service
+        from .joint_ai_service import Service as Joint
+        worker = self.service
+        if (type(worker) is not (Joint if self.jobs.queue_kind == "joint" else Service)
+                or worker.jobs is not self.jobs):
+            raise BudgetExceeded("weekly_authorization_required")
+        joint = worker if self.jobs.queue_kind == "joint" else None
+        ai_policy.authorize(joint.ssh_service if joint else worker, self.job,
+                            amount, binding, joint=joint)
+
+    def reserve(self, call_id, amount, *, _binding=None):
         self._call(call_id)
         if type(amount) is not int or not 0 < amount <= 2**63 - 1:
             raise ValueError("invalid analysis reservation")
         if self.before_reserve is not None:
-            self.before_reserve()  # No ledger write lock during telemetry reads.
+            self.before_reserve()  # Precompute/check slow evidence outside the write lock.
         with self.jobs.connection(write=True) as db:
             self._attempt(db)
             with self.jobs.accounting(db, write=True) as account:
+                # Legacy synthetic callbacks may declare a smaller local cost.
+                # Always hold at least the configured maximum for their attempt.
+                # This raw reservation cannot issue a network permit.
+                if (self.jobs.weekly and self.jobs.weekly.scope == "synthetic"
+                        and getattr(self.service, "provider", None) is not None):
+                    amount = max(amount, self.service.profile.reservation())
                 previous = account.execute("SELECT * FROM ai_calls WHERE id=?", (call_id,)).fetchone()
                 if previous:
                     if previous["reserved"] != amount:
                         raise ValueError("reservation changed")
-                    if previous["charged"] is not None:
+                    if previous["charged"] is not None and previous["status"] == "complete":
                         return json.loads(previous["record"])
                     raise CallUncertain("previous analysis outcome is unresolved")
                 self._attempt(db, active=True)
-                now = (self.jobs.budget_owner or self.jobs).clock()
-                day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
-                meta = dict(account.execute("SELECT name,value FROM ai_meta "
-                                             "WHERE name IN ('total_limit','daily_limit','halted','budget_period')"))
-                spent, held, _ = _period_totals(account, meta, day)
-                total = spent + held
-                today = account.execute("SELECT coalesce(sum(coalesce(charged,reserved)),0) FROM ai_calls WHERE day=?", (day,)).fetchone()[0]
-                if (account.execute("SELECT 1 FROM ai_meta WHERE name IN ('payments_paused','credential_rejected')").fetchone()
-                        or meta.get("halted") == "1" or total + amount > int(meta.get("total_limit", 0))
-                        or today + amount > int(meta.get("daily_limit", 0))):
-                    raise BudgetExceeded("analysis total or daily budget exhausted")
-                account.execute("INSERT INTO ai_calls VALUES(?,?,?,NULL,'reserved',NULL,NULL)", (call_id, day, amount))
+                owner = self.jobs.budget_owner or self.jobs
+                local = json.loads(self.job["local_json"])["meta"]
+                api = local.get("execution_mode") == "api"
+                if self.service is not None:
+                    self._authorize(amount, _binding)
+                now = owner.clock()
+                budget, margins, policy = ai_weekly.snapshot(account, now, include_unknown=True)
+                if owner.weekly != policy:
+                    raise BudgetExceeded("weekly_mismatch")
+                # Legacy offline accounting fixtures have no permission to use
+                # an adapter. Every API job and every upgraded owner needs a week.
+                require_week = api or policy is not None or _binding is not None
+                if not require_week:
+                    budget.pop("weekly")
+                reasons = ai_weekly.blockers(budget, amount, margins=margins, required=require_week)
+                if reasons:
+                    raise BudgetExceeded(reasons[0])
+                day = datetime.fromtimestamp(int(now), timezone.utc).date().isoformat()
+                if policy:
+                    if policy.approval and (not api or _binding is None or self.service is None):
+                        raise BudgetExceeded("weekly_authorization_required")
+                    kind = json.loads(self.job["dossier_json"]).get("kind")
+                    channel = ("joint" if self.jobs.queue_kind == "joint" else
+                               "traffic" if kind == "traffic_review" else "ssh")
+                    self._attempt(db, active=True)
+                    # Recheck file identity after potentially slow evidence and
+                    # accounting reads. A boundary crossed while holding the
+                    # lock needs a fresh decision for the new period.
+                    owner._kind_guard(account)
+                    final = owner.clock()
+                    if ai_weekly.micros(final) < ai_weekly.micros(now):
+                        raise BudgetExceeded("clock_rollback")
+                    if int(final) // 86400 != int(now) // 86400 or final >= budget["weekly"]["reset_at"]:
+                        raise BudgetExceeded("budget_period_changed")
+                    if policy.approval and final >= policy.approval.valid_until:
+                        raise BudgetExceeded("weekly_approval_expired")
+                    account.execute("""INSERT INTO ai_calls
+                        (id,day,reserved,status,reserved_at_us,week_start,channel,policy_version)
+                        VALUES(?,?,?,'reserved',?,?,?,?)""",
+                        (call_id, day, amount, ai_weekly.micros(final), budget["weekly"]["start_at"],
+                         channel, policy.version))
+                    ai_weekly.observe(account, final)
+                else:
+                    account.execute("INSERT INTO ai_calls VALUES(?,?,?,NULL,'reserved',NULL,NULL)", (call_id, day, amount))
             self.jobs._audit(db, self.job["id"], "budget_reserved", micro_usd=amount)
         return None
 
@@ -593,15 +757,37 @@ class Ledger:
                 row = account.execute("SELECT * FROM ai_calls WHERE id=?", (call_id,)).fetchone()
                 if row is None:
                     raise ValueError("missing reservation")
-                if row["charged"] is not None:
-                    if row["charged"] != charged or row["record"] != encoded:
+                upgraded = "week_start" in row.keys()
+                conflict = row["charged"] is not None
+                if conflict:
+                    if row["charged"] == charged and row["record"] == encoded:
+                        return
+                    signature = hashlib.sha256(encoded.encode()).hexdigest()
+                    if db.execute("""SELECT 1 FROM ai_audit WHERE job_id=? AND event='receipt_conflict'
+                                  AND json_extract(details,'$.micro_usd')=?
+                                  AND json_extract(details,'$.receipt_sha256')=? LIMIT 1""",
+                                  (self.job["id"], charged, signature)).fetchone():
                         raise ValueError("settlement changed")
-                    return
-                account.execute("UPDATE ai_calls SET charged=?,status='complete',record=? WHERE id=?",
-                                (charged, encoded, call_id))
-                if charged > row["reserved"]:
+                    # Keep the first durable receipt and charge. A conflicting
+                    # receipt freezes the owner even if the week has since ended.
+                    if upgraded:
+                        extra = max(0, max(row["reserved"], charged) - row["charged"])
+                        account.execute("""UPDATE ai_calls SET status='conflict',error='receipt_conflict',
+                                        conflict_extra=max(conflict_extra,?) WHERE id=?""", (extra, call_id))
+                else:
+                    account.execute("UPDATE ai_calls SET charged=?,status='complete',record=? WHERE id=?",
+                                    (charged, encoded, call_id))
+                if conflict or charged > row["reserved"]:
                     account.execute("UPDATE ai_meta SET value='1' WHERE name='halted'")
-            self.jobs._audit(db, self.job["id"], "budget_settled", micro_usd=charged)
+                if upgraded:
+                    ai_weekly.observe(account, (self.jobs.budget_owner or self.jobs).clock())
+            if conflict:
+                self.jobs._audit(db, self.job["id"], "receipt_conflict",
+                                 micro_usd=charged, receipt_sha256=signature)
+            else:
+                self.jobs._audit(db, self.job["id"], "budget_settled", micro_usd=charged)
+        if conflict:
+            raise ValueError("settlement changed")
 
     def fail(self, call_id, code):
         self._call(call_id)
@@ -620,4 +806,6 @@ class Ledger:
                         raise ValueError("failure changed")
                     return
                 account.execute("UPDATE ai_calls SET status='uncertain',error=? WHERE id=?", (code, call_id))
+                if "week_start" in row.keys():
+                    ai_weekly.observe(account, (self.jobs.budget_owner or self.jobs).clock())
             self.jobs._audit(db, self.job["id"], "call_uncertain", code=code)

@@ -1,5 +1,8 @@
 # Evidence-aware advisory triage
 
+> **R2 replay notice**
+> The historical `--live` examples below are disabled because the evaluation ledger cannot verify the [shared weekly allowance](r2-weekly.md). The old cost figures describe that earlier comparison. Use local recordings for replay.
+
 A versioned SSH/HTTP dossier and deterministic validation contract extend the
 configurable evaluator. This addresses unsupported noise recommendations, such
 as dismissing a multi-account campaign because names look common and no login

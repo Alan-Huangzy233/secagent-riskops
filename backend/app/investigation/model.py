@@ -37,9 +37,20 @@ def status(service, viewer):
         free_preview=True,
         calls=0,
         can_submit_here=False,
+        paid_available=False,
     )
     if not service or not service.enabled:
         result["blockers"].append("disabled")
+        return result
+    if not viewer.budget:
+        result.update(mode="restricted", blockers=["budget_restricted"])
+        try:
+            with service.profile_gate.using():
+                if service.settings.mode == "api":
+                    money, blocked = ai_policy.admission(service)
+                    result["paid_available"] = not blocked and not money["weekly"]["simulation"]
+        except UNAVAILABLE:
+            pass
         return result
     try:
         with service.profile_gate.using():
@@ -53,49 +64,35 @@ def status(service, viewer):
             reasons = result["blockers"]
             if not paid:
                 reasons.append("offline_only")
-            elif not viewer.budget:
-                reasons.append("budget_restricted")
             else:
-                if service.payments_paused:
-                    reasons.append("paused")
-                if (
-                    not ai_policy.key_ready(service)
-                    or service.key_rejected
-                    or (
-                        not cfg.manage_openai_key
-                        and service.provider is None
-                        and (
-                            not cfg.keys_file.is_file()
-                            or cfg.keys_file.stat().st_size == 0
-                        )
-                    )
-                ):
-                    reasons.append("credentials_unavailable")
                 reservation = service.profile.reservation()
-                money = service.jobs.budget()
-                result["estimated_usd"] = reservation / 1_000_000
-                result["budget"] = dict(
-                    daily_left_usd=max(
-                        0, round(money["daily_usd"] - money["today_committed_usd"], 6)
-                    ),
-                    period=money.get("period", "lifetime"),
-                    left_usd=max(
-                        0,
-                        round(
-                            money["total_usd"]
-                            - money["charged_usd"]
-                            - money["reserved_usd"],
-                            6,
+                money, blocked = ai_policy.admission(service)
+                result["paid_available"] = not blocked and not money["weekly"]["simulation"]
+                reasons.extend(blocked)
+                money = ai_policy.visible_budget(money, blocked)
+                if money["weekly"]["known"]:
+                    result["estimated_usd"] = reservation / 1_000_000
+                    result["budget"] = dict(
+                        daily_left_usd=max(
+                            0, round(money["daily_usd"] - money["today_committed_usd"], 6)
                         ),
-                    ),
-                    unsettled=money["unresolved_calls"],
-                    reserved_usd=money["reserved_usd"],
-                )
-                if money["halted"]:
-                    reasons.append("ledger_halted")
-                if not ai_policy.fits_budget(money, reservation):
-                    reasons.append("insufficient_budget")
-            if viewer.sources is None:
+                        period=money.get("period", "lifetime"),
+                        left_usd=max(
+                            0,
+                            round(
+                                money["total_usd"]
+                                - money["charged_usd"]
+                                - money["reserved_usd"],
+                                6,
+                            ),
+                        ),
+                        unsettled=money["unresolved_calls"],
+                        reserved_usd=money["reserved_usd"],
+                        weekly=money["weekly"],
+                    )
+                else:
+                    result["budget"] = dict(weekly=money["weekly"])
+            if viewer.sources is None and viewer.budget:
                 result["schedule"] = _schedule(service)
             if not cfg.background_analysis:
                 result["scheduler_state"] = "disabled"
@@ -238,7 +235,9 @@ def _job(db, service, row, current, viewer):
         revision=case["revision"],
         stale=not current or current["preview_key"] != row["cache_key"],
         model=local["meta"].get("model"),
-        error=row["error_code"],
+        error="budget_restricted"
+        if not viewer.budget and row["state"] in ("uncertain", "budget_exhausted")
+        else row["error_code"],
         scheduled=row["actor"] == "scheduler:ssh",
         reviews=reviews,
         wait_seconds=round(max(0, until - row["created"]), 3)

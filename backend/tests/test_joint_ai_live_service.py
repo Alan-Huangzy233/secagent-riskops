@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from app.agents import joint_triage, joint_triage_api
+from weekly_fixture import simulated_week
 from app.telemetry import joint_ai_service as service_module
 from app.telemetry.ai_jobs import Jobs, Ledger
 from app.telemetry.ai_triage import Service as SSHService, Settings as SSHSettings
@@ -34,7 +35,7 @@ def ssh_service(path, telemetry, tick, *, config=None, total="1", daily="1"):
     profile_path.write_text(config.model_dump_json())
     keys_path.write_text(json.dumps({config.key_name: "synthetic-not-a-real-key"}))
     keys_path.chmod(0o600)
-    settings = SSHSettings(mode="api", database_path=path / "ssh-jobs.sqlite",
+    settings = SSHSettings(mode="api", weekly=simulated_week(), database_path=path / "ssh-jobs.sqlite",
         profile_path=profile_path, keys_file=keys_path, allow_external=True, approved_summary_version=1,
         total_budget_usd=total, daily_budget_usd=daily)
     return SSHService(telemetry, settings, clock=lambda: tick.value)

@@ -1,13 +1,10 @@
-"""Replay recorded triage, or evaluate a configured API on verified synthetic data.
+"""Replay triage recordings on the published data.
 
     python -m app.evaluation.triage --data <dataset> --tape <recording.jsonl> --out <result.json>
-    python -m app.evaluation.triage ... --config <profile.json> --live \\
-        --keys-file <private.json> --ledger <shared.sqlite3> --budget-usd 10
 
-Without --config, the historical Claude request fingerprint and report format
-are preserved. New recordings require the same API configuration for replay.
-Live evaluation accepts only the published synthetic datasets. All providers
-and independent repeats must share one durable budget ledger.
+Omitting --config preserves the historical Claude fingerprint and report format.
+Real evaluation dispatch is disabled because this independent ledger does not
+share the authorized project owner. Only in-memory tests can simulate --live.
 """
 from __future__ import annotations
 
@@ -27,6 +24,14 @@ from ..agents.triage_budget import BudgetLedger, CallUncertain
 from ..reduction.score import known_sources
 from . import alerts as alert_layer
 from . import metrics
+
+
+def _require_offline_client(live):
+    if live is None:
+        return
+    from httpx import MockTransport
+    if type(live) is not APITriage or type(live.transport) is not MockTransport or type(live.ledger) is not BudgetLedger:
+        raise ValueError("weekly_owner_required")
 
 
 def _rates(pairs: list[tuple[str, str]]) -> dict:
@@ -139,6 +144,7 @@ def evaluate(data: Path, tape: Path, *, live: APITriage | None = None, config: A
              limit: int | None = None) -> dict:
     if limit is not None and (type(limit) is not int or limit <= 0):
         raise ValueError("limit must be a positive integer")
+    _require_offline_client(live)
     if live is not None:
         if config is not None and config != live.config:
             raise ValueError("live and replay configurations must match")
@@ -206,13 +212,13 @@ def evaluate(data: Path, tape: Path, *, live: APITriage | None = None, config: A
     return result
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, transport=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--tape", required=True, type=Path, help="recording, appended to when live")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--config", type=Path, help="API profile; omit only for historical Claude replay")
-    parser.add_argument("--live", action="store_true", help="pay for missing synthetic cases using the configured API")
+    parser.add_argument("--live", action="store_true", help="disabled without the shared project owner")
     keys = parser.add_mutually_exclusive_group()
     keys.add_argument("--keys-file", type=Path, help="private JSON mapping of key names to API keys")
     keys.add_argument("--api-key-file", type=Path, help="private file containing just the selected API key")
@@ -220,6 +226,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--budget-usd", default="0", help="total ceiling persisted in the shared ledger")
     parser.add_argument("--limit", type=int, help="only the first N surfaced incidents")
     args = parser.parse_args(argv)
+    if args.live:
+        # No CLI flag can select a transport. The independent evaluation
+        # ledger cannot attest to the project's owner, week or credentials.
+        from httpx import MockTransport
+        if type(transport) is not MockTransport:
+            parser.error("weekly_owner_required: paid evaluation disabled. Use an offline tape")
     paths = [args.tape, args.out, args.config, args.keys_file, args.api_key_file, args.ledger]
     selected = [path.resolve() for path in paths if path is not None]
     inputs = {args.data.resolve() / name for name in ("events.jsonl", "labels.jsonl", "episodes.json", "records.jsonl")}
@@ -241,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
             ledger = BudgetLedger(args.ledger, args.budget_usd)
         except (OSError, ValueError, ArithmeticError):
             parser.error("invalid private key file or shared budget; check permissions, key name and original ceiling")
-        live = APITriage(config, key, ledger=ledger, tape=args.tape)
+        live = APITriage(config, key, ledger=ledger, tape=args.tape, transport=transport)
     elif args.keys_file or args.api_key_file or args.ledger or args.budget_usd != "0":
         parser.error("key and budget arguments require --live")
     try:

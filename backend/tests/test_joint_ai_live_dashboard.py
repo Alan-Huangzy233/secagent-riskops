@@ -22,6 +22,9 @@ from test_joint_ai_service import (
 API_FIXTURE = r"""
 previewData.case.review_state='current';previewData.meta.current_revision=1;previewData.meta.snapshot_context.current_revision=1;
 previewData.execution={enabled:true,mode:'api',external_calls:true,error:null,model:'synthetic-model',provider:'synthetic',paused:false,pause_reason:null,approved_summary_version:'joint-summary-v1',execution_binding:'b'.repeat(64),budget:{total_usd:5,daily_usd:0.5,charged_usd:0.1,reserved_usd:0.02,today_committed_usd:0.12,unresolved_calls:1,halted:false}};
+Object.assign(previewData.execution,{reservation_micro:20000,blockers:[],paid_available:false});
+previewData.execution.budget.weekly={simulation:true,known:true,unit:'micro_usd',scope:'local_owner',reason:null,reset_at:1801000000,timezone:'UTC',
+ limit:1000000,charged:100000,reserved:20000,left:880000,all_unsettled:1,all_reserved:20000,uncertain:1,conflicts:0};
 const apiStatus={...JSON.parse(JSON.stringify(previewData.execution)),csrf_token:'synthetic-api-csrf'};
 const apiJob=JSON.parse(JSON.stringify(offlineJob));
 Object.assign(apiJob,{execution_mode:'api',stale:false,current_review_state:'current',request_sha:'d'.repeat(64),config_sha:'b'.repeat(64),case:JSON.parse(JSON.stringify(previewData.case))});

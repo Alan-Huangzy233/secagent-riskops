@@ -212,11 +212,14 @@ class Service:
                   "external_calls": False, "model": mode + "-review" if self.enabled else None,
                   "summary_version": VERSION, "error": self.error}
         if mode == "api":
-            reason, budget = self._api_state()
+            reason, budget, blocked = self._api_state()
+            budget = ai_policy.visible_budget(budget, blocked)
             status.update(provider=self.profile.provider, model=self.profile.model,
                           external_calls=reason is None, paused=reason is not None, pause_reason=reason,
                           approved_summary_version=self.settings.approved_summary_version,
-                          budget=budget, execution_binding=self.config_sha)
+                          budget=budget, execution_binding=self.config_sha, blockers=blocked,
+                          reservation_micro=self.profile.reservation() if budget and budget["weekly"]["known"] else None,
+                          paid_available=not reason and not budget["weekly"]["simulation"])
         return status
 
     def _api_state(self):
@@ -227,18 +230,17 @@ class Service:
             current = canonical([ssh.settings.model_dump(mode="json"), ssh.profile.model_dump(mode="json"),
                                  ssh.config_sha])
             if ssh.jobs is not self.jobs.budget_owner or current != self._ssh_binding:
-                return "joint_ai_existing_api_changed", None
-            budget = self.jobs.budget()
+                return "joint_ai_existing_api_changed", None, ["weekly_mismatch"]
+            budget, blocked = ai_policy.admission(ssh, joint=self)
         except Exception:
-            return "joint_ai_shared_budget_unavailable", None
-        from .ai_policy import fits_budget, key_ready
-        if not self.settings.allow_external or ssh.payments_paused or not key_ready(ssh):
-            return "joint_ai_external_calls_paused", budget
+            return "joint_ai_shared_budget_unavailable", None, ["unavailable"]
+        if not self.settings.allow_external or "paused" in blocked or "credentials_unavailable" in blocked:
+            return "joint_ai_external_calls_paused", budget, blocked or ["paused"]
         if self.settings.approved_summary_version != VERSION:
-            return "joint_ai_summary_approval_required", budget
-        if not fits_budget(budget, self.profile.reservation()):
-            return "joint_ai_shared_budget_exhausted", budget
-        return None, budget
+            return "joint_ai_summary_approval_required", budget, ["summary_approval_required"]
+        if blocked:
+            return "joint_ai_shared_budget_exhausted", budget, blocked
+        return None, budget, []
 
     def _require(self):
         if not self.enabled:
@@ -435,7 +437,8 @@ class Service:
                     return
                 key = read_key(self.ssh_service.settings.keys_file, self.profile.key_name)
             record = joint_triage_api.JointAPITriage(
-                self.profile, key, ledger=Ledger(self.jobs, job), transport=self.transport).triage(case)
+                self.profile, key, ledger=Ledger(self.jobs, job, service=self),
+                transport=self.transport).triage(case)
             record["metadata"]["stale_at_completion"] = self._freshness(job, revision)["stale"]
             if len(canonical(record).encode()) > 256 * 1024:
                 self.jobs.finish(job, "review", error="invalid_analysis_record")
@@ -445,8 +448,8 @@ class Service:
             # Preserve the paid owner row for local inspection, but do not let
             # an invalid receipt repeatedly take precedence over queued work.
             self.jobs.finish(job, "review", error="invalid_analysis_record")
-        except BudgetExceeded:
-            self.jobs.finish(job, "budget_exhausted", error="budget_exhausted")
+        except BudgetExceeded as exc:
+            self.jobs.finish(job, "budget_exhausted", error=ai_policy.skip_reason(exc))
         except (APIError, CallUncertain) as exc:
             if str(exc) in ("http_401", "http_403"):
                 from .ai_policy import reject_key

@@ -43,6 +43,11 @@ ADDITIONAL = [
 ] + [
     ("test_r2_shifts_browser", f"test_two_analysts_late_evidence_and_scope[{width}]")
     for width in (1440, 390, 320)
+] + [
+    ("test_r2_weekly_browser", f"test_weekly_blocked_preview_investigation[{width}]")
+    for width in (1440, 390, 320)
+] + [
+    ("test_r2_weekly_browser", "test_weekly_signed_archive_in_team"),
 ]
 VERSION = """
 const library=process.env.RISKOPS_PLAYWRIGHT_MODULE;

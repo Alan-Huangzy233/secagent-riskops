@@ -1,5 +1,8 @@
 # Manual AI review in the telemetry console
 
+> **R2 spending requirement**
+> New paid calls also require a verified [weekly policy on the existing owner](r2-weekly.md). The earlier API settings below still allow local preview and receipt recovery when the weekly policy is absent.
+
 The telemetry application now has an optional **preview → queued analysis →
 human review** workflow. It starts disabled. Opening an incident does not submit
 a model request. Enabling offline mode exercises the workflow without credentials

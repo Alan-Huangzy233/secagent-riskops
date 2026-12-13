@@ -45,7 +45,7 @@ const monitorAI=(()=>{
  let config=null,preview=null,sequence=0,watch=null;
  const root=$('monitor-ai');
  const note=message=>text('monitor-note',message);
- const allowed=()=>config?.enabled&&(config.mode!=='api'||config.external_calls);
+ const allowed=()=>aiCanSubmit(config);
  function reset(){
   sequence++;clearTimeout(watch);preview=null;
   $('monitor-data').hidden=true;$('monitor-result').hidden=true;
@@ -65,10 +65,11 @@ const monitorAI=(()=>{
   const schedule=cfg.background_analysis?'每 30 分钟分析近一小时流量，超出采样上限时改看最近 15 分钟。每 15 分钟最多复核一条候选告警':'仅手动提交';
   text('monitor-mode',cfg.enabled?schedule+(cfg.auto_resolve?' · 每日最多自动结案 '+cfg.auto_daily_limit+' 条已授权的低风险 SSH 告警':' · 人工处置'):'');
   $('monitor-budget').replaceChildren();
-  if(cfg.budget&&cfg.mode==='api'){
+  if(cfg.mode==='api'){
    const b=cfg.budget;
-   for(const label of ['今日 $'+b.today_committed_usd.toFixed(3)+' / $'+b.daily_usd,(b.period==='monthly'?'本月':'累计')+' $'+(b.charged_usd+b.reserved_usd).toFixed(3)+' / $'+b.total_usd,
-    '含预留 $'+b.reserved_usd.toFixed(3)+' · 按 UTC 结算']){
+   const labels=aiKnownWeek(cfg)?['今日 $'+b.today_committed_usd.toFixed(3)+' / $'+b.daily_usd,(b.period==='monthly'?'本月':'累计')+' $'+(b.charged_usd+b.reserved_usd).toFixed(3)+' / $'+b.total_usd,
+    '含预留 $'+b.reserved_usd.toFixed(3)+' · 按 UTC 结算']:[];
+   for(const label of [...labels,aiWeekText(cfg)]){
     const span=document.createElement('span');span.textContent=label;$('monitor-budget').append(span);
    }
   }
@@ -76,7 +77,7 @@ const monitorAI=(()=>{
   $('monitor-preview').disabled=!cfg.traffic_enabled;
   $('monitor-submit').disabled=!allowed()||!preview?.case?.evidence?.length;
   note(cfg.key_rejected?'密钥被拒绝，已暂停新请求。请更新密钥。':cfg.payments_paused?'付费请求已暂停。':
-   cfg.key_managed&&!cfg.key_ready?'请在 AI 设置中保存密钥。保存后将按上方计划运行，费用计入共享预算。':
+   cfg.key_managed&&!cfg.key_ready?'请在 AI 设置中核对密钥。付费前会重新检查授权和共享预算。':
    cfg.budget?.halted?'账本已暂停，请核对超支记录。':'');
  }
  const signals={incomplete_coverage:'数据覆盖不完整',filtered_scope:'仅包含筛选范围',no_observations:'无可用观测',
@@ -88,7 +89,7 @@ const monitorAI=(()=>{
    if(seq!==sequence||!root.open)return;
    const res=job.result,check=res?.metadata?.evidence_validation,info=job.case;
    $('monitor-result').hidden=false;
-   const parts=[when(job.created*1000)+' · '+(aiStates[job.state]||job.state)+(job.stale?' · 历史版本':'')];
+   const parts=[when(job.created*1000)+' · '+(aiReason(job.error_code)||aiStates[job.state]||job.state)+(job.stale?' · 历史版本':'')];
    if(info.kind==='traffic_review'){
     parts.push(info.minutes+' 分钟 · '+info.total+' 条日志 · '+(info.signals.map(s=>signals[s]||s).join(' · ')||'仅供趋势复核'));
    }
@@ -133,7 +134,7 @@ const monitorAI=(()=>{
   try{
    const data=await get('/api/ai/traffic/preview?'+query);
    if(seq!==sequence)return;
-   preview=data;render(config);
+   preview=data;render({...config,...data.execution});
    const c=data.case;
    text('monitor-data',JSON.stringify(c,null,2));$('monitor-data').hidden=false;
    note(when(data.meta.scope.end_us/1000)+' 截止 · '+c.total+' 条 · '+(c.signals.map(s=>signals[s]||s).join(' · ')||'已汇总')+
@@ -443,6 +444,7 @@ const aiSettings=(()=>{
   $('settings-consent').hidden=!switching;
   text('settings-confirm-label','我同意将手动和定时分析的脱敏摘要发送给 '+name+'。保存后将切换服务商。');
   text('settings-cost',cfg.payments_paused?'付费调用已暂停，保存设置不会自动恢复。':
+   !cfg.budget?.weekly?.known?'周额度未知，保存设置不会授权付费。':
    cfg.background_analysis?'保存有效密钥后，定时分析可能在 30 秒内计费。':'保存设置不会发起付费分析。');
   const draft=drafts.get(item.id);
   base.value=draft?.base??item.base_url;
@@ -479,9 +481,9 @@ const aiSettings=(()=>{
   choose(cfg.providers.find(item=>item.id===cfg.provider));
  }
  function budget(b){
-  $('settings-budget').hidden=!b;
-  if(!b)return;
+  $('settings-budget').hidden=false;
   const limits=$('settings-limits');limits.replaceChildren();
+  if(!aiKnownWeek(cfg)){text('settings-reserved',aiWeekText(cfg));return;}
   for(const [label,used,limit] of [['今日',b.today_committed_usd,b.daily_usd],
       [b.period==='monthly'?'本月':'累计',b.charged_usd+b.reserved_usd,b.total_usd]]){
    const row=document.createElement('div'),name=document.createElement('span');
@@ -491,7 +493,7 @@ const aiSettings=(()=>{
    row.append(name,amount);meter.setAttribute('aria-label',label+'预算已用');
    meter.max=limit;meter.value=used;limits.append(row,meter);
   }
-  text('settings-reserved','已含 $'+b.reserved_usd.toFixed(3)+' 预留费用。'+(b.halted?'账本已暂停，请核对超支记录。':''));
+  text('settings-reserved','已含 $'+b.reserved_usd.toFixed(3)+' 预留费用。'+(b.halted?'账本已暂停，请核对超支记录。':'')+aiWeekText(cfg));
  }
  function render(data){
   const providers=data.providers;
@@ -506,7 +508,7 @@ const aiSettings=(()=>{
   cfg=data;renderProviders();
   const name=providerName(provider),ready=cfg.key_ready&&!cfg.key_rejected;
   text('settings-provider',name);text('settings-active',cfg.model);
-  text('settings-schedule',cfg.payments_paused?'付费已暂停':!ready?'等待密钥':cfg.background_analysis?'定时运行':'手动运行');
+  text('settings-schedule',cfg.payments_paused?'付费已暂停':!ready?'等待密钥':!aiCanSubmit(cfg)?'仅免费预览':cfg.background_analysis?'定时运行':'手动运行');
   const rules=$('settings-rules');rules.replaceChildren();
   const items=cfg.background_analysis?['每 30 分钟汇总近一小时流量。超过采样上限时改看近 15 分钟。','每 15 分钟最多复核一条候选告警。']:['仅手动提交分析。'];
   items.push(cfg.auto_resolve?'每天最多自动结案 '+cfg.auto_daily_limit+' 条已授权的低风险 SSH 告警。':'告警由人工处置。');

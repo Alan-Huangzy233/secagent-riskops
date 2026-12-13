@@ -54,14 +54,23 @@ def scheduled(service):
     Claim the slot before querying. A crash can lose a slot but cannot cause
     catch-up billing. Manual work and all model calls share the same ledger.
     """
-    if (not service.settings.background_analysis or service.payments_paused or not ai_policy.key_ready(service)
-            or not ai_policy.budget_ready(service)):
+    if not service.settings.background_analysis:
         return
+    _, blocked = ai_policy.admission(service)
     now = service.jobs.clock()
     for kind, seconds in (("traffic", 1800), ("ssh", 900)):
         name = "last_slot:" + kind
         slot = int(now // seconds)
         with service.jobs.connection(write=True) as db:
+            if blocked:
+                # Record a bounded reason once per slot. This is not a claim:
+                # an explicit resume in the same slot may still run.
+                marker = "blocked_slot:" + kind
+                denial = canonical([slot, blocked[0]])
+                if not db.execute("SELECT 1 FROM ai_meta WHERE name=? AND value=?", (marker, denial)).fetchone():
+                    db.execute("INSERT OR REPLACE INTO ai_meta VALUES(?,?)", (marker, denial))
+                    service.jobs._audit(db, "scheduler", "slot_skipped", channel=kind, slot=slot, reason=blocked[0])
+                continue
             previous = db.execute("SELECT value FROM ai_meta WHERE name=?", (name,)).fetchone()
             if previous and int(previous[0]) >= slot:
                 continue
@@ -99,6 +108,10 @@ def scheduled(service):
                 else:
                     with service.jobs.connection(write=True) as db:
                         service.jobs._audit(db, "scheduler", "slot_skipped", channel=kind, slot=slot, reason=reason)
-        except (ValueError, KeyError, OSError):
+        except (ValueError, KeyError, OSError) as exc:
+            if reason == "submission_unavailable":
+                code = ai_policy.skip_reason(exc)
+                if code != "budget_exhausted":
+                    reason = code
             with service.jobs.connection(write=True) as db:
                 service.jobs._audit(db, "scheduler", "slot_skipped", channel=kind, slot=slot, reason=reason)

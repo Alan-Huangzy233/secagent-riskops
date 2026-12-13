@@ -17,14 +17,15 @@ import threading
 import time
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..agents import triage_evidence
 from ..agents.model_triage import BudgetExceeded, RecordedTriage, TriageCall
 from ..agents.triage_api import APIConfig, APIError, APITriage, read_key
-from ..agents.triage_budget import CallUncertain, micro_usd
+from ..agents.triage_budget import CallUncertain
 from . import ai_connections, ai_monitor, ai_policy, traffic_review
 from .ai_jobs import Jobs, Ledger, InvalidAnalysisReceipt
+from .ai_weekly import WeeklyPolicy
 from .model_updates import ModelUpdates
 from .ai_summary import Aliases, VERSION, build, canonical, inventory
 
@@ -37,11 +38,12 @@ class Settings(BaseModel):
     profile_path: Path | None = None
     recording_path: Path | None = None
     keys_file: Path | None = None
-    allow_external: bool = False
+    allow_external: bool = Field(default=False, strict=True)
     approved_summary_version: Literal[1] | None = None
     total_budget_usd: Decimal = Field(default=Decimal(0), ge=0, le=1000)
     daily_budget_usd: Decimal = Field(default=Decimal(0), ge=0, le=1000)
     budget_period: Literal["lifetime", "monthly"] = "lifetime"
+    weekly: WeeklyPolicy | None = None
     approved_traffic_version: Literal["traffic-v1"] | None = None
     model_profiles: tuple[APIConfig, ...] = Field(default=(), max_length=16)
     manage_openai_key: bool = Field(default=False, strict=True)
@@ -53,6 +55,13 @@ class Settings(BaseModel):
     queue_limit: int = Field(default=100, strict=True, ge=1, le=1000)
     lease_seconds: int = Field(default=300, strict=True, ge=240, le=600)
     max_attempts: int = Field(default=2, strict=True, ge=1, le=3)
+
+    @field_validator("approved_summary_version", mode="before")
+    @classmethod
+    def explicit_version(cls, value):
+        if value is not None and type(value) is not int:
+            raise ValueError("invalid_summary_version")
+        return value
 
     @model_validator(mode="after")
     def valid(self):
@@ -75,9 +84,17 @@ class Settings(BaseModel):
             raise ValueError("background traffic analysis requires summary approval")
         if self.mode != "api" and (self.background_analysis or self.manage_openai_key or self.auto_resolve):
             raise ValueError("automation requires API mode")
-        if self.mode != "api" and self.allow_external:
+        if self.mode != "api" and (self.allow_external or self.weekly is not None):
             raise ValueError("offline modes cannot allow external calls")
         return self
+
+
+def _ceiling(amount):
+    # Decimal multiplication at the default precision can round a cap up.
+    if amount < Decimal("0.000001"):
+        raise ValueError("analysis budget below one micro-USD")
+    numerator, denominator = amount.as_integer_ratio()
+    return numerator * 1_000_000 // denominator
 
 
 class _ScheduledSkip(Exception):
@@ -108,8 +125,9 @@ def _restore_paid(record):
 
 
 class Service:
-    def __init__(self, telemetry, settings: Settings | None = None, *, provider=None, clock=None, error=None):
+    def __init__(self, telemetry, settings: Settings | None = None, *, provider=None, clock=None, error=None, transport=None):
         self.telemetry, self.settings, self.provider, self.error = telemetry, settings, provider, error
+        self.transport = transport
         self.key_rejected = self.payments_paused = False
         self.profile_gate = ai_policy.ProfileGate()
         self.has_managed_key = False
@@ -124,6 +142,13 @@ class Service:
         self.jobs = self.profile = None
         if settings is None:
             return
+        settings = self.settings = Settings.model_validate(settings.model_dump())
+        if settings.weekly and settings.weekly.approval:
+            # Never bootstrap a new live pool or allow aliasing an existing one.
+            path = settings.database_path
+            if (not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1
+                    or not path.stat().st_size or provider is not None or transport is not None):
+                raise ValueError("weekly_owner_required")
         if settings.database_path.resolve() == Path(telemetry.path).resolve():
             raise ValueError("analysis queue must use a separate database")
         self.profile = APIConfig.load(settings.profile_path) if settings.profile_path else None
@@ -150,14 +175,16 @@ class Service:
         self.aliases = Aliases(self.jobs.secret())
         self.bind_profile(self.profile)
         if settings.mode == "api":
-            self.jobs.set_budget(micro_usd(settings.total_budget_usd), micro_usd(settings.daily_budget_usd),
-                                 monthly=settings.budget_period == "monthly")
+            self.jobs.set_budget(_ceiling(settings.total_budget_usd), _ceiling(settings.daily_budget_usd),
+                                 monthly=settings.budget_period == "monthly", weekly=settings.weekly)
+            ai_policy.verify_approval_key(self)
 
     def bind_profile(self, profile):
         self.profile = profile
         settings = self.settings
         # Only the selected profile affects the request and the preview.
-        material = {"settings": settings.model_dump(mode="json", exclude={"model_profiles"}),
+        excluded = {"model_profiles"} if settings.weekly else {"model_profiles", "weekly"}
+        material = {"settings": settings.model_dump(mode="json", exclude=excluded),
                     "profile": self.profile.model_dump(mode="json") if self.profile else None,
                     "summary_version": VERSION, "dossier_version": triage_evidence.VERSION,
                     "validator_version": triage_evidence.VALIDATOR_VERSION,
@@ -186,7 +213,17 @@ class Service:
 
     @ai_policy.bound_profile
     def status(self):
-        ready = ai_policy.key_ready(self)
+        api = self.enabled and self.settings.mode == "api"
+        ready = ai_policy.credential_ready(self) if api else ai_policy.key_ready(self)
+        if api:
+            try:
+                money, blockers = ai_policy.admission(self)
+                money = ai_policy.visible_budget(money, blockers)
+            except (ValueError, sqlite3.Error, OSError, KeyError, OverflowError):
+                money, blockers = None, ["unavailable"]
+        else:
+            money, blockers = self.jobs.budget() if self.jobs else None, []
+        allowed = bool(api and not blockers)
         return {"enabled": self.enabled,
                 "provider": self.profile.provider if self.profile else None,
                 "providers": ai_connections.choices(self, ready),
@@ -194,15 +231,18 @@ class Service:
                 "models": [dict(model=p.model, input_usd=float(p.prices.input), output_usd=float(p.prices.output))
                            for p in self.profiles.values()],
                 "key_managed": bool(self.enabled and self.settings.manage_openai_key),
-                "key_ready": ready, "key_rejected": self.key_rejected, "payments_paused": self.payments_paused,
+                "key_ready": ready, "key_rejected": self.key_rejected,
+                "payments_paused": self.payments_paused or bool(money and money.get("paused")),
                 "traffic_enabled": bool(self.enabled and (self.settings.mode != "api" or self.settings.approved_traffic_version)),
                 "background_analysis": bool(self.enabled and self.settings.background_analysis),
                 "auto_resolve": bool(self.enabled and self.settings.auto_resolve),
                 "auto_daily_limit": self.settings.auto_daily_limit if self.enabled else 0, "mode": self.settings.mode if self.enabled else "disabled",
                 "model": self.profile.model if self.profile else ("offline-review" if self.enabled else None),
-                "external_calls": bool(self.enabled and self.settings.mode == "api" and ready and not self.payments_paused),
+                "external_calls": allowed, "blockers": blockers,
+                "reservation_micro": self.profile.reservation() if api and money and money["weekly"]["known"] else None,
+                "paid_available": allowed and not money["weekly"]["simulation"],
                 "summary_version": VERSION, "error": self.error,
-                "budget": self.jobs.budget() if self.jobs else None}
+                "budget": money}
 
     def _require(self):
         if not self.enabled:
@@ -250,6 +290,16 @@ class Service:
 
     @ai_policy.bound_profile
     def submit(self, bundle, actor):
+        if self.settings.mode == "api":
+            _, blocked = ai_policy.admission(self)
+            if blocked:
+                # Retain the legacy local daily/total-denial job for inspection.
+                # No live worker or unknown week may enter this compatibility path.
+                local_denial = (self.settings.weekly and self.settings.weekly.scope == "synthetic"
+                                and "insufficient_budget" in blocked
+                                and set(blocked) <= {"insufficient_budget", "simulation_only", "credentials_unavailable"})
+                if not local_denial:
+                    raise ValueError(blocked[0])
         if not ai_policy.key_ready(self) or self.payments_paused:
             raise ValueError("key_required")
         if bundle["preview_key"] != hashlib.sha256(canonical([bundle["case"], self.config_sha]).encode()).hexdigest():
@@ -329,8 +379,9 @@ class Service:
         with self.jobs.connection() as db:
             if db.execute("SELECT 1 FROM ai_meta WHERE name IN ('payments_paused','credential_rejected')").fetchone():
                 raise _ScheduledSkip
-        if not ai_policy.budget_ready(self):
-            raise BudgetExceeded("scheduled budget exhausted")
+        _, blocked = ai_policy.admission(self)
+        if blocked:
+            raise BudgetExceeded(blocked[0])
         iid = job["incident_id"]
         snapshot = self.telemetry.scheduled_ai_snapshot(iid, now, self.settings.max_events)
         if not snapshot:
@@ -345,7 +396,8 @@ class Service:
         if not self.enabled:
             return False
         job = self.jobs.claim(lease_seconds=self.settings.lease_seconds, max_attempts=self.settings.max_attempts,
-                              recover_only=self.payments_paused or not ai_policy.key_ready(self))
+                              recover_only=self.payments_paused or not ai_policy.key_ready(self)
+                              or (self.settings.mode == "api" and self.settings.weekly is None))
         if job is None:
             return False
         key = None
@@ -368,7 +420,11 @@ class Service:
                         or job["config_sha"] != self.config_sha or self.request_sha(case) != job["request_sha"]):
                     self.jobs.finish(job, "stale", error="evidence_or_configuration_changed")
                     return True
-            ledger = Ledger(self.jobs, job, before_reserve=guard)
+            if cached is None and self.settings.mode == "api":
+                _, blocked = ai_policy.admission(self)
+                if blocked:
+                    raise BudgetExceeded(blocked[0])
+            ledger = Ledger(self.jobs, job, before_reserve=guard, service=self)
             if cached is not None:
                 call = _restore_paid(cached)
             elif self.provider is not None:
@@ -382,15 +438,18 @@ class Service:
                     return True
             else:
                 key = read_key(self.settings.keys_file, self.profile.key_name)
-                call = APITriage(self.profile, key, ledger=ledger, tape=Path(job["run_id"])).triage(case)
+                call = APITriage(self.profile, key, ledger=ledger, tape=Path(job["run_id"]),
+                                 transport=self.transport).triage(case)
             try:
                 call = self._checked(call, case, job["request_sha"], json.loads(job["local_json"])["meta"]["execution_mode"])
+                if cached is not None:
+                    call = replace(call, metadata={**call.metadata, "recovered": True, "additional_usd": 0.0})
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
                 self.jobs.finish(job, "review", error="invalid_analysis_record")
                 return True
             state = "review" if call.verdict == "abstain" else "complete"
             self.jobs.finish(job, state, record=call.to_record())
-            if self.settings.auto_resolve and case["kind"] == "ssh" and state == "complete":
+            if cached is None and self.settings.auto_resolve and case["kind"] == "ssh" and state == "complete":
                 # The paid job is already durable. Never re-submit to handle
                 # a policy failure, a changed dossier or a local write error.
                 try:
@@ -404,8 +463,8 @@ class Service:
         except InvalidAnalysisReceipt:
             # Preserve the settled row, attempt and charge. Only this job is terminal.
             self.jobs.finish(job, "review", error="invalid_analysis_record")
-        except BudgetExceeded:
-            self.jobs.finish(job, "budget_exhausted", error="budget_exhausted")
+        except BudgetExceeded as exc:
+            self.jobs.finish(job, "budget_exhausted", error=ai_policy.skip_reason(exc))
         except (APIError, CallUncertain) as exc:
             if str(exc) in ("http_401", "http_403"):
                 ai_policy.reject_key(self, key)

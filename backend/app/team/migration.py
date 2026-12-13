@@ -254,6 +254,8 @@ def _duplicate(source, destination, kind):
 
 
 def _archive_jobs(db, path):
+    from ..telemetry import ai_weekly
+
     if not path:
         return {}
     with closing(_read(path)) as src:
@@ -265,10 +267,14 @@ def _archive_jobs(db, path):
         )
         meta = dict(src.execute("SELECT name,value FROM ai_meta"))
         intact(
-            meta.get("queue_kind") == "ssh"
+            meta.get("queue_kind") in ("ssh", ai_weekly.OWNER_KIND)
             and "shared_budget_owner" not in meta
             and len(bytes.fromhex(meta["alias_secret"])) == 32
         )
+        if meta["queue_kind"] == ai_weekly.OWNER_KIND:
+            ai_weekly.validate_archive(src)
+        else:
+            intact(ai_weekly.stored_policy(src) is None)
         stats = _summarize(src, AI)
     db.execute(
         "ATTACH DATABASE ? AS archive", (path.as_uri() + "?immutable=1&mode=ro",)

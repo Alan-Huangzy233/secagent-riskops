@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 from types import SimpleNamespace
 
@@ -99,6 +100,7 @@ def configure(db, site, actor, command):
 
 
 def budget(db, site):
+    from ..telemetry import ai_weekly
     from .migration import accounting
 
     meta = metadata(db, site)
@@ -106,11 +108,23 @@ def budget(db, site):
         return dict(mode="no_archive", paid=False)
     amounts = accounting(db)
     intact(amounts == meta["amounts"])
+    origin = audit.entry(db, site, 1)
+    intact(
+        origin["event_type"] == "snapshot.imported"
+        and origin["payload"]["manifest"] == meta["id"]
+    )
+    # No rollover from the browser clock. Even pre-extension copies carry
+    # the signed time of the first successful archive import.
+    captured = datetime.fromisoformat(origin["recorded_at"])
+    intact(captured.tzinfo is not None)
+    at = int(captured.timestamp())
+    period, _, _ = ai_weekly.snapshot(db, at, include_unknown=True)
     return dict(
         mode="archive",
         paid=False,
         accounting=amounts,
-        period=Archive(db, site)._budget(db, site.now()),
+        as_of=at,
+        period=period,
     )
 
 

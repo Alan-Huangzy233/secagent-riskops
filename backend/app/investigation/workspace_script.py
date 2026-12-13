@@ -26,6 +26,9 @@ const states={pending:'待复核',acknowledged:'已知晓',resolved:'已解决',
  evidence_changed:'案件已变化，请刷新后重新核对',not_found:'未找到可查看的案件',login:'登录已过期，请返回控制台重新登录',
  disabled:'未启用',configured:'已配置',blocked:'有条件未满足',offline_only:'当前为离线模式',budget_restricted:'无预算权限',
  paused:'已暂停付费分析',credentials_unavailable:'凭据缺失或不可用',insufficient_budget:'预算不足',ledger_halted:'账本暂停',
+ weekly_unknown:'周额度未知',weekly_exhausted:'周余额不足',weekly_approval_expired:'周额度授权不在有效期',
+ weekly_mismatch:'额度归属或授权不一致',clock_rollback:'账本时钟回退',budget_period_changed:'预算周期已变化',
+ simulation_only:'仅限离线模拟',reconciliation_required:'存在待对账费用',summary_approval_required:'摘要尚未获准',
  summary_unavailable:'摘要不可用',incomplete_evidence:'证据不完整',no_eligible_incident:'无符合条件的新告警',
  submission_unavailable:'未能提交',scheduled_not_eligible:'已处置、证据变化或不在调度窗口',expired_slot:'调度时段已过期',
  complete:'完成',review:'需复核',queued:'排队中',running:'处理中',recoverable:'可恢复',skipped:'已跳过',stale:'已过期',
@@ -118,13 +121,26 @@ function configureFilters(changed){
 }
 function displayStatus(parent,status){
  parent.replaceChildren();
+ if(status.mode==='restricted'){
+  parent.append(el('p',status.paid_available===true?'付费分析可用':'付费分析不可用'));
+  return;
+ }
  facts(parent,[['当前模型',status.model||'未配置'],['定时分析',name(status.scheduler_state||'disabled')],
   ['最近调度',status.schedule?date(status.schedule.at*1000)+' · '+name(status.schedule.state)+(status.schedule.error_code?' · '+name(status.schedule.error_code):''):'无可见记录']]);
- if(status.budget){
-  const b=status.budget;
+ const w=status.budget?.weekly;
+ const reset=Number.isSafeInteger(w?.reset_at)&&w.reset_at>0&&w.reset_at<253402300800?
+  new Date(w.reset_at*1000).toISOString().slice(0,16).replace('T',' ')+' UTC（按 '+w.timezone+'）':'未知';
+ if(w?.known===true){
+  const b=status.budget,micro=n=>Number.isSafeInteger(n)?n.toLocaleString('zh-CN')+' 微美元':'未知';
+  facts(parent,[['费用范围',w.simulation?'仅离线模拟':'本机共享账本'],['本周余量',micro(w.left)],
+   ['本周已结',micro(w.charged)],['本周预留',micro(w.reserved)],['周重置',reset],
+   ['全期未结',micro(w.all_reserved)+' · '+w.all_unsettled+' 笔'],['扣费不明',w.uncertain+' 笔'],['冲突',w.conflicts+' 笔']]);
   facts(parent,[['今日余量',usd(b.daily_left_usd)],[b.period==='monthly'?'月度余量':'总额余量',usd(b.left_usd)],
    ['未结预留',usd(b.reserved_usd)+' · '+b.unsettled+' 笔'],['预计预留',usd(status.estimated_usd)]]);
+ }else if(status.budget){
+  facts(parent,[['周额度','未知'],['周重置',reset]]);
  }
+ if(status.mode==='api')parent.append(el('p',status.paid_available===true?'付费分析可用':'付费分析不可用'));
  if(status.blockers.length)parent.append(el('div',status.blockers.map(name).join(' · '),'note notice'));
  parent.append(el('p','此处仅免费预览，不提交任务。预算以账本再次核对为准。','explain'));
 }

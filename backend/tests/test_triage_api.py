@@ -14,6 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.agents import model_triage
+from weekly_fixture import mock_transport
 from app.agents.triage_api import APIConfig, APIError, APITriage, normalize, read_key, validate_verdict
 from app.agents.triage_budget import BudgetLedger, CallUncertain
 from app.evaluation import synthetic, triage
@@ -355,7 +356,7 @@ def test_cli_uses_explicit_profile_keys_and_shared_ledger_without_a_paid_connect
     args = ["--data", str(dataset), "--tape", str(tmp_path / "calls.jsonl"), "--out", str(tmp_path / "report.json"),
             "--config", str(ROOT / "examples/model-triage/openai-luna-low.json"), "--limit", "1"]
     assert triage.main(args + ["--live", "--keys-file", str(keys), "--ledger", str(tmp_path / "budget.sqlite3"),
-                              "--budget-usd", "10"]) == 0
+                              "--budget-usd", "10"], transport=mock_transport()) == 0
     report = json.loads((tmp_path / "report.json").read_text())
     assert report["configuration"]["provider"] == "openai"
     assert report["shared_budget"]["attempts"] == 1

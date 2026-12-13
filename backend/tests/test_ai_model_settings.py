@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.agents.triage_api import APIConfig, read_key
 from app.live_api import create_app
+from weekly_fixture import mock_transport, simulated_week
 from app.telemetry import ai_policy
 from app.telemetry.ai_triage import Service, Settings
 from app.telemetry.joint_ai_service import Service as JointService, Settings as JointSettings
@@ -31,11 +32,11 @@ def catalog():
 
 def managed(w):
     folder = w.path / "private"
-    cfg = Settings(mode="api", database_path=folder/"jobs.sqlite", keys_file=folder/"openai-key.json",
+    cfg = Settings(mode="api", weekly=simulated_week(), database_path=folder/"jobs.sqlite", keys_file=folder/"openai-key.json",
                    profile_path=ROOT / "examples/model-triage/openai-luna-low.json",
                    allow_external=True, approved_summary_version=1, daily_budget_usd=5, total_budget_usd=100,
                    budget_period="monthly", manage_openai_key=True, model_profiles=(catalog(),))
-    return Service(w.store, cfg, clock=lambda: w.tick.value)
+    return Service(w.store, cfg, transport=mock_transport(), clock=lambda: w.tick.value)
 
 
 def test_credentials_and_selection_persist_with_no_key_in_responses_or_jobs(world, password_hash):
@@ -135,7 +136,7 @@ def test_old_key_file_works_and_model_change_cannot_reenable_a_denied_key(world)
 def test_joint_and_ssh_bind_same_selected_profile_and_prices_after_restart(saved, tmp_path):
     spec, case_id, _ = saved
     root = tmp_path / "managed"
-    cfg = Settings(mode="api", database_path=root/"jobs.sqlite", keys_file=root/"openai-key.json",
+    cfg = Settings(mode="api", weekly=simulated_week(), database_path=root/"jobs.sqlite", keys_file=root/"openai-key.json",
                    profile_path=ROOT / "examples/model-triage/openai-luna-low.json",
                    allow_external=True, approved_summary_version=1, daily_budget_usd=5, total_budget_usd=100,
                    budget_period="monthly", manage_openai_key=True, model_profiles=(catalog(),))

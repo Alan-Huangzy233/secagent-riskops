@@ -29,6 +29,8 @@ const cfg={enabled:true,model_auto_update:true,mode:'api',model:'model-standard'
  csrf_token:'csrf-test',payments_paused:false,background_analysis:true,auto_resolve:true,auto_daily_limit:10,
  models:[{model:'model-standard',input_usd:1,output_usd:5},{model:'model-economy',input_usd:0.1,output_usd:0.5}],
  budget:{period:'monthly',daily_usd:5,total_usd:100,charged_usd:0.88,reserved_usd:0.12,today_committed_usd:0.12}};
+cfg.budget.weekly={simulation:true,known:true,unit:'micro_usd',scope:'local_owner',reason:null,reset_at:1801000000,timezone:'UTC',
+ limit:5000000,charged:880000,reserved:120000,left:4000000,all_unsettled:1,all_reserved:120000,uncertain:1,conflicts:0};
 """
 
 

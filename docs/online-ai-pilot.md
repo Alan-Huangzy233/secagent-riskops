@@ -1,5 +1,8 @@
 # Proposed first online AI pilot
 
+> **R2 spending requirement**
+> The historical pilot and evaluation figures below confer no current allowance. A new paid request requires verified approval on the [shared weekly owner](r2-weekly.md).
+
 Prepared 2026-10-08; **proposal only, not permission to activate, spend or send
 production data**. The console's offline mode is a workflow rehearsal whose
 result always asks for human review. It does not run a local language model.

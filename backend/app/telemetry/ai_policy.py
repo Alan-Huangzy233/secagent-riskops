@@ -14,6 +14,7 @@ from ..agents.model_triage import TriageCall
 from ..agents.triage_api import read_key
 from .ai_summary import canonical, inventory
 from . import ai_connections as connections
+from . import ai_weekly
 
 OPENAI_ENDPOINT = "https://api.openai.com/v1/responses"
 
@@ -157,6 +158,7 @@ def save_connection(service, model, key, actor, joint=None, *, provider=None, ba
             if shared:
                 joint.bind_profile()
         connections.remember(service, values)
+        verify_approval_key(service)
 
 
 def replace_key(service, value, actor):
@@ -185,16 +187,161 @@ def reject_key(service, attempted):
             service.key_rejected = True
 
 
+def skip_reason(error):
+    code = str(error)
+    if code in {"weekly_unknown", "weekly_exhausted", "weekly_mismatch", "weekly_approval_expired",
+                "clock_rollback", "budget_period_changed", "reconciliation_required", "scheduled_not_eligible", "paused",
+                "simulation_only", "ledger_halted", "credentials_unavailable", "insufficient_budget",
+                "summary_approval_required"}:
+        return code
+    return "budget_exhausted"
+
+
+def _key_stamp(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_nlink != 1
+            or info.st_uid != os.geteuid() or not 0 < info.st_size <= 16384):
+        raise ValueError("credentials_unavailable")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def verify_approval_key(service):
+    """At explicit configuration/rotation only. GETs check metadata, never credentials."""
+    import hashlib
+    service.approved_key_stamp = None
+    cfg = service.settings
+    if cfg.weekly and cfg.weekly.approval:
+        try:
+            before = _key_stamp(cfg.keys_file)
+            key = read_key(cfg.keys_file, service.profile.key_name)
+            if (hashlib.sha256(key.encode()).hexdigest() == cfg.weekly.approval.credential_sha256
+                    and _key_stamp(cfg.keys_file) == before):
+                service.approved_key_stamp = before
+        except (ValueError, OSError):
+            pass
+
+
+def credential_ready(service):
+    if not key_ready(service) or service.key_rejected:
+        return False
+    cfg = service.settings
+    if cfg.weekly and cfg.weekly.approval:
+        try:
+            return _key_stamp(cfg.keys_file) == service.approved_key_stamp
+        except (ValueError, OSError):
+            return False
+    if service.provider is not None or service.settings.manage_openai_key:
+        return True
+    try:
+        info = service.settings.keys_file.lstat()
+        return (stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077
+                and info.st_nlink == 1 and 0 < info.st_size <= 16384)
+    except OSError:
+        return False
+
+
+def admission(service, *, joint=None):
+    """Free, local projection. Only the worker ever reads a key for dispatch."""
+    jobs = joint.jobs if joint else service.jobs
+    money, reasons = jobs.admission(service.profile.reservation())
+    cfg = service.settings
+    policy = cfg.weekly
+    if (cfg.mode != "api" or cfg.allow_external is not True or type(cfg.approved_summary_version) is not int
+            or cfg.approved_summary_version != 1):
+        reasons.append("summary_approval_required")
+    if service.payments_paused and "paused" not in reasons:
+        reasons.append("paused")
+    if not credential_ready(service) and "credentials_unavailable" not in reasons:
+        reasons.append("credentials_unavailable")
+    if policy is None or service.jobs.weekly != policy:
+        if not any(r.startswith("weekly_") for r in reasons):
+            reasons.append("weekly_unknown")
+    else:
+        transport = joint.transport if joint else service.transport
+        if policy.scope == "synthetic":
+            from httpx import MockTransport
+            if type(transport) is not MockTransport and (joint or service.provider is None):
+                reasons.append("simulation_only")
+        elif (transport is not None or service.provider is not None
+              or policy.approval.profile_sha256 != ai_weekly.digest(service.profile.model_dump(mode="json"))):
+            reasons.append("weekly_mismatch")
+    return money, reasons
+
+
+def visible_budget(money, reasons):
+    """Expose only availability and reset metadata for an unverified week."""
+    if not money:
+        return None
+    week = money["weekly"]
+    if week["known"] and "weekly_mismatch" not in reasons:
+        return money
+    safe = {key: week[key] for key in ("unit", "scope", "simulation", "timezone", "reset_at")}
+    safe.update(known=False, reason=week["reason"] or "weekly_mismatch")
+    return dict(weekly=safe, halted=money["halted"], paused=money.get("paused", False))
+
+
 def budget_ready(service):
-    money = service.jobs.budget()
-    return fits_budget(money, service.profile.reservation())
+    return not admission(service)[1]
 
 
 def fits_budget(money, reserve):
-    def micro(name):
-        return round(money[name] * 1e6)
-    return (not money["halted"] and micro("today_committed_usd") + reserve <= micro("daily_usd")
-            and micro("charged_usd") + micro("reserved_usd") + reserve <= micro("total_usd"))
+    return not ai_weekly.blockers(money, reserve)
+
+
+def authorize(service, job, amount, binding, *, joint=None):
+    """Recheck the claimed mode, current authority, price and body under the owner lock."""
+    from ..agents.model_triage import BudgetExceeded
+    cfg = service.settings
+    policy = cfg.weekly
+    worker = joint or service
+    case = json.loads(job["dossier_json"])
+    if (cfg.mode != "api" or cfg.allow_external is not True or type(cfg.approved_summary_version) is not int
+            or cfg.approved_summary_version != 1
+            or policy is None or policy != service.jobs.weekly or service.payments_paused
+            or amount != service.profile.reservation()
+            or job["config_sha"] != worker.config_sha or not credential_ready(service)
+            or json.loads(job["local_json"])["meta"]["execution_mode"] != "api"):
+        raise BudgetExceeded("weekly_mismatch")
+    if joint:
+        from .joint_ai_summary import VERSION
+        if (joint.settings.mode != "api" or joint.settings.allow_external is not True
+                or joint.settings.approved_summary_version != VERSION
+                or joint.jobs.budget_owner is not service.jobs or joint.profile != service.profile
+                or case["review_state"] != "current"):
+            raise BudgetExceeded("weekly_mismatch")
+    elif case["kind"] == "traffic_review":
+        if cfg.approved_traffic_version != "traffic-v1":
+            raise BudgetExceeded("weekly_mismatch")
+    elif case["kind"] != "ssh":
+        raise BudgetExceeded("weekly_mismatch")
+    if job["actor"] in ("scheduler:ssh", "scheduler:traffic") and (
+            not cfg.background_analysis or not 0 <= service.jobs.clock() - job["created"] <= 900):
+        raise BudgetExceeded("scheduled_not_eligible")
+    if policy.approval:
+        from ..agents import joint_triage_api
+        from . import ai_monitor
+        if joint:
+            meta = json.loads(job["local_json"])["meta"]
+            current = joint._current(job["incident_id"], meta["case_revision"])
+            fingerprint = joint_triage_api.fingerprint(service.profile, case)
+            body = joint_triage_api.request(service.profile, case)
+        else:
+            if case["kind"] == "traffic_review":
+                scope = json.loads(job["local_json"])["meta"]["scope"]
+                current = ai_monitor.traffic_bundle(service, queued=True, **scope)
+            elif job["actor"] == "scheduler:ssh":
+                current = service._scheduled_ssh(job)
+            else:
+                current = service._bundle(job["incident_id"])
+            fingerprint = service.profile.fingerprint(case)
+            body = service.profile.request(case)
+        if (not current or current["case"] != case or current["preview_key"] != job["cache_key"]
+                or job["request_sha"] != fingerprint or worker.transport is not None):
+            raise BudgetExceeded("weekly_mismatch")
+        if (service.provider is not None
+                or binding != (ai_weekly.digest(service.profile.model_dump(mode="json")),
+                               policy.approval.credential_sha256, ai_weekly.digest(body))):
+            raise BudgetExceeded("weekly_mismatch")
 
 
 def approval_key(service, snapshot):

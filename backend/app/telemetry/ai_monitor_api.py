@@ -130,8 +130,13 @@ def register_routes(app, operator, operator_write, ai_service, ai_result):
     @app.get("/api/ai/traffic/preview", dependencies=[Depends(operator)])
     def preview(request: Request, minutes: int = 60, source_id: str = Query("all", max_length=72),
                 protocol: str = Query("all", max_length=24)):
-        return ai_result(lambda: ai_monitor.traffic_bundle(
-            ai_service(request), minutes=minutes, source_id=source_id, protocol=protocol))
+        def action():
+            service = ai_service(request)
+            bundle = ai_monitor.traffic_bundle(service, minutes=minutes, source_id=source_id, protocol=protocol)
+            status = service.status()
+            return {**bundle, "execution": {k: status[k] for k in (
+                "enabled", "mode", "external_calls", "paid_available", "blockers", "reservation_micro", "budget")}}
+        return ai_result(action)
 
     @app.post("/api/ai/traffic", dependencies=[Depends(operator_write)], status_code=202)
     def submit(request: Request, body: TrafficRequest):
