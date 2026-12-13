@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
@@ -11,6 +12,9 @@ import sys
 from unittest.mock import Mock, patch
 
 import pytest
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scripts import soak_r2 as runner
 from scripts import soak_r2_report as report
@@ -40,10 +44,7 @@ def frames(output):
     ]
 
 
-@pytest.fixture(scope="module")
-def rehearsal(tmp_path_factory):
-    private = tmp_path_factory.mktemp("soak")
-    private.chmod(0o700)
+def _create_sample(private):
     output = private / "report"
     double = Mock()
     double.cycle.return_value = hook_result()
@@ -72,7 +73,36 @@ def rehearsal(tmp_path_factory):
     factory.assert_called_once()
     double.cycle.assert_called_once_with(1)
     assert not factory.call_args.args[0].parent.exists()
-    return output, result, copied
+    assert json.loads((output / "summary.json").read_bytes()) == result
+
+
+@pytest.fixture(scope="module")
+def rehearsal(tmp_path_factory):
+    private = tmp_path_factory.mktemp("soak")
+    private.chmod(0o700)
+    # On Linux the first exec can inherit a large pytest process's RSS high
+    # water mark. Start the supervisor from a fresh lightweight interpreter.
+    # Keep the actual resource limits and the real worker checks unchanged.
+    launch = """
+import subprocess, sys
+subprocess.run([sys.executable, "-IB", *sys.argv[1:]], check=True, timeout=180)
+"""
+    subprocess.run(
+        [
+            sys.executable,
+            "-IB",
+            "-c",
+            launch,
+            str(Path(__file__).resolve()),
+            str(private),
+        ],
+        cwd=report.ROOT,
+        check=True,
+        timeout=200,
+    )
+    output = private / "report"
+    summary = json.loads((output / "summary.json").read_bytes())
+    return output, summary, private / "r2-soak-check"
 
 
 def test_short_real_collection_has_an_ineligible_receipt(rehearsal):
@@ -465,3 +495,7 @@ def test_do_not_accept_fallback_for_opted_in_run(tmp_path, monkeypatch):
     assert worker.call_args.kwargs["batch_writes"] is True
     assert json.loads((target / "failure.json").read_bytes())["reason"] == "writer_mode"
     assert not (target / "summary.json").exists()
+
+
+if __name__ == "__main__":
+    _create_sample(Path(sys.argv[1]))
