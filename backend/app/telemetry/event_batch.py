@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import chain
 import sqlite3
 import sys
 from typing import Any, Callable
@@ -11,8 +12,13 @@ from typing import Any, Callable
 _MAX_CACHED_BYTES = 2 * 1024**2
 _CONFLICT = "event_id was already used for different content"
 _INSERT = """INSERT INTO events(source_id,event_id,hostname,timestamp,event_ts,
-              received_at,event_type,src_ip,ssh_user,record_json)
-              VALUES(?,?,?,?,?,?,?,?,?,?)"""
+              received_at,event_type,src_ip,ssh_user,record_json) VALUES"""
+_VALUES = "(?,?,?,?,?,?,?,?,?,?)"
+_PRIOR = (
+    "SELECT event_id,record_hash FROM event_receipts "
+    "WHERE source_id=? AND event_id IN ("
+)
+_PAGE = 32
 
 
 class EventBatch:
@@ -65,7 +71,11 @@ class EventBatch:
     def _existing(self, db):
         # The same indexed (source_id, event_id) key as the individual lookup.
         # A select is shared by many rows, including duplicates within a packet.
-        width = min(256, db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1)
+        width = min(
+            256,
+            db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1,
+            (db.getlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH) - len(_PRIOR)) // 2,
+        )
         if width < 1:
             raise sqlite3.OperationalError("receipt query limit too small")
         keys = list(self._hashes)
@@ -74,14 +84,48 @@ class EventBatch:
             page = keys[offset : offset + width]
             marks = ",".join("?" * len(page))
             for key, fingerprint in db.execute(
-                "SELECT event_id,record_hash FROM event_receipts "
-                f"WHERE source_id=? AND event_id IN ({marks})",
+                _PRIOR + marks + ")",
                 (self.source, *page),
             ):
                 if self._hashes[key] != fingerprint:
                     raise ValueError(_CONFLICT)
                 existing.add(key)
         return existing
+
+    def _events(self, db, rows):
+        # Multi-row SQL saves repeated execution of the SQLite program. Bound
+        # the number of variables, statement length and SQLite temporary data.
+        # Only placeholders enter SQL. All event fields remain bound values.
+        width = min(
+            _PAGE,
+            db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // _VALUES.count("?"),
+            (db.getlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH) - len(_INSERT) + 1)
+            // (len(_VALUES) + 1),
+        )
+        if width < 1:
+            raise sqlite3.OperationalError("event insert limit too small")
+        for offset in range(0, len(rows), width):
+            page = rows[offset : offset + width]
+            if page[-1][3] is None:
+                # Once the text budget is exhausted every remaining entry is
+                # uncached. Stream them without building another large buffer.
+                rest = rows[offset:]
+                inserted = db.executemany(
+                    _INSERT + _VALUES,
+                    (
+                        (*fields, text if text is not None else self._encode(doc))
+                        for _, fields, doc, text in rest
+                    ),
+                )
+                if inserted.rowcount != len(rest):
+                    raise sqlite3.IntegrityError("missing event")
+                return
+            statement = _INSERT + ",".join([_VALUES] * len(page))
+            params = list(
+                chain.from_iterable((*fields, text) for _, fields, _, text in page)
+            )
+            if db.execute(statement, params).rowcount != len(page):
+                raise sqlite3.IntegrityError("missing event")
 
     def write(self, db: sqlite3.Connection) -> list[dict[str, Any]]:
         """Call only after BEGIN IMMEDIATE and the normal batch replay guard."""
@@ -97,20 +141,12 @@ class EventBatch:
             rows = [row for row in rows if row[0][1] not in prior]
         if not rows:
             return []
-        # Both native loops use the original SQL semantics, including the
-        # installed triggers. A short insert must roll back the whole batch.
+        # Keep all triggers active, including when the counter backfill is
+        # incomplete. A short insert must roll back the whole batch.
         receipts = db.executemany(
             "INSERT INTO event_receipts VALUES(?,?,?,?)", (row[0] for row in rows)
         )
         if receipts.rowcount != len(rows):
             raise sqlite3.IntegrityError("missing event receipt")
-        events = db.executemany(
-            _INSERT,
-            (
-                (*fields, text if text is not None else self._encode(doc))
-                for _, fields, doc, text in rows
-            ),
-        )
-        if events.rowcount != len(rows):
-            raise sqlite3.IntegrityError("missing event")
+        self._events(db, rows)
         return [row[2] for row in rows]

@@ -458,3 +458,98 @@ def test_read_only_team_store_cannot_become_a_collector(tmp_path):
     with pytest.raises(ValueError, match="no collectors"):
         copy.ingest("east", "node", "invalid", [message(1)])
     assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "bind_limit,events,expected_pages",
+    [
+        (900, 20, [20]),
+        (900, 65, [32, 32, 1]),
+        (320, 63, [32, 31]),
+        (239, 49, [23, 23, 3]),
+        (24, 5, [2, 2, 1]),
+        (10, 3, [1, 1, 1]),
+    ],
+)
+def test_parameterized_event_inserts_are_bounded_and_ordered(
+    tmp_path, monkeypatch, bind_limit, events, expected_pages
+):
+    active = writer(tmp_path / "active.sqlite", True)
+    original = active._connection
+    sizes = []
+    receipt_calls = []
+    source = "east'?"
+
+    class Capture:
+        def __init__(self, db):
+            self.db = db
+
+        def __getattr__(self, name):
+            return getattr(self.db, name)
+
+        def execute(self, sql, *args):
+            if sql.startswith("INSERT INTO events("):
+                assert self.db.in_transaction
+                assert source not in sql
+                assert len(args[0]) == sql.count("?") <= bind_limit
+                sizes.append(len(args[0]) // 10)
+            return self.db.execute(sql, *args)
+
+        def executemany(self, sql, *args):
+            if sql.startswith("INSERT INTO event_receipts"):
+                receipt_calls.append(sql)
+            return self.db.executemany(sql, *args)
+
+    @contextmanager
+    def watched(**options):
+        with original(**options) as db:
+            db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, bind_limit)
+            yield Capture(db)
+
+    monkeypatch.setattr(active, "_connection", watched)
+    payload = [message("it's-" + str(i)) for i in range(events)]
+    assert active.ingest(source, "node", "first", payload)["accepted"] == events
+    assert sizes == expected_pages and len(receipt_calls) == 1
+    assert active.ingest(source, "node", "again", payload)["duplicates"] == events
+    assert sizes == expected_pages and len(receipt_calls) == 1
+    with original() as db:
+        assert [
+            row[0] for row in db.execute("SELECT event_id FROM events ORDER BY rowid")
+        ] == [row["event_id"] for row in payload]
+    assert source_totals.verify(active)["differing_groups"] == 0
+
+
+@pytest.mark.parametrize("failure", ["IGNORE", "ABORT,'batch_page'"])
+def test_short_or_failed_second_page_rolls_back_receipts_events_and_summaries(
+    tmp_path, failure
+):
+    old, active = versions(tmp_path)
+    for instance in (old, active):
+        instance.ingest("east", "node", "before", [message("stable")])
+    with active._connection(write=True) as db:
+        db.execute(f"""CREATE TRIGGER short_event BEFORE INSERT ON events
+                     WHEN NEW.event_id='58' BEGIN SELECT RAISE({failure}); END""")
+    prior = state(active)
+    data = [message(i) for i in range(95)]
+    with pytest.raises(sqlite3.IntegrityError):
+        active.ingest("east", "node", "retry", data)
+    assert prior == state(active)
+    with active._connection(write=True) as db:
+        db.execute("DROP TRIGGER short_event")
+    for instance in (old, active):
+        assert instance.ingest("east", "node", "retry", data)["accepted"] == 95
+    assert state(active) == state(old)
+
+
+def test_short_sql_limit_restricts_lookup_and_values(tmp_path, monkeypatch):
+    from app.telemetry.event_batch import EventBatch
+
+    packets = [store._normalize(message(i), NOW) for i in range(260)]
+    plan = EventBatch("east", "node", store._iso(NOW), packets, store._json)
+    active = writer(tmp_path / "short.sqlite", True)
+    active.ingest("east", "node", "empty", [])
+    with active._connection(write=True) as db:
+        db.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 400)
+        assert len(plan.write(db)) == 260
+        assert plan.write(db) == []
+    assert source_totals.verify(active)["differing_groups"] == 0
