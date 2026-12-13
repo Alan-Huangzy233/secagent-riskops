@@ -354,11 +354,26 @@ class Exercise(proof.Reconciliation):
         return dict(report=self.report, pin=self.pin())
 
 
-def _offline(event, args):
+def _batch_handle(name):
+    # The idle connection opens the existing local SSH database with mode=rw
+    # to prevent SQLite from recreating a missing file. Compare the complete
+    # URI, including the exact query, before checking the private file.
+    path = Path.cwd() / proof.FILES[0]
+    if name != path.as_uri() + "?mode=rw":
+        return False
+    try:
+        proof.file_identity(path)
+    except (OSError, Failure):
+        return False
+    return True
+
+
+def _offline(event, args, *, batch=False):
     if event == "sqlite3.connect":
         name = str(args[0])
         require(
             name == ":memory:"
+            or (batch is True and _batch_handle(name))
             or any(
                 name in (str(path), path.as_uri() + "?mode=ro")
                 and not path.is_symlink()
@@ -378,7 +393,8 @@ def _offline(event, args):
 
 def _worker(control):
     try:
-        sys.addaudithook(_offline)
+        batch = control["current"] is True and control["batch"] is True
+        sys.addaudithook(lambda event, args: _offline(event, args, batch=batch))
         os.umask(0o077)
         root = Path.cwd()
         require(
