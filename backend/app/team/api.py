@@ -111,6 +111,7 @@ def create_team_app(
     blind_review=False,
     guided_review=False,
     briefs=False,
+    review_planning=False,
 ):
     """Call only on an explicitly prepared private copy with a separate HTTPS origin."""
     if enabled is not True:
@@ -120,7 +121,7 @@ def create_team_app(
         require(bool(meta.get("shifts")) == (shifts is True), "unavailable", 503)
         if blind_review is True:
             require(meta.get("blind"), "unavailable", 503)
-        if guided_review is True or briefs is True:
+        if guided_review is True or briefs is True or review_planning is True:
             require(shifts is True, "unavailable", 503)
         if shifts is True:
             generation_view.active(db, site, full=True)
@@ -161,6 +162,7 @@ def create_team_app(
         blind_enabled=blind_review is True,
         guided_enabled=guided_review is True,
         briefs_enabled=briefs is True,
+        planning_enabled=review_planning is True,
     )
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(Boundary, origin=site.origin)
@@ -270,6 +272,8 @@ def create_team_app(
                 require(service.shifts_enabled, "not_found", 404)
             if resource == "shifts/groups":
                 require(service.guided_enabled, "not_found", 404)
+            if resource == "shifts/plan":
+                require(service.planning_enabled, "not_found", 404)
             if resource == "http/export":
                 require(state.soc_http, "not_found", 404)
             if resource == "login":

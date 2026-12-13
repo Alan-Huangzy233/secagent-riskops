@@ -60,11 +60,13 @@ class Team:
         blind_enabled=False,
         guided_enabled=False,
         briefs_enabled=False,
+        planning_enabled=False,
     ):
         self.site = site
         self.shifts_enabled = shifts_enabled
         self.blind_enabled = blind_enabled
         self.guided_enabled = guided_enabled
+        self.planning_enabled = planning_enabled is True and shifts_enabled is True
         self.briefs_enabled = briefs_enabled is True and shifts_enabled is True
         self.auth = Directory(site, migration.keys(config))
 
@@ -156,6 +158,8 @@ class Team:
                         data["blind"] = True
             if self.guided_enabled and (actor.can("review") or actor.can("vote")):
                 data["guided"] = True
+            if self.planning_enabled and (actor.can("review") or actor.can("vote")):
+                data["review_planning"] = True
             return data
         if resource == "accounts":
             return self.auth.accounts(actor)
@@ -208,7 +212,11 @@ class Team:
                 require(self.shifts_enabled, "not_found", 404)
                 if resource == "shifts/groups":
                     require(self.guided_enabled, "not_found", 404)
-                return shifts.handle(db, site, bound, a, viewer, resource, c)
+                if resource == "shifts/plan":
+                    require(self.planning_enabled, "not_found", 404)
+                return shifts.handle(
+                    db, site, bound, a, viewer, resource, c, guided=self.guided_enabled
+                )
             if resource == "cases/export":
                 return evidence.export_case(db, site, bound, a, viewer, c)
             if resource == "http/export":

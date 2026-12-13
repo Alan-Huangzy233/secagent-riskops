@@ -8,11 +8,12 @@ import unicodedata
 from ..investigation.access import Rejected, digest
 from . import audit, generation_view, identity, plans, shift_refs, shift_state as store
 from .base import require
-from . import shift_reading
+from . import shift_planning, shift_reading
 from .shift_schema import Action, Export, Inspect, Queue, References
 
 POST = {
     "shifts/list": (Queue, "read", False),
+    "shifts/plan": (shift_planning.Estimate, "read", False),
     "shifts/groups": (shift_reading.Guided, "read", False),
     "shifts/read": (Inspect, "read", False),
     "shifts/references": (References, "read", False),
@@ -395,7 +396,19 @@ def _action(db, site, state, actor, viewer, cmd, doc):
     return store.remember(db, site, actor, cmd, command_hash, doc)
 
 
-def handle(db, site, state, actor, viewer, resource, cmd):
+def handle(db, site, state, actor, viewer, resource, cmd, *, guided=False):
+    if resource == "shifts/plan":
+        require(actor.can("review") or actor.can("vote"))
+        now = site.now()
+        rows, counts, scope = select(db, site, state, actor, viewer, cmd.filters, now)
+        result = shift_planning.project(
+            rows, counts, scope, cmd, state.soc_navigation, now, guided=guided
+        )
+        if guided:
+            # Keep individual time order even when adjacent cases could be read together.
+            separate = shift_reading.Guided(separated=True)
+            return shift_reading.page(db, site, viewer, separate, result)
+        return result
     if resource == "shifts/list":
         return _listing(db, site, state, actor, viewer, cmd)
     if resource == "shifts/groups":
