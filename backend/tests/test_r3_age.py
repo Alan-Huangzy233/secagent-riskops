@@ -1,8 +1,10 @@
 """WAL aging and rollover fixtures. No real wait and no external source required."""
 
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing
 from copy import deepcopy
 from itertools import count
+import multiprocessing
 import sqlite3
 import time
 
@@ -204,10 +206,7 @@ def test_tampered_cycle_is_rejected_after_rehash(path, bad, reason):
         drill.Proof(data).check(0, rows, check)
 
 
-def test_real_compressed_worker_with_pinned_snapshot_and_backup(tmp_path):
-    root = tmp_path / "r3-age-fixture"
-    root.mkdir(mode=0o700)
-    (root / ".run").write_text("fixture")
+def _compressed_cycle(root):
     identity = plan.identity(plan.ROOT)
     config = dict(
         nonce="fixture",
@@ -215,13 +214,37 @@ def test_real_compressed_worker_with_pinned_snapshot_and_backup(tmp_path):
         period=0,
         sources=dict(candidate=identity, base=identity),
     )
-    opening, *rows = drill.worker(root, config, 0, plan.ROOT, legacy=False)
+    sample = list(drill.worker(root, config, 0, plan.ROOT, legacy=False))
+    (legacy,) = drill.worker(root, config, 0, plan.ROOT, legacy=True)
+    return sample, legacy
+
+
+def test_real_compressed_worker_with_pinned_snapshot_and_backup(tmp_path):
+    root = tmp_path / "r3-age-fixture"
+    root.mkdir(mode=0o700)
+    (root / ".run").write_text("fixture")
+    # On Linux a direct child may start with the test runner's earlier RSS high-water
+    # mark. As in the CLI, run both workers from a fresh controller process.
+    # Each worker still measures and enforces its own original limits.
+    with ProcessPoolExecutor(
+        max_workers=1, mp_context=multiprocessing.get_context("spawn")
+    ) as runner:
+        (opening, *rows), legacy = runner.submit(_compressed_cycle, root).result(
+            timeout=180
+        )
     assert opening["settings"] == drill.stream.report.SETTINGS
     assert len(rows) == spec.STEPS
     assert rows[spec.HOLD[0]]["frozen"] == rows[spec.HOLD[1]]["frozen"]
     assert rows[spec.BACKUP]["backup"]["receipts"] > rows[spec.HOLD[1]]["frozen"]
     assert rows[spec.HOLD[1]]["released"] == [0, 0, 0]
-    (legacy,) = drill.worker(root, config, 0, plan.ROOT, legacy=True)
     assert legacy["last"] == spec.expected(spec.STEPS - 1, replay=True)
     assert legacy["appended"] == spec.expected(spec.STEPS - 1, legacy=True)
     assert legacy["wal"] == 0
+
+
+@pytest.mark.parametrize("metric", ["rss", "wal", "fds"])
+def test_worker_resource_limits_are_enforced(metric):
+    limits = dict(rss=384 * 1024**2, wal=96 * 1024**2, fds=95)
+    drill._resources(limits)
+    with pytest.raises(plan.InvalidRun, match="resource_measurement"):
+        drill._resources({**limits, metric: limits[metric] + 1})
