@@ -182,6 +182,7 @@ def project(items, counts, scope, cmd, nav, now, *, guided):
             finish=schedule[-1].finish if schedule else None,
             categories={c: totals[c] for c in CATEGORIES},
             excluded={r: reasons[r] for r in SKIPPED},
+            first_page=page(0) if offset else None,
             first_at_risk=page(risk),
             first_excluded=page(len(schedule)),
         ),

@@ -1,5 +1,6 @@
 """No external resources or interpolation of database content into HTML."""
 
+from .planning_script import PLANNING
 from .reading_script import READING
 
 SCRIPT = (
@@ -21,6 +22,7 @@ const labels={http:'HTTP 案件',network:'网络观察',joint:'联合修订',cou
  assessment:'评估依据',evidence_detail:'证据内容'};
 const errors={login:'会话已失效，请返回协作台重新登录。',csrf:'会话已变化，请重新登录。',credentials:'密码未通过核验，请重试。',
  not_found:'案件不存在或当前无权查看。',invalid_note:'请填写不含控制字符的说明。',offer_expired:'交班已过期，请刷新后重新分派。',
+ projection_changed:'交接状态或时限已变化，请刷新队列并重新估算。',
  version_changed:'案件版本已变化，请刷新并重新核对。',expired:'查询快照已失效，请刷新队列。',
  evidence_changed:'证据代已变化，请刷新后逐项核对。',reference_changed:'引用依据已变化，请重新核对。',action_unavailable:'当前身份或案件状态不允许这项操作。',
  invalid_recipient:'接班人不符合当前涉及来源的接班条件。',request_conflict:'请求内容与已有回执不符，请重新核对。',
@@ -54,10 +56,11 @@ function resetDialog(){
  $('question').replaceChildren();$('summary').replaceChildren();
 }
 """
+    + PLANNING
     + READING
     + r"""
 function closeCase(){
- clearReading();
+ clearReading();$('planDetail').replaceChildren();
  current=null;delete $('record').dataset.version;delete $('record').dataset.status;
  $('record').hidden=true;$('empty').hidden=false;$('desk').classList.remove('selected');
  for(const key of ['links','facts','operations','delta','timeline','candidates','caseName','revision'])$(key).replaceChildren();
@@ -65,7 +68,7 @@ function closeCase(){
  for(const item of entries())item.removeAttribute('aria-current');
 }
 function wipe(){
- clearTimeout(expiry);expiry=null;
+ clearProjection();clearTimeout(expiry);expiry=null;
  resetDialog();closeCase();listing=null;remaining=[];$('groupNote').textContent='';$('desk').hidden=true;
  for(const id of ['tabs','list','pageNav','heading'])$(id).replaceChildren();
 }
@@ -105,26 +108,35 @@ function itemRow(i){
  const last=node('div',null,'line'),open=btn('查看案件',()=>openCase(i.incident_id,i.version,true),'open');
  open.dataset.open=i.incident_id;open.setAttribute('aria-label','查看案件 '+i.incident_id);
  last.append(node('span',states[i.status],i.recheck||i.stale?'amber':'teal'),open);
+ if(i.estimate)row.append(projectionLine(i));
  row.append(header,node('code',i.incident_id),node('p','负责人 '+(i.owner||'暂无')+(i.target?' → '+i.target:'')+' · 等待 '+span(i.wait_seconds)),
  node('p',i.observations+' 条 SSH 证据 · '+i.linked+' 项引用 · '+(i.gaps.length+i.stale)+' 项缺口'),
  node('p',(verbs[i.recent]||i.recent)+' · '+when(i.changed)),node('p',deadline(i),i.overdue?'amber':''),last);
  return row;
 }
-function renderList(){
+async function changePage(to){
+ page=to;
+ const request=capacity;
+ await refresh(null,null,true,null,request);
+ if(request&&request===capacity)$('heading').focus();
+}
+function renderList(forecast){
  $('desk').hidden=false;$('filters').hidden=false;tabs();
  $('heading').textContent=tabNames[filters.tab]+' · '+listing.counts[filters.tab]+' 件';
  renderGroups();
  if(!listing.items.length)$('list').append(node('p','当前范围内没有符合条件的案件。','panel'));
  $('pageNav').replaceChildren();
- if(listing.groups){
+ if(listing.groups||listing.projection){
   page=listing.here;
-  if(listing.previous)$('pageNav').append(btn('上一页',()=>{page=listing.previous;refresh(null,null,true)}));
+  if(listing.previous)$('pageNav').append(btn('上一页',()=>changePage(listing.previous)));
  }else if(historyPages.length)$('pageNav').append(btn('上一页',()=>{page=historyPages.pop();refresh(null,null,true)}));
- if(listing.next)$('pageNav').append(btn('下一页',()=>{if(!listing.groups)historyPages.push(page);page=listing.next;refresh(null,null,true)}));
+ if(listing.next)$('pageNav').append(btn('下一页',()=>{if(!listing.groups&&!listing.projection)historyPages.push(page);changePage(listing.next)}));
  $('export').hidden=!me.permissions.includes('cases.export');
+ $('openEstimate').hidden=!me.review_planning;
+ if(forecast)showProjection(listing.projection,forecast);
  notice('已按当前权限核对 · '+when(listing.as_of));
 }
-async function refresh(id=null,version=null,retain=false,rest=null){
+async function refresh(id=null,version=null,retain=false,rest=null,forecast=null){
  const seq=++serial;
  if(!retain){historyPages=[];page=null}
  wipe();notice('正在更新值班队列…');
@@ -138,10 +150,12 @@ async function refresh(id=null,version=null,retain=false,rest=null){
   for(const key of ['source','owner','priority'])$(key).value=filters[key]||'';
   if(filters.source&&!who.sources.includes(filters.source))throw {code:'not_found',status:404};
   const position=page?{cursor:page}:{locate:id,remaining:rest||[]};
-  const result=who.guided?await call('groups',{...filters,...position,separated}):
+  if(forecast&&(!who.review_planning||who.csrf!==forecast.session))throw {code:'login',status:401};
+  const result=forecast?await call('plan',{filters,remaining_today:forecast.remaining_today,day_utc:forecast.day_utc,cursor:page}):
+   who.guided?await call('groups',{...filters,...position,separated}):
    await call('list',{...filters,cursor:page});
   if(seq!==serial)return;
-  listing=result;renderList();
+  listing=result;renderList(forecast);
   if(id)await openCase(id,version,false,rest);else route();
  }catch(e){if(seq===serial)problem(e)}
 }
@@ -223,11 +237,16 @@ async function openCase(id,version,push=false,rest=null){
  try{
   const result=await call('read',{incident_id:id,version});
   if(seq!==serial)return;
-  const item=listing.groups&&listing.items.find(x=>x.incident_id===id);
+  const selected=listing.items.find(x=>x.incident_id===id);
+  if(listing.projection&&(!selected||selected.version!==result.version||
+     selected.status!==result.status||selected.due!==result.due||selected.overdue!==result.overdue||
+     JSON.stringify(selected.actions)!==JSON.stringify(result.actions)))throw {code:'projection_changed',status:409};
+  const item=listing.groups&&selected;
   const needsReading=rest===null||push||result.actions.length>0;
   const view=item&&needsReading?await evidencePage(result,item,1):null;
   if(seq!==serial)return;
   renderCase(result);
+  if(selected?.estimate)$('planDetail').append(projectionLine(selected));
   if(view)showReading(result,item,view);
   stageNext(result,rest);route(!push);
  }catch(e){if(seq===serial)problem(e)}
@@ -273,8 +292,10 @@ $('confirm').onsubmit=async event=>{
   if(!active||active.body!==body)return;
   resetDialog();
   if(exp){download(result);notice('已保存本机脱敏副本。')}else{
-   await refresh(body.incident_id,result.replay?null:result.version,false,remaining);
-   if(current)notice(verbs[action]+(result.replay?' · 已核对原回执。':' · 已记录。'));
+   const projected=Boolean(listing?.projection);
+   await refresh(body.incident_id,result.replay?null:result.version,false,projected?null:remaining);
+   if(current)notice(verbs[action]+(result.replay?' · 已核对原回执。':' · 已记录。')+
+    (projected?'旧估算已清除，请按实际剩余名额重新计算。':''));
   }
  }catch(e){
   if(!active||active.body!==body)return;

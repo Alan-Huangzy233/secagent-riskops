@@ -2,10 +2,12 @@
 
 from ..investigation.workspace_style import STYLE as BASE
 from ..telemetry.dashboard import _csp_hash
+from . import planning_workspace
 from .shift_script import SCRIPT
 
 STYLE = (
     BASE
+    + planning_workspace.STYLE
     + """
 body{background:radial-gradient(58rem 31rem at 75% -16%,#183353,transparent),#091321;min-height:100vh}
 .wrap{max-width:1440px}.intro{margin:24px 0 18px}.intro h1{font-size:28px}
@@ -77,14 +79,18 @@ HTML = (
 <span id="identity" class="teal"></span></nav></div></header>
 <main class="wrap"><div class="line intro"><div>
 <h1>案件交接</h1><p>接班人确认前，原负责人继续负责。所有时间均为 UTC。</p></div>
-<div class="actions"><span class="badge teal">隔离演练</span><button id="refresh" type="button">刷新队列</button></div></div>
+<div class="actions"><span class="badge teal">隔离演练</span>
+<button id="openEstimate" aria-expanded="false" aria-controls="planPanel" type="button" hidden>预估排班</button>
+<button id="refresh" type="button">刷新队列</button></div></div>
 <nav id="tabs" aria-label="队列视图"></nav>
 <form id="filters" class="panel" hidden>
 <label>来源<select id="source"><option value="">全部有权来源</option></select></label>
 <label>优先级<select id="priority"><option value="">全部优先级</option>
 <option>P1</option><option>P2</option><option>P3</option><option value="unranked">未分级</option></select></label>
 <label>负责人<input id="owner" autocomplete="off" placeholder="输入账号" maxlength="48"></label>
-<div class="actions"><button class="primary" type="submit">筛选</button><button type="button" id="clear">清除</button></div></form>
+<div class="actions"><button class="primary" type="submit">筛选</button><button type="button" id="clear">清除</button></div></form>"""
+    + planning_workspace.PANEL
+    + """
 <p id="notice" role="status" aria-live="polite">正在验证身份…</p>
 <div id="desk" class="desk" hidden>
 <section id="queue"><div class="line listHead"><h2 id="heading" tabindex="-1">当前队列</h2>
@@ -97,7 +103,7 @@ HTML = (
 <p>处置审批另行办理。此页面不会发送通知、调用模型或执行外部处置。</p></aside>
 <section id="record" hidden class="panel">
 <div id="overview"><div class="line"><button id="back" type="button">返回列表</button><span id="revision" class="badge"></span></div>
-<h2 id="caseName" tabindex="-1"></h2><div id="facts"></div>
+<h2 id="caseName" tabindex="-1"></h2><div id="planDetail"></div><div id="facts"></div>
 <section id="reading" hidden><div class="line"><h3>本案 SSH 证据</h3><span class="badge" id="readCount"></span></div>
 <p id="readFoot"></p><ol id="observations"></ol><div id="readNav" class="actions"></div></section>
 <div id="operations" class="actions"></div>

@@ -42,7 +42,7 @@ function renderGroups(){
   (separated?'已拆开。':'节点、账号、对端和 UTC 班次均相同时相邻展示。')+'各案分别核对和提交。';
 }
 function stageNext(i,rest){
- if(!listing.groups)return;
+ if(projectionNext(i)||!listing.groups)return;
  const order=listing.groups.flatMap(g=>g.ids), idx=order.indexOf(i.incident_id);
  const pending=new Set(listing.items.filter(v=>v.actions.length&&v.status!=='archived').map(v=>v.incident_id));
  for(const id of listing.remaining||[])pending.add(id);
@@ -54,6 +54,7 @@ function stageNext(i,rest){
  $('continue').hidden=false;
 }
 $('nextTask').onclick=()=>{
+ if(listing?.projection){followProjection();return}
  if(active||saving||!current||!remaining.length)return;
  const id=remaining[0],target=listing.items.find(v=>v.incident_id===id);
  if(!target){
@@ -64,7 +65,7 @@ $('nextTask').onclick=()=>{
  openCase(id,target.version,true,remaining.slice(1));
 };
 $('splitGroups').onclick=()=>{
- if(active||saving)return;
+ if(active||saving||listing?.projection)return;
  separated=!separated;refresh(null,null,true);
 };
 async function evidencePage(i,item,page,version=null){

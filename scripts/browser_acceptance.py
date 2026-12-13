@@ -85,6 +85,20 @@ ADDITIONAL = (
         ),
     ]
 )
+PLANNING = [
+    *(
+        (
+            "test_r3_planning_browser",
+            f"test_personal_projection_page_boundary_and_revocation[{width}]",
+        )
+        for width in (1440, 390, 320)
+    ),
+    (
+        "test_r3_planning_browser",
+        "test_ungrouped_planning_filters_offline_and_clock_expiry",
+    ),
+]
+ALL_CASES = REQUIRED + ADDITIONAL + PLANNING
 VERSION = """
 const library=process.env.RISKOPS_PLAYWRIGHT_MODULE;
 const assert=require('node:assert/strict');
@@ -141,10 +155,7 @@ def main():
         if not os.environ.get("RISKOPS_PLAYWRIGHT_MODULE"):
             parser.error("Set RISKOPS_PLAYWRIGHT_MODULE to the pinned module first.")
         subprocess.run(["node", "-e", VERSION], check=True, timeout=60)
-        ids = [
-            f"backend/tests/{module}.py::{test}"
-            for module, test in REQUIRED + ADDITIONAL
-        ]
+        ids = [f"backend/tests/{module}.py::{test}" for module, test in ALL_CASES]
         result = subprocess.run(
             [
                 sys.executable,
@@ -160,7 +171,7 @@ def main():
         )
         if result.returncode:
             return result.returncode
-    verify(args.junit, required=REQUIRED + ADDITIONAL, standalone=not args.check_only)
+    verify(args.junit, required=ALL_CASES, standalone=not args.check_only)
     return 0
 
 
