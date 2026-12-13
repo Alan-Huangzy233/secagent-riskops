@@ -134,6 +134,41 @@ done
 
 查看 `report.json` 的 `primary` 与分组 `groups`。同时核对 `versus_flex` 和 `versus_relief` 的延后与新增超时。提前通知能减少待命，也可能损失原本可能按时完成的工作。`coverage_seconds` 包含尾期，`first_30_coverage_seconds` 只计前 30 日，`one_hour_minimum_seconds` 按每次至少一小时计。首日没有前序排队，可能夸大可节省的覆盖。如果其余每天都有符合条件的任务，账面上每条流少排的那一小时不能外推为常态节省。实际估算应先核对月初结转和跨月到达。每项仍在原日开工，因此日末积压不变。遇到长期需求超过日上限，须另看增加容量的实验。
 
+## 预计超时时才追加支援
+
+日均 10 件只靠两人各 4 件，若 300 件均在月内送达，月末至少有 60 件尚未开工。这个试算分别改变支援时间和日上限。保持 8 件的结果始终单列。
+
+```bash
+set -euo pipefail
+umask 077
+python -IB scripts/r3_standby.py demo --pattern wave --daily 10 --lead 3
+lab="$(mktemp -d)"
+for part in development holdout
+do
+  args=(study --split "$part" --output "$lab/$part")
+  if [[ "$part" == holdout ]]
+  then
+    args+=(--development "$lab/development")
+  fi
+  python -IB scripts/r3_standby.py "${args[@]}"
+  python -IB scripts/r3_standby.py "${args[@]}" --verify
+done
+```
+
+准备一条保留原预约的日间队列。新件到达时，只能使用本件和之前腾出的预约、已预订支援的空位。先处理先到者，同秒保持输入顺序。开工时点相同时优先原日间预约。若预计完成时间超过到达后 8 小时，尝试预约一段更早的 60 分钟。新增时段必须严格早于现有可用时点，落在 15 分钟整点，最晚 23:00 开始。通知到开工的时间差必须严格超过参数值，未用位置到时作废。每位支援人员每天至多一段，两次之间从结束到开工至少 11 小时。这是模型假设，不能据此判断现实班次是否合适。
+
+| 选项 | 到场人手 | 每日总上限 | 开工日期 |
+| --- | --- | --- | --- |
+| `flex` | 原两人 | 8 | 机动日班原预约 |
+| `relief` | 加一位每日零点到场 1 小时 | 8 | 原日 |
+| `keep_3` | 加一位，按需，提前超过 3 小时预约 | 8 | 原日 |
+| `one_3` | 同上，可增加 4 件 | 12 | 可提前 |
+| `two_3` | 加两位，可增加 8 件 | 16 | 可提前 |
+
+同一支援方案另列提前 1、6 小时的结果。`series.json.gz` 中的 `visits` 依序记触发编号、人员、开始秒及原可用时点。`origin` 非负是原预约从零起算的下标，负值的绝对值是从 1 起算的支援序号。每日行按到达数、各人开工数、日末等待、支援次数排列。`report.json` 的 `by_daily` 对同一日均量 12 组的全部等待秒取最近秩，`groups` 分列 4 种节律。`verdict` 要求日均 10 件的 `one_3` 相对日间机动同时严格降低超时件数、总等待秒数、P95 和月末等待件数。单独核对所有方案相对日间机动的逐件延后及新增超时。检测真值不进入这里的合成试算。
+
+`coverage_seconds` 计满所有约定小时，含空置和收尾。另列前 30 日使用、每天超出 8 件的总量、在日间可开工时段 06:00 至 18:00 之外收到的请求、履约后仍超时的触发件及最短间隔。对照的每夜到场直接按日计，不用通知。按需方案假设有合格同事全天能接到请求且一定能按约到场。待命时间、通勤和费用未计入。试算不影响既有排班，也不连接真实通知渠道。
+
 ## Interpreting the result
 
 Keep the original fixed and flexible day schedules visible when changing shift
