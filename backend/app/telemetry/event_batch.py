@@ -38,7 +38,7 @@ class EventBatch:
         self._hashes: dict[str, str] = {}
         self._rows = []
         self._conflict = False
-        self._values = None
+        self._values = self._receipt_values = None
         for row in records:
             key, fingerprint = row["event_id"], row["record_hash"]
             if key in self._hashes:
@@ -76,6 +76,7 @@ class EventBatch:
                     return
                 prepared.append((receipt, fields, doc, text))
             self._rows = prepared
+            self._receipt_values = tuple(value for row in prepared for value in row[0])
             self._values = tuple(
                 x for _, fields, _, text in prepared for x in (*fields, text)
             )
@@ -153,8 +154,7 @@ class EventBatch:
         if params:
             flush()
 
-    @staticmethod
-    def _receipts(db, rows):
+    def _receipts(self, db, rows):
         # Execute a page at a time so each row doesn't cross the SQLite/Python
         # boundary under the write lock. Only the last page can be short.
         width = min(
@@ -173,6 +173,10 @@ class EventBatch:
         def values(start):
             return tuple(v for row in rows[start : start + width] for v in row[0])
 
+        if self._receipt_values and rows is self._rows and len(rows) == width:
+            if db.executemany(sql(width), (self._receipt_values,)).rowcount != width:
+                raise sqlite3.IntegrityError("missing event receipt")
+            return
         rest = len(rows) % width
         full = len(rows) - rest
         cursor = db.executemany(sql(width), (values(i) for i in range(0, full, width)))

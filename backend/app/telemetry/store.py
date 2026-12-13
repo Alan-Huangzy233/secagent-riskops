@@ -510,12 +510,21 @@ class TelemetryStore:
         if self.batch_writes:
             batch = EventBatch(source_id, hostname, received_at, normalized, _json)
         with self._connection(write=True, operation="ingest") as db:
-            receipt = db.execute("SELECT * FROM batches WHERE source_id=? AND batch_id=?",
+            receipt = db.execute("SELECT payload_hash,response_json FROM batches WHERE source_id=? AND batch_id=?",
                                  (source_id, batch_id)).fetchone()
             if receipt and receipt["payload_hash"] != payload_hash:
                 raise ValueError("batch_id was already used for different content")
-            previous = db.execute("SELECT first_seen,last_seen,last_event_at FROM sources WHERE source_id=?",
-                                  (source_id,)).fetchone()
+            # The schema only changes collection intervals in record_batch and
+            # the cleanup marker in _cleanup. Read both under BEGIN IMMEDIATE,
+            # together with the prior source, before either can run.
+            if batch is not None and not receipt:
+                previous = db.execute("""SELECT first_seen,last_seen,last_event_at,
+                    EXISTS(SELECT 1 FROM collection_issues WHERE source_id=? AND ended_at IS NULL) AS has_open,
+                    (SELECT value FROM maintenance WHERE name='last_cleanup') AS cleanup_day
+                    FROM sources WHERE source_id=?""", (source_id, source_id)).fetchone()
+            else:
+                previous = db.execute("SELECT first_seen,last_seen,last_event_at FROM sources WHERE source_id=?",
+                                      (source_id,)).fetchone()
             # An existing source can be updated once, after receipt
             # reconciliation but before detection needs the latest hostname.
             combined = batch is not None and previous is not None and not receipt
@@ -600,8 +609,12 @@ class TelemetryStore:
                                     record_times=[record["timestamp"] for record in normalized],
                                     collected_at=collected_at, batched=batch is not None)
             day = received_at[:10]
-            last_cleanup = db.execute("SELECT value FROM maintenance WHERE name='last_cleanup'").fetchone()
-            if not last_cleanup or last_cleanup[0] != day:
+            if combined:
+                cleaned = previous["cleanup_day"]
+            else:
+                row = db.execute("SELECT value FROM maintenance WHERE name='last_cleanup'").fetchone()
+                cleaned = row[0] if row else None
+            if cleaned != day:
                 self._cleanup(db, now, limit=_INGEST_CLEANUP_LIMIT)
             return result
 

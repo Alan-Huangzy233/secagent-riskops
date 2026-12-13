@@ -117,9 +117,10 @@ def _ordinary(db, source_id, received_at, previous, collected_at):
         if db.execute("SELECT 1 FROM source_collection WHERE source_id=?", (source_id,)).fetchone():
             raise sqlite3.IntegrityError("missing collection update")
         return False
-    db.execute("""UPDATE collection_issues SET ended_at=?, updated_at=?
-                  WHERE source_id=? AND ended_at IS NULL AND kind IN ('source_error','catching_up')""",
-               (received_at, received_at, source_id))
+    if previous["has_open"]:
+        db.execute("""UPDATE collection_issues SET ended_at=?, updated_at=?
+                      WHERE source_id=? AND ended_at IS NULL AND kind IN ('source_error','catching_up')""",
+                   (received_at, received_at, source_id))
     return True
 
 
