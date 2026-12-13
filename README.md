@@ -21,6 +21,7 @@ accepts [versioned, signed packets](docs/r2-blind.md). Both reading groups
 and blind review require explicit opt-in on a prepared, isolated team copy.
 
 For offline durability checks, use the [cross-version recovery drills](docs/r2-recovery.md),
+[detached read-only reconciliation](docs/r2-custody.md),
 [90-minute synthetic load](docs/r2-soak.md) and [paired write comparison](docs/r2-writes.md).
 The batch writer requires explicit opt-in. Run the timing comparison separately.
 
