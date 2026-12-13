@@ -287,3 +287,65 @@ os._exit(22)
         assert reader.get_source("east")["event_count"] == 35
         assert source_totals.verify(reader)["differing_groups"] == 0
     assert _size(path) == 0
+
+
+@pytest.mark.parametrize("point", ["before_commit", "after_commit"])
+def test_new_alias_during_write_never_returns_a_positive_ack(
+    tmp_path, monkeypatch, point
+):
+    """Inject a new name without touching data or opening the second WAL path."""
+    path = tmp_path / "records.sqlite"
+    alias = tmp_path / "unexpected-name"
+    stamp = datetime.now(timezone.utc).isoformat()
+    request = dict(
+        source_id="east",
+        hostname="example.invalid",
+        batch_id="last",
+        records=[dict(event_id="one", timestamp=stamp, message="synthetic")],
+    )
+    connect = sqlite3.connect
+
+    class AfterCommit(sqlite3.Connection):
+        def commit(self):
+            super().commit()
+            os.link(path, alias)
+
+    def alternate(*args, **kwargs):
+        kwargs["factory"] = AfterCommit
+        return connect(*args, **kwargs)
+
+    with TelemetryStore(path, batch_writes=True) as store:
+        cleanup = store._cleanup
+
+        def before(*args, **kwargs):
+            result = cleanup(*args, **kwargs)
+            os.link(path, alias)
+            return result
+
+        with monkeypatch.context() as hooks:
+            if point == "before_commit":
+                hooks.setattr(store, "_cleanup", before)
+            else:
+                hooks.setattr(sqlite3, "connect", alternate)
+            with pytest.raises(
+                sqlite3.OperationalError, match="single batch database file"
+            ):
+                store.ingest(**request)
+        assert alias.samefile(path)
+        assert not store.healthcheck()
+    # Remove only the alias created above. A retry after a completed commit
+    # must find its original receipt, one before commit must write all rows.
+    alias.unlink()
+    with TelemetryStore(path) as old:
+        prior = old.get_source("east")
+        committed = point == "after_commit"
+        assert (prior is not None) is committed
+        receipt = old.ingest(**request)
+        assert receipt["replayed_batch"] is committed and receipt["durable"]
+        assert receipt["accepted"] == int(not committed)
+        assert receipt["duplicates"] == int(committed)
+        assert old.get_source("east")["accepted_total"] == 1
+        with old._connection() as db:
+            for table in ("events", "event_receipts", "batches"):
+                assert db.execute("SELECT count(*) FROM " + table).fetchone()[0] == 1
+            assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

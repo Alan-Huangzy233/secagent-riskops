@@ -93,6 +93,13 @@ class WriteWindow:
             self.check_file(path)
             with operation as db:
                 yield db
+                # A second name added during the transaction can split the
+                # WAL. Raising inside the operation rolls back before commit.
+                self.check_file(path)
+            # A completed commit cannot be undone. Suppress the reply if the
+            # file changed on the way out. Replay the original request only
+            # once the operator has reconciled the authoritative database.
+            self.check_file(path)
         finally:
             with self._lock:
                 self._users -= 1
