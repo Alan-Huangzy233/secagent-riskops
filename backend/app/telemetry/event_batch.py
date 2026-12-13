@@ -18,6 +18,8 @@ _PRIOR = (
     "WHERE source_id=? AND event_id IN ("
 )
 _PAGE = 32
+_RECEIPTS = "INSERT INTO event_receipts VALUES"
+_RECEIPT_ROW = "(?,?,?,?)"
 
 
 class EventBatch:
@@ -36,6 +38,7 @@ class EventBatch:
         self._hashes: dict[str, str] = {}
         self._rows = []
         self._conflict = False
+        self._values = None
         for row in records:
             key, fingerprint = row["event_id"], row["record_hash"]
             if key in self._hashes:
@@ -73,6 +76,9 @@ class EventBatch:
                     return
                 prepared.append((receipt, fields, doc, text))
             self._rows = prepared
+            self._values = tuple(
+                x for _, fields, _, text in prepared for x in (*fields, text)
+            )
 
     def _existing(self, db):
         # The same indexed (source_id, event_id) key as the individual lookup.
@@ -112,11 +118,18 @@ class EventBatch:
         if width < 1:
             raise sqlite3.OperationalError("event insert limit too small")
 
-        def flush():
-            count = len(params) // columns
+        def insert(values):
+            count = len(values) // columns
             sql = _INSERT + ",".join([_VALUES] * count)
-            if db.execute(sql, params).rowcount != count:
+            if db.execute(sql, values).rowcount != count:
                 raise sqlite3.IntegrityError("missing event")
+
+        if self._values and rows is self._rows and len(rows) <= width:
+            insert(self._values)
+            return
+
+        def flush():
+            insert(params)
             params.clear()
 
         # Reuse the prepared single page. Larger batches only serialize new
@@ -140,6 +153,34 @@ class EventBatch:
         if params:
             flush()
 
+    @staticmethod
+    def _receipts(db, rows):
+        # Execute a page at a time so each row doesn't cross the SQLite/Python
+        # boundary under the write lock. Only the last page can be short.
+        width = min(
+            len(rows),
+            _PAGE,
+            db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // 4,
+            (db.getlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH) - len(_RECEIPTS) + 1)
+            // (len(_RECEIPT_ROW) + 1),
+        )
+        if width < 1:
+            raise sqlite3.OperationalError("receipt insert limit too small")
+
+        def sql(count):
+            return _RECEIPTS + ",".join([_RECEIPT_ROW] * count)
+
+        def values(start):
+            return tuple(v for row in rows[start : start + width] for v in row[0])
+
+        rest = len(rows) % width
+        full = len(rows) - rest
+        cursor = db.executemany(sql(width), (values(i) for i in range(0, full, width)))
+        if cursor.rowcount != full:
+            raise sqlite3.IntegrityError("missing event receipt")
+        if rest and db.execute(sql(rest), values(full)).rowcount != rest:
+            raise sqlite3.IntegrityError("missing event receipt")
+
     def write(self, db: sqlite3.Connection) -> list[dict[str, Any]]:
         """Call only after BEGIN IMMEDIATE and the normal batch replay guard."""
         if not db.in_transaction:
@@ -156,10 +197,6 @@ class EventBatch:
             return []
         # Keep all triggers active, including when the counter backfill is
         # incomplete. A short insert must roll back the whole batch.
-        receipts = db.executemany(
-            "INSERT INTO event_receipts VALUES(?,?,?,?)", (row[0] for row in rows)
-        )
-        if receipts.rowcount != len(rows):
-            raise sqlite3.IntegrityError("missing event receipt")
+        self._receipts(db, rows)
         self._events(db, rows)
         return [row[2] for row in rows]

@@ -148,7 +148,7 @@ def _classify(message: str, identifier: str, unit: str) -> tuple[str, str | None
     return parsed["event_kind"], peer, parsed["username"]
 
 
-def _normalize(record: dict[str, Any], now: datetime) -> dict[str, Any]:
+def _normalize(record: dict[str, Any], now: datetime, *, memo: dict | None = None) -> dict[str, Any]:
     if not isinstance(record, dict):
         raise ValueError("each record must be an object")
     event_id = _bounded_text(record.get("event_id"), "event_id", 2048)
@@ -173,8 +173,18 @@ def _normalize(record: dict[str, Any], now: datetime) -> dict[str, Any]:
         raise ValueError("priority must be between 0 and 7")
     raw = dict(event_id=event_id, timestamp=_iso(at), message=message, unit=unit,
                priority=priority, identifier=identifier)
-    kind, peer, username = _classify(message, identifier, unit)
-    return {**raw, "record_hash": _hash(_json(raw)), "message_hash": _hash(message),
+    # Parsing depends on this exact triple. Never share results across
+    # batches or skip validation and the input-bound receipt fingerprint.
+    key = (message, identifier, unit)
+    cacheable = (memo is not None and len(message) <= 1024
+                 and all(type(part) is str for part in key))
+    fields = memo.get(key) if cacheable else None
+    if fields is None:
+        fields = (*_classify(message, identifier, unit), _hash(message))
+        if cacheable and len(memo) < 32:
+            memo[key] = fields
+    kind, peer, username, message_hash = fields
+    return {**raw, "record_hash": _hash(_json(raw)), "message_hash": message_hash,
             "event_type": kind, "src_ip": peer, "ssh_user": username, "event_ts": at.timestamp()}
 
 
@@ -488,7 +498,9 @@ class TelemetryStore:
             error = _bounded_text(error, "error", 8192, empty=True) or None
         now = _now()
         received_at = _iso(now)
-        normalized = [_normalize(record, now) for record in records]
+        memo = {} if self.batch_writes else None
+        normalized = [_normalize(record, now, memo=memo) for record in records]
+        latest = max((record["timestamp"] for record in normalized), default=None)
         # Bind receipts to normalized raw input, not classifier output. A later
         # parser release must still acknowledge an already committed batch.
         payload_hash = _hash(_json({"hostname": hostname,
@@ -502,16 +514,26 @@ class TelemetryStore:
                                  (source_id, batch_id)).fetchone()
             if receipt and receipt["payload_hash"] != payload_hash:
                 raise ValueError("batch_id was already used for different content")
-            previous = db.execute("SELECT * FROM sources WHERE source_id=?", (source_id,)).fetchone()
-            db.execute("""INSERT INTO sources(source_id,hostname,first_seen,last_seen,last_error,status)
-                VALUES(?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET
-                hostname=excluded.hostname,last_seen=excluded.last_seen,
-                last_error=excluded.last_error,status=excluded.status""",
-                (source_id, hostname, received_at, received_at, error, "error" if error else "ok"))
+            previous = db.execute("SELECT first_seen,last_seen,last_event_at FROM sources WHERE source_id=?",
+                                  (source_id,)).fetchone()
+            # An existing source can be updated once, after receipt
+            # reconciliation but before detection needs the latest hostname.
+            combined = batch is not None and previous is not None and not receipt
+            status = "error" if error else "ok"
+            if not combined:
+                saved = db.execute("""INSERT INTO sources(source_id,hostname,first_seen,last_seen,last_error,status)
+                    VALUES(?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET
+                    hostname=excluded.hostname,last_seen=excluded.last_seen,
+                    last_error=excluded.last_error,status=excluded.status""",
+                    (source_id, hostname, received_at, received_at, error, status))
+                if batch is not None and saved.rowcount != 1:
+                    raise sqlite3.IntegrityError("missing source")
             if receipt:
                 original = json.loads(receipt["response_json"])
-                db.execute("UPDATE sources SET duplicate_total=duplicate_total+? WHERE source_id=?",
-                           (len(records), source_id))
+                saved = db.execute("UPDATE sources SET duplicate_total=duplicate_total+? WHERE source_id=?",
+                                   (len(records), source_id))
+                if batch is not None and saved.rowcount != 1:
+                    raise sqlite3.IntegrityError("missing source update")
                 return {**original, "accepted": 0, "duplicates": len(records),
                         "incident_ids": sorted({self._canonical_incident(db, item) for item in original["incident_ids"]}),
                         "replayed_batch": True, "last_seen": received_at}
@@ -521,7 +543,7 @@ class TelemetryStore:
                 accepted = len(inserted)
                 duplicates = len(normalized) - accepted
                 detection_rows = [s for s in inserted
-                                  if s["event_type"] in (*_FAILURE_TYPES, *_SUCCESS_TYPES) and s["src_ip"] is not None]
+                                  if s["src_ip"] is not None and s["event_type"] in (*_FAILURE_TYPES, *_SUCCESS_TYPES)]
             else:
                 accepted = duplicates = 0
                 detection_rows: list[dict[str, Any]] = []
@@ -544,17 +566,27 @@ class TelemetryStore:
                     accepted += 1
                     if record["event_type"] in (*_FAILURE_TYPES, *_SUCCESS_TYPES) and record["src_ip"] is not None:
                         detection_rows.append(snapshot)
+            if combined:
+                saved = db.execute("""UPDATE sources SET hostname=?,last_seen=?,last_error=?,status=?,
+                    accepted_total=accepted_total+?,duplicate_total=duplicate_total+?,last_event_at=CASE
+                    WHEN last_event_at IS NULL OR last_event_at < ? THEN ? ELSE last_event_at END
+                    WHERE source_id=?""",
+                    (hostname, received_at, error, status, accepted, duplicates, latest, latest, source_id))
+                if saved.rowcount != 1:
+                    raise sqlite3.IntegrityError("missing source update")
             incident_ids = self._detect_advanced(db, detection_rows, received_at)
             # Out-of-order input can join two prior windows. Return canonical IDs.
             incident_ids = {self._canonical_incident(db, item) for item in incident_ids}
             for incident_id in incident_ids:
                 self._refresh_incident(db, incident_id)
                 notifications.incident(db, incident_id, now.timestamp())
-            latest = max((record["timestamp"] for record in normalized), default=None)
-            db.execute("""UPDATE sources SET accepted_total=accepted_total+?,
-                duplicate_total=duplicate_total+?, last_event_at=CASE
-                WHEN last_event_at IS NULL OR last_event_at < ? THEN ? ELSE last_event_at END
-                WHERE source_id=?""", (accepted, duplicates, latest, latest, source_id))
+            if not combined:
+                saved = db.execute("""UPDATE sources SET accepted_total=accepted_total+?,
+                    duplicate_total=duplicate_total+?, last_event_at=CASE
+                    WHEN last_event_at IS NULL OR last_event_at < ? THEN ? ELSE last_event_at END
+                    WHERE source_id=?""", (accepted, duplicates, latest, latest, source_id))
+                if batch is not None and saved.rowcount != 1:
+                    raise sqlite3.IntegrityError("missing source update")
             result = {"source_id": source_id, "batch_id": batch_id, "durable": True,
                       "accepted": accepted, "duplicates": duplicates,
                       "incident_ids": sorted(incident_ids), "last_seen": received_at,
@@ -566,7 +598,7 @@ class TelemetryStore:
             collection.record_batch(db, source_id=source_id, batch_id=batch_id, received_at=received_at,
                                     previous=previous, reports=reports or [],
                                     record_times=[record["timestamp"] for record in normalized],
-                                    collected_at=collected_at)
+                                    collected_at=collected_at, batched=batch is not None)
             day = received_at[:10]
             last_cleanup = db.execute("SELECT value FROM maintenance WHERE name='last_cleanup'").fetchone()
             if not last_cleanup or last_cleanup[0] != day:
@@ -1364,10 +1396,10 @@ class TelemetryStore:
         self._page(limit, offset)
         with self._connection(operation="source_summary") as db:
             rows = db.execute("SELECT * FROM sources ORDER BY source_id LIMIT ? OFFSET ?", (limit, offset)).fetchall()
-            return [self._source(db, row) for row in rows]
+            return [self._source(db, row, single_pass=self.batch_writes) for row in rows]
 
     @staticmethod
-    def _source(db: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    def _source(db: sqlite3.Connection, row: sqlite3.Row, *, single_pass: bool = False) -> dict[str, Any]:
         counts = source_totals.read(db, row["source_id"], _FAILURE_TYPES, _SUCCESS_TYPES)
         if counts is None:
             counts = db.execute(f"""SELECT count(*),
@@ -1378,7 +1410,7 @@ class TelemetryStore:
         incidents = db.execute(f"SELECT count(*) FROM incidents WHERE status!='merged' {where}", params).fetchone()[0]
         return {**dict(row), "event_count": counts[0], "ssh_failure_count": counts[1],
                 "ssh_success_count": counts[2], "incident_count": incidents,
-                "collection": collection.summary(db, row["source_id"])}
+                "collection": collection.summary(db, row["source_id"], single_pass=single_pass)}
 
     def paginate_collection_issues(self, source_id: str | None = None, limit: int = 50,
                                    page: int = 1) -> dict[str, Any]:
@@ -1391,7 +1423,7 @@ class TelemetryStore:
     def get_source(self, source_id: str) -> dict[str, Any] | None:
         with self._connection(operation="source_summary") as db:
             row = db.execute("SELECT * FROM sources WHERE source_id=?", (source_id,)).fetchone()
-            return self._source(db, row) if row else None
+            return self._source(db, row, single_pass=self.batch_writes) if row else None
 
     def _cleanup(self, db: sqlite3.Connection, now: datetime, *, limit: int | None = None) -> dict[str, int]:
         cutoff = (now - timedelta(days=self.retention_days)).timestamp()
