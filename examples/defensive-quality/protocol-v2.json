@@ -1,0 +1,73 @@
+{
+  "version": 2,
+  "purpose": "Offline workload stress. A positive is an authored independent event episode requiring review. Prevalence is assumed.",
+  "days": 30,
+  "units_per_day": 100,
+  "positive_percent": [1, 5],
+  "source_types": {"ssh": 3, "http": 1, "network": 1, "linux": 1},
+  "splits": {
+    "development": {
+      "seeds": [80417, 80443, 80473],
+      "start": "2024-01-01T00:00:00+00:00",
+      "site": "oak", "users": "tide", "service": "docs", "subnet": "192.0.2.",
+      "positive_templates": ["return_after_denials","early_rotation","branch_directory","parallel_staff","catalog_walk","attachment_quota","gateway_changes","shared_port","role_grant","relay_at_dawn"],
+      "controls": ["first_login","quiet_retry","shift_worker","shared_desk","docs_reader","ping_record","approved_edit","no_login_name","paired_logons"]
+    },
+    "holdout": {
+      "seeds": [93001, 93047, 93077],
+      "start": "2025-04-01T00:00:00+00:00",
+      "site": "pine", "users": "fern", "service": "archive", "subnet": "198.51.100.",
+      "positive_templates": ["key_transition","overnight_continuation","region_change","staff_rollover","index_denied","session_limit","switchboard","clustered_edge","group_revision","late_branch"],
+      "controls": ["key_login","stale_process","overnight_worker","shared_gateway","archive_reader","session_record","registered_grant","missing_actor","split_logons"]
+    }
+  },
+  "record_identity": "channel and registered node and event_id (HTTP includes service). Identical repeated delivery counts once. Conflicting IDs abort.",
+  "unit": "One scripted activity, independent of classifier output. Each immutable reference belongs to one unit only, dated by activity start. Units may overlap in entity, origin, time and determined cases.",
+  "observation": "Continuous per stream. Ingest in availability order with bounded synthetic delivery waves. Persist canonical incidents before reading evidence. Linux uses the pre-existing offline parser only. New signals run on mixed records by mapping interval. All processing uses source, identity, clocks and explicit registration only.",
+  "systems": ["primary", "primary_plus_review_signals_v1"],
+  "matching": {
+    "tau_zero": "One visible candidate intersects any unique episode reference.",
+    "tau_half": "One visible candidate covers at least half of the unique episode references. Never union fragments for the numerator.",
+    "strict": "At least two distinct shared records and a strict majority of the candidate. The single-record Linux group audit needs its one exact record. A positive unit is counted once per system.",
+    "precision": "Number of queued items covering any positive under the specified metric divided by all visible queued items. Unattributed items remain in the workload. False reviews are the complement numerator.",
+    "axes": "Unique stream, source(s), family, UTC activity date, simulated day number and channel. Each item or unit contributes once per value it touches. Overlapping groups are not additive.",
+    "mixed": "One queued item intersects more than one truth unit. Also report items touching multiple distinct entities.",
+    "repeat": "After ordering by availability and content ID, an item has a repeat if a strict assignment to the same unit was already seen. Show exact evidence duplicates separately. Retain all.",
+    "evidence_gaps": "Mark unparseable, missing fields, missing effective mapping, truncated history and incomplete transport independently of detection.",
+    "intervals": "Wilson 95% on unit recall and item precision. Also show min/max over the three seeds. Correlated templates limit interpretation. No denominator gives null."
+  },
+  "capacity": {
+    "basis": "Assumed per independent stream. FIFO by last required availability; equal times by content digest. Eight manual slots each UTC day, two at each of four times, each taking 900s. Finish remaining tasks after the observation window.",
+    "slot_hours_utc": [6, 10, 14, 18],
+    "parallel": 2,
+    "work_seconds": 900,
+    "due_seconds": 28800,
+    "late": "completion later than arrival plus due_seconds",
+    "waiting": "seconds from arrival to service start; nearest-rank p95",
+    "backlog": "pending, excluding in-service tasks; add arrivals before same-instant starts"
+  },
+  "workbench": {
+    "pair_count": 30,
+    "browser_widths": [1440, 390, 320],
+    "selection": "Deterministic synthetic mixed evidence with repeated reviews, 10 distinct pairs per viewport. Same sources, target order, scripted independent choice and proof on both arms. No answer supplied to the UI.",
+    "baseline": "Open each task from the case list, read complete evidence on its investigation page and return to record a decision.",
+    "guided": "Expand or separate evidence groups in the same authorized workbench. Read the same evidence and record the same independent decision. Continue only on an explicit next action.",
+    "count": "Measure actual top-level page transitions between list, evidence and decision, including route switches in the same document. Exclude initial sign-in and final exit. Log clicks, opens, reopens, revisions and missing items.",
+    "min_median_switch_reduction": 0.25,
+    "if_baseline_zero": "report absolute switches",
+    "invariants": ["identical visible positive IDs","same versioned input evidence","equal number of independent judgments","no omitted tasks","no extra cross-entity merge","no suppressed items"]
+  },
+  "blind": {
+    "count": 30,
+    "selection": "Five eligible items per holdout stream ordered by a digest independent of truth. SSH, HTTP or network records with no more than 32 unique references and complete authorization.",
+    "rule": "Use only current evidence score and gaps. A visible high-priority score >=60 without gaps proposes escalation. Other items propose review.",
+    "advice": "Deterministic synthetic triage exercise independent of truth. No model invocation.",
+    "people": 0
+  },
+  "acceptance": {
+    "coverage": "Both splits have 6 streams of 30x100 non-overlapping reference sets with exact daily stress prevalence and all six registered sources. Fail on missing or duplicated unique records, label leakage, mixed partition or missing evidence references.",
+    "queue": "All primary items survive the expanded projection. No grouping suppression. No automatic action or real payment. Keep all outcomes even when target metrics are missed.",
+    "quality": "Descriptive only. No minimum accuracy determines success or deployment. Report errors, gaps and capacity pressure without tuning on holdout.",
+    "manual_outcomes": "No actual reviewer. Agreement, saved time and model improvement are unevaluated."
+  }
+}
