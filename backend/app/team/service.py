@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..evaluation import blind
 from ..investigation import cases, http_timeline, search
 from ..investigation.access import Rejected
 from . import audit, evidence, generation_view, migration, plans, shifts
@@ -20,6 +21,7 @@ from .identity import (
 # sensitive filters and object IDs out of URLs and server access logs.
 POST = {
     **shifts.POST,
+    **blind.POST,
     "login": (Login, None, False),
     "logout": (Command, None, False),
     "sessions/revoke": (Revoke, None, True),
@@ -48,9 +50,19 @@ GET = {
 class Team:
     review_schema = evidence.Review
 
-    def __init__(self, site, config, *, shifts_enabled=False):
+    def __init__(
+        self,
+        site,
+        config,
+        *,
+        shifts_enabled=False,
+        blind_enabled=False,
+        guided_enabled=False,
+    ):
         self.site = site
         self.shifts_enabled = shifts_enabled
+        self.blind_enabled = blind_enabled
+        self.guided_enabled = guided_enabled
         self.auth = Directory(site, migration.keys(config))
 
     def _bound(self, db, state, viewer):
@@ -127,6 +139,18 @@ class Team:
             data = self.auth.me(actor)
             if self.shifts_enabled and actor.can("read"):
                 data["shifts"] = True
+            if self.shifts_enabled or self.blind_enabled:
+                current = next((s for s in data["sessions"] if s["current"]), None)
+                now = self.site.now()
+                require(current and current["expires"] > now, "login", 401)
+                data["lease_seconds"] = current["expires"] - now
+            if self.blind_enabled and actor.can("review"):
+                with transaction(self.site) as db:
+                    reviewer = self.auth.check(db, actor.session)
+                    if blind.assigned(db, self.site, reviewer):
+                        data["blind"] = True
+            if self.guided_enabled and (actor.can("review") or actor.can("vote")):
+                data["guided"] = True
             return data
         if resource == "accounts":
             return self.auth.accounts(actor)
@@ -155,10 +179,15 @@ class Team:
                 a.need("audit.export")
                 audit.record(db, site, a, "audit.exported", reason="independent_check")
                 return dict(events=audit.export(db, site))
+            if resource in blind.POST:
+                require(self.blind_enabled, "not_found", 404)
+                return blind.handle(db, site, a, resource, c)
             viewer = self.auth.viewer(a)
             bound = self._bound(db, state, viewer)
             if resource in shifts.POST:
                 require(self.shifts_enabled, "not_found", 404)
+                if resource == "shifts/groups":
+                    require(self.guided_enabled, "not_found", 404)
                 return shifts.handle(db, site, bound, a, viewer, resource, c)
             if resource == "cases/export":
                 return evidence.export_case(db, site, bound, a, viewer, c)
@@ -186,7 +215,9 @@ class Team:
             }.get(resource, run)
             return self.auth.sensitive(actor, command, permission, handler)
         with transaction(
-            self.site, write=resource != "plans/preview" and resource not in shifts.POST
+            self.site,
+            write=resource not in {"plans/preview", "blind/list"}
+            and resource not in shifts.POST,
         ) as db:
             current = self.auth.check(db, actor.session)
             current.need(permission)

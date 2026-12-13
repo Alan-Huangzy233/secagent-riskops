@@ -1,6 +1,9 @@
 """No external resources or interpolation of database content into HTML."""
 
-SCRIPT = r"""
+from .reading_script import READING
+
+SCRIPT = (
+    r"""
 (()=>{
 'use strict';
 const $=id=>document.getElementById(id);
@@ -19,51 +22,65 @@ const labels={http:'HTTP 案件',network:'网络观察',joint:'联合修订',cou
 const errors={login:'会话已失效，请返回协作台重新登录。',csrf:'会话已变化，请重新登录。',credentials:'密码未通过核验，请重试。',
  not_found:'案件不存在或当前无权查看。',invalid_note:'请填写不含控制字符的说明。',offer_expired:'交班已过期，请刷新后重新分派。',
  version_changed:'案件版本已变化，请刷新并重新核对。',expired:'查询快照已失效，请刷新队列。',
- reference_changed:'引用依据已变化，请重新核对。',action_unavailable:'当前身份或案件状态不允许这项操作。',
+ evidence_changed:'证据代已变化，请刷新后逐项核对。',reference_changed:'引用依据已变化，请重新核对。',action_unavailable:'当前身份或案件状态不允许这项操作。',
  invalid_recipient:'接班人不符合当前涉及来源的接班条件。',request_conflict:'请求内容与已有回执不符，请重新核对。',
  throttled:'核验次数过多，请稍后再试。',invalid_request:'请核对输入内容和筛选条件。',refine_filters:'请先缩小导出范围。'};
 const when=t=>t==null?'未知':new Date(t*1000).toISOString().replace('T',' ').slice(0,19);
 const span=s=>s<60?s+' 秒':Math.floor(s/3600)+' 时 '+Math.floor(s%3600/60)+' 分';
 const value=x=>x==null?'已失效':Array.isArray(x)?x.join('、')||'无':String(x).length===64?x.slice(0,12)+'…':String(x);
+const gapNames={collection_gap:'采集有缺口',collection_not_caught_up:'采集尚未追平',collection_coverage_unknown:'采集覆盖范围未知',
+ upstream_message_truncated:'上游消息已截断',sample_truncated:'证据样本已截断',unsupported_or_incomplete_record:'记录缺项或不受支持'};
+const gapName=k=>Object.hasOwn(gapNames,k)?gapNames[k]:k;
 const priority=x=>x==='unranked'?'未分级':x;
 const pretty=i=>i.sources.join(' · ');
 const deadline=i=>i.status==='archived'?'已完成':i.due==null?'时限未知':(i.overdue?'已逾期 · ':'截止 ')+when(i.due);
 const notice=(msg,bad=false)=>{$('notice').textContent=msg;$('notice').className=bad?'warn':'muted'};
 const nonce=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+let expiry=null;
 let me=null,filters={tab:'open'},current=null,listing=null,historyPages=[],page=null,serial=0,active=null,saving=false;
-async function api(path,data){
+async function api(path,data,soc=false){
  const init={credentials:'same-origin',redirect:'error',cache:'no-store'};
  if(data!==undefined){
   init.method='POST';init.headers={'Content-Type':'application/json','X-RiskOps-CSRF':me.csrf};
   init.body=JSON.stringify(data);
  }
- const response=await fetch('/api/team/'+path,init),result=await response.json().catch(()=>null);
+ const response=await fetch((soc?'/api/soc/':'/api/team/')+path,init),result=await response.json().catch(()=>null);
  if(!response.ok||!result){const e=new Error('request');e.code=result?.code||'unavailable';e.status=response.status;throw e}
  return result;
 }
 const call=(op,body)=>api('shifts/'+op,body);
 function resetDialog(){
  $('dialog').close();$('confirm').reset();$('err').textContent='';active=null;
+ $('question').replaceChildren();$('summary').replaceChildren();
 }
+"""
+    + READING
+    + r"""
 function closeCase(){
- current=null;$('record').hidden=true;$('empty').hidden=false;$('desk').classList.remove('selected');
+ clearReading();
+ current=null;delete $('record').dataset.version;delete $('record').dataset.status;
+ $('record').hidden=true;$('empty').hidden=false;$('desk').classList.remove('selected');
  for(const key of ['links','facts','operations','delta','timeline','candidates','caseName','revision'])$(key).replaceChildren();
  $('investigate').removeAttribute('href');
- for(const item of $('list').children)item.removeAttribute('aria-current');
+ for(const item of entries())item.removeAttribute('aria-current');
 }
 function wipe(){
- resetDialog();closeCase();listing=null;$('desk').hidden=true;
- for(const id of ['tabs','list','pageNav'])$(id).replaceChildren();
+ clearTimeout(expiry);expiry=null;
+ resetDialog();closeCase();listing=null;remaining=[];$('groupNote').textContent='';$('desk').hidden=true;
+ for(const id of ['tabs','list','pageNav','heading'])$(id).replaceChildren();
 }
 function problem(e){
  ++serial;wipe();notice(errors[e.code]||'无法确认最新状态，请刷新后重新核对。',true);
  if(e.status===401||e.status===403||e.status===404){
   $('filters').hidden=true;$('source').replaceChildren(new Option('全部有权来源',''));
-  $('identity').textContent='';me=null;
+  $('identity').textContent='';me=null;filters={tab:'open'};historyPages=[];page=null;
+  $('filters').reset();$('owner').value='';$('priority').value='';separated=false;
+  history.replaceState(null,'',location.pathname);
  }
 }
 function route(replace=true){
  const args=new URLSearchParams(filters);
+ if(me?.guided&&separated)args.set('reading','single');
  if(current){args.set('case',current.incident_id);args.set('v',String(current.version))}
  history[replace?'replaceState':'pushState'](null,'',location.pathname+'#'+args);
 }
@@ -96,29 +113,36 @@ function itemRow(i){
 function renderList(){
  $('desk').hidden=false;$('filters').hidden=false;tabs();
  $('heading').textContent=tabNames[filters.tab]+' · '+listing.counts[filters.tab]+' 件';
- $('list').replaceChildren(...listing.items.map(itemRow));
+ renderGroups();
  if(!listing.items.length)$('list').append(node('p','当前范围内没有符合条件的案件。','panel'));
  $('pageNav').replaceChildren();
- if(historyPages.length)$('pageNav').append(btn('上一页',()=>{page=historyPages.pop();refresh(null,null,true)}));
- if(listing.next)$('pageNav').append(btn('下一页',()=>{historyPages.push(page);page=listing.next;refresh(null,null,true)}));
+ if(listing.groups){
+  page=listing.here;
+  if(listing.previous)$('pageNav').append(btn('上一页',()=>{page=listing.previous;refresh(null,null,true)}));
+ }else if(historyPages.length)$('pageNav').append(btn('上一页',()=>{page=historyPages.pop();refresh(null,null,true)}));
+ if(listing.next)$('pageNav').append(btn('下一页',()=>{if(!listing.groups)historyPages.push(page);page=listing.next;refresh(null,null,true)}));
  $('export').hidden=!me.permissions.includes('cases.export');
  notice('已按当前权限核对 · '+when(listing.as_of));
 }
-async function refresh(id=null,version=null,retain=false){
+async function refresh(id=null,version=null,retain=false,rest=null){
  const seq=++serial;
  if(!retain){historyPages=[];page=null}
  wipe();notice('正在更新值班队列…');
  try{
   const who=await api('me');if(seq!==serial)return;
   if(!who.shifts)throw {code:'not_found',status:404};
+  if(!Number.isSafeInteger(who.lease_seconds)||who.lease_seconds<1)throw {code:'login',status:401};
+  expiry=setTimeout(()=>problem({code:'login',status:401}),Math.min(900,who.lease_seconds)*1000);
   me=who;$('identity').textContent=who.name;
   $('source').replaceChildren(new Option('全部有权来源',''),...who.sources.map(s=>new Option(s,s)));
   for(const key of ['source','owner','priority'])$(key).value=filters[key]||'';
   if(filters.source&&!who.sources.includes(filters.source))throw {code:'not_found',status:404};
-  const result=await call('list',{...filters,cursor:page});
+  const position=page?{cursor:page}:{locate:id,remaining:rest||[]};
+  const result=who.guided?await call('groups',{...filters,...position,separated}):
+   await call('list',{...filters,cursor:page});
   if(seq!==serial)return;
   listing=result;renderList();
-  if(id)await openCase(id,version);else route();
+  if(id)await openCase(id,version,false,rest);else route();
  }catch(e){if(seq===serial)problem(e)}
 }
 function addHistory(events){
@@ -166,7 +190,7 @@ async function candidates(cursor=null){
 function renderCase(i){
  current=i;
  $('record').hidden=false;$('empty').hidden=true;$('desk').classList.add('selected');
- for(const row of $('list').children)if(row.dataset.case===i.incident_id)row.setAttribute('aria-current','true');
+ for(const row of entries())if(row.dataset.case===i.incident_id)row.setAttribute('aria-current','true');
  $('record').dataset.version=String(i.version);$('record').dataset.status=i.status;
  $('caseName').textContent=pretty(i)+' · '+states[i.status];
  $('revision').textContent='版本 '+i.version;
@@ -174,8 +198,9 @@ function renderCase(i){
  node('p','负责人 '+(i.owner||'暂无')+(i.target?'　待接班 '+i.target:'')+' · 等待 '+span(i.wait_seconds)),
  node('p',i.archive?'已完成':(i.overdue?'已逾期 · ':'')+'案件截止 '+when(i.case_due)+(i.target?' · 接班截止 '+when(i.handoff_due):''),i.overdue?'amber':''),
  node('p',i.observations+' 条 SSH 证据 · '+priority(i.priority)+' · '+(i.score??'—')+' 分'),
- node('p',when(Date.parse(i.first)/1000)+' — '+when(Date.parse(i.last)/1000)),node('p','证据缺口　'+(i.gaps.join('、')||'未发现已知缺口')+(i.stale?' · '+i.stale+' 项引用已失效':'')));
+ node('p',when(Date.parse(i.first)/1000)+' — '+when(Date.parse(i.last)/1000)),node('p','证据缺口　'+(i.gaps.map(gapName).join('、')||'未发现已知缺口')+(i.stale?' · '+i.stale+' 项引用已失效':'')));
  if(i.archive)$('facts').append(node('p',i.archive.submitted_by+' 提交，'+i.archive.by+' 独立复核 · '+when(i.archive.at)));
+ if(i.recheck)$('facts').append(node('p','归档后证据有变化，提交前请逐项核对下方差异。','amber'));
  $('operations').replaceChildren();
  for(const op of i.actions){
   if(op==='withdraw')continue;
@@ -193,12 +218,18 @@ function renderCase(i){
  $('older').hidden=i.next_offset==null;
  $('caseName').focus();
 }
-async function openCase(id,version,push=false){
+async function openCase(id,version,push=false,rest=null){
  const seq=++serial;closeCase();
  try{
   const result=await call('read',{incident_id:id,version});
   if(seq!==serial)return;
-  renderCase(result);route(!push);
+  const item=listing.groups&&listing.items.find(x=>x.incident_id===id);
+  const needsReading=rest===null||push||result.actions.length>0;
+  const view=item&&needsReading?await evidencePage(result,item,1):null;
+  if(seq!==serial)return;
+  renderCase(result);
+  if(view)showReading(result,item,view);
+  stageNext(result,rest);route(!push);
  }catch(e){if(seq===serial)problem(e)}
 }
 $('older').onclick=async()=>{
@@ -242,7 +273,7 @@ $('confirm').onsubmit=async event=>{
   if(!active||active.body!==body)return;
   resetDialog();
   if(exp){download(result);notice('已保存本机脱敏副本。')}else{
-   await refresh(body.incident_id,result.replay?null:result.version);
+   await refresh(body.incident_id,result.replay?null:result.version,false,remaining);
    if(current)notice(verbs[action]+(result.replay?' · 已核对原回执。':' · 已记录。'));
   }
  }catch(e){
@@ -267,16 +298,19 @@ $('refresh').onclick=()=>refresh(current?.incident_id||null);
 $('export').onclick=()=>ask('export');
 function restore(){
  const p=new URLSearchParams(location.hash.slice(1));
+ separated=p.get('reading')==='single';
  filters={tab:Object.hasOwn(tabNames,p.get('tab'))?p.get('tab'):'open'};
  for(const key of ['source','owner','priority'])if(p.get(key))filters[key]=p.get(key);
  refresh(p.get('case'),p.has('v')?Number(p.get('v')):null);
 }
 if('BroadcastChannel' in window){
- const channel=new BroadcastChannel('riskops-team');channel.onmessage=()=>{wipe();location.replace('/')};
+ const channel=new BroadcastChannel('riskops-team');channel.onmessage=()=>{problem({code:'login',status:401});location.replace('/')};
 }
+window.addEventListener('offline',()=>{++serial;wipe();notice('连接已断开。请恢复连接后刷新并核对最新状态。',true)});
 window.addEventListener('pageshow',e=>{if(e.persisted)restore()});
 window.addEventListener('popstate',restore);
 window.addEventListener('pagehide',()=>{++serial;wipe()});
 restore();
 })();
 """
+)

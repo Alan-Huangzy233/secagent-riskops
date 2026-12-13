@@ -102,13 +102,25 @@ def parse(raw, model):
         raise Rejected("invalid_request", 422) from None
 
 
-def create_team_app(site, *, enabled=False, http_timeline=False, shifts=False):
+def create_team_app(
+    site,
+    *,
+    enabled=False,
+    http_timeline=False,
+    shifts=False,
+    blind_review=False,
+    guided_review=False,
+):
     """Call only on an explicitly prepared private copy with a separate HTTPS origin."""
     if enabled is not True:
         raise ValueError("collaboration_disabled")
     with transaction(site, write=True, activate=True) as db:
         meta = metadata(db, site)
         require(bool(meta.get("shifts")) == (shifts is True), "unavailable", 503)
+        if blind_review is True:
+            require(meta.get("blind"), "unavailable", 503)
+        if guided_review is True:
+            require(shifts is True, "unavailable", 503)
         if shifts is True:
             generation_view.active(db, site, full=True)
         # Expensive full digests and chain verification run on explicit inspect,
@@ -141,7 +153,13 @@ def create_team_app(site, *, enabled=False, http_timeline=False, shifts=False):
             )
             plans.invalidate_all(db, site, actor, reason="policy_changed")
             update_meta(db, site, {**meta, "policy_version": site.policy_version})
-    service = Team(site, config, shifts_enabled=shifts is True)
+    service = Team(
+        site,
+        config,
+        shifts_enabled=shifts is True,
+        blind_enabled=blind_review is True,
+        guided_enabled=guided_review is True,
+    )
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(Boundary, origin=site.origin)
     app.add_middleware(RequestBoundaryMiddleware)
@@ -195,20 +213,31 @@ def create_team_app(site, *, enabled=False, http_timeline=False, shifts=False):
 
         return HTMLResponse(HTML, headers={"Content-Security-Policy": CSP})
 
+    def workspace_page(html, csp):
+        return HTMLResponse(
+            html,
+            headers={
+                "Content-Security-Policy": csp,
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+            },
+        )
+
+    if service.blind_enabled:
+
+        @app.get("/blind")
+        def blind_desk():
+            from .blind_workspace import HTML, CSP
+
+            return workspace_page(HTML, CSP)
+
     if service.shifts_enabled:
 
         @app.get("/shifts")
         def shift_desk():
             from .shift_workspace import HTML, CSP
 
-            return HTMLResponse(
-                HTML,
-                headers={
-                    "Content-Security-Policy": CSP,
-                    "Cache-Control": "no-store",
-                    "Referrer-Policy": "no-referrer",
-                },
-            )
+            return workspace_page(HTML, CSP)
 
     @app.get("/api/team/{resource:path}")
     def get(request: Request, resource: str):
@@ -223,8 +252,12 @@ def create_team_app(site, *, enabled=False, http_timeline=False, shifts=False):
         actor = None
         try:
             require(resource in POST, "not_found", 404)
+            if resource.startswith("blind/"):
+                require(service.blind_enabled, "not_found", 404)
             if resource.startswith("shifts/"):
                 require(service.shifts_enabled, "not_found", 404)
+            if resource == "shifts/groups":
+                require(service.guided_enabled, "not_found", 404)
             if resource == "http/export":
                 require(state.soc_http, "not_found", 404)
             if resource == "login":

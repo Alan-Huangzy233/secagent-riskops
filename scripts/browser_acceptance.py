@@ -48,6 +48,15 @@ ADDITIONAL = [
     for width in (1440, 390, 320)
 ] + [
     ("test_r2_weekly_browser", "test_weekly_signed_archive_in_team"),
+] + [
+    ("test_r2_blind_browser", f"test_blind_signed_transfer_and_reveal[{width}]")
+    for width in (1440, 390, 320)
+] + [
+    ("test_r2_reading_browser", f"test_paired_navigation_and_decisions[{width}]")
+    for width in (1440, 390, 320)
+] + [
+    ("test_r2_reading_browser", "test_split_and_reauthorize_across_evidence_pages"),
+    ("test_r2_reading_browser", "test_relocate_after_individual_decision_on_later_page"),
 ]
 VERSION = """
 const library=process.env.RISKOPS_PLAYWRIGHT_MODULE;

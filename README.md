@@ -15,6 +15,11 @@ analysts and an independent reviewer. It opens no listener. The
 [shared weekly owner](docs/r2-weekly.md) now blocks new paid requests without
 verified authorization. Historical evaluation commands retain offline replay.
 
+The [mixed-stream protocol and paired navigation exercise](docs/r2-mixed.md)
+uses separate prediction and scoring passes. The [two-person review page](docs/r2-blind-ui.md)
+accepts [versioned, signed packets](docs/r2-blind.md). Both reading groups
+and blind review require explicit opt-in on a prepared, isolated team copy.
+
 **Current work:** production AI triage and detection beyond SSH. See the
 [production plan and active issues](./docs/production-plan.md). The
 [configurable model evaluator](./docs/model-triage.md) supports OpenAI, DeepSeek,

@@ -8,10 +8,12 @@ import unicodedata
 from ..investigation.access import Rejected, digest
 from . import audit, generation_view, identity, plans, shift_refs, shift_state as store
 from .base import require
+from . import shift_reading
 from .shift_schema import Action, Export, Inspect, Queue, References
 
 POST = {
     "shifts/list": (Queue, "read", False),
+    "shifts/groups": (shift_reading.Guided, "read", False),
     "shifts/read": (Inspect, "read", False),
     "shifts/references": (References, "read", False),
     "shifts/action": (Action, "read", True),
@@ -212,18 +214,33 @@ def select(db, site, state, actor, viewer, filters, now):
     return items, {tab: counts[tab] for tab in TABS}, snapshot
 
 
-def _listing(db, site, state, actor, viewer, cmd):
+def _listing(db, site, state, actor, viewer, cmd, *, guided=None):
     now = site.now()
     items, counts, snapshot = select(db, site, state, actor, viewer, cmd, now)
     start, expires = 0, None
     key = digest([snapshot, cmd.limit])
     nav = state.soc_navigation
+    extra = {}
     if cmd.cursor:
         start, expires = nav.read_private(cmd.cursor, key)
+    if guided is not None:
+        pending = []
+        if not cmd.cursor:
+            start, pending = shift_reading.refocus(items, guided)
+        extra["remaining"] = pending
+        extra["previous"] = (
+            nav.save_private(key, max(0, start - cmd.limit), expires) if start else None
+        )
+        extra["here"] = nav.save_private(key, start, expires) if start else None
     end = start + cmd.limit
     after = nav.save_private(key, end, expires) if len(items) > end else None
     return dict(
-        items=items[start:end], counts=counts, snapshot=snapshot, next=after, as_of=now
+        items=items[start:end],
+        counts=counts,
+        snapshot=snapshot,
+        next=after,
+        as_of=now,
+        **extra,
     )
 
 
@@ -381,6 +398,11 @@ def _action(db, site, state, actor, viewer, cmd, doc):
 def handle(db, site, state, actor, viewer, resource, cmd):
     if resource == "shifts/list":
         return _listing(db, site, state, actor, viewer, cmd)
+    if resource == "shifts/groups":
+        require(actor.can("review") or actor.can("vote"))
+        require(cmd.limit <= shift_reading.MAX_TASKS, "refine_filters", 422)
+        result = _listing(db, site, state, actor, viewer, cmd.queue(), guided=cmd)
+        return shift_reading.page(db, site, viewer, cmd, result)
     if resource == "shifts/export":
         return _export(db, site, state, actor, viewer, cmd)
     doc = store.load(db, site, cmd.incident_id, viewer)

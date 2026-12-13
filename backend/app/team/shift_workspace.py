@@ -18,7 +18,17 @@ body{background:radial-gradient(58rem 31rem at 75% -16%,#183353,transparent),#09
 #tabs button span{font-size:14px}#tabs button[data-tab=overdue] strong{color:var(--amber)}
 #filters{display:grid;gap:13px;grid-template-columns:1.3fr 1fr 1fr auto;align-items:end;padding:16px;margin-bottom:0}
 #filters button{min-height:44px}.desk{display:grid;grid-template-columns:minmax(320px,.9fr) minmax(0,1.35fr);gap:20px;align-items:start}
-#list{display:grid;gap:12px}.entry{background:var(--layer);border:1px solid var(--line);border-radius:12px;padding:16px}
+#list{display:grid;gap:12px}
+#groupNote{font-size:14px;margin:0 0 12px;color:#b7cade}
+.readSet{display:grid;gap:8px;min-width:0;border:1px solid #315265;border-radius:12px;padding:10px;background:#0d2230}
+.readSet h3{font-size:14px;margin:2px 4px 4px;color:var(--signal)}.readSet .entry{padding:12px}
+#reading{margin-top:16px;padding:14px;background:var(--sub);border:1px solid #285062;border-radius:10px}
+#reading h3{font-size:16px;margin:0}#observations{padding-left:22px;margin:10px 0}
+#observations li{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+#observations small{display:block;font-variant-numeric:tabular-nums}#observations details{padding:7px;margin-bottom:0}
+#observations code{display:block;overflow-wrap:anywhere}#readNav:empty{display:none}
+#nextTask{color:var(--signal)}#readFoot{font-size:14px}
+.entry{background:var(--layer);border:1px solid var(--line);border-radius:12px;padding:16px}
 .entry[aria-current=true]{background:#132e3a;border-color:#56b6ae;box-shadow:inset 3px 0 #5de0c3}
 .entry strong{font-size:16px}.entry .line{gap:9px}.entry code{display:block;margin:8px 0}
 .entry p{font-size:14px}.entry .open{padding:6px 15px;color:var(--sky)}
@@ -78,8 +88,8 @@ HTML = (
 <p id="notice" role="status" aria-live="polite">正在验证身份…</p>
 <div id="desk" class="desk" hidden>
 <section id="queue"><div class="line listHead"><h2 id="heading" tabindex="-1">当前队列</h2>
-<div class="actions" id="tools"><button id="export" type="button" hidden>脱敏导出</button></div></div>
-<div id="list"></div><div class="actions" id="pageNav"></div></section>
+<div class="actions" id="tools"><button id="splitGroups" type="button" hidden>拆开阅读</button><button id="export" type="button" hidden>脱敏导出</button></div></div>
+<p id="groupNote" hidden></p><div id="list"></div><div class="actions" id="pageNav"></div></section>
 <aside id="empty" class="panel"><span class="kicker">交接提示</span><h2>从左侧选择一个案件</h2>
 <ol><li>先核对来源、发生时段和证据缺口。缺少时限时，逾期状态显示未知。</li>
 <li>认领后可引用已登记的案件、观察或修订。地址相同不能确认身份。</li>
@@ -88,7 +98,10 @@ HTML = (
 <section id="record" hidden class="panel">
 <div id="overview"><div class="line"><button id="back" type="button">返回列表</button><span id="revision" class="badge"></span></div>
 <h2 id="caseName" tabindex="-1"></h2><div id="facts"></div>
-<div id="operations" class="actions"></div></div>
+<section id="reading" hidden><div class="line"><h3>本案 SSH 证据</h3><span class="badge" id="readCount"></span></div>
+<p id="readFoot"></p><ol id="observations"></ol><div id="readNav" class="actions"></div></section>
+<div id="operations" class="actions"></div>
+<div class="actions" id="continue" hidden><button id="nextTask" type="button">下一条待办 →</button><span id="left"></span></div></div>
 <div id="recordBody"><div class="block" id="delta"></div>
 <div class="line"><h3>支持证据</h3><a id="investigate">查看 SSH 详情 ↗</a></div>
 <p>HTTP 地址可能来自代理。网络记录只说明观测事实。关联不代表同一人。</p>
