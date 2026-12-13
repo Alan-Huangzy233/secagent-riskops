@@ -77,7 +77,7 @@ function closeDialog(){
 function loggedOut(reason){
  ++serial;++caseSeq;me=null;after=null;back=[];following=null;closeDialog();
  for(const id of ['members','sessions','tools','caseBanner','sources','cards'])$(id).replaceChildren();
- $('blind').hidden=$('shifts').hidden=true;
+ $('brief').hidden=$('blind').hidden=$('shifts').hidden=true;
  $('identity').textContent='';$('desk').hidden=$('nav').hidden=true;
  $('auth').hidden=false;$('auth').reset();$('authError').textContent=reason||'';notice('');$('user').focus();
 }
@@ -308,6 +308,7 @@ async function start(){
   me=current;$('auth').hidden=true;$('auth').reset();$('desk').hidden=$('nav').hidden=false;
   $('go').hidden=!can('read');$('shifts').hidden=!me.shifts||!can('read');
   $('blind').hidden=!me.blind||!can('review');
+  $('brief').hidden=!me.brief;
   $('welcome').hidden=can('decisions')||!can('read');
   $('heading').textContent=can('accounts')?'成员管理':can('decisions')?'审批与复核':'调查工作区';
   $('identity').textContent=me.name+' · '+roles[me.role];

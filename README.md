@@ -11,7 +11,8 @@
 With Python 3.12 and the development dependencies installed, run
 `python -IB scripts/r2_demo.py` from this source tree. The
 [walkthrough / 中文演练](docs/r2-demo.md) uses disposable records, two
-analysts and an independent reviewer. It opens no listener. The
+analysts and an independent reviewer. It opens no listener. Add `--briefs`
+to verify [local handoff files](docs/r2-briefs.md) and scoped bookmarks. The
 [shared weekly owner](docs/r2-weekly.md) now blocks new paid requests without
 verified authorization. Historical evaluation commands retain offline replay.
 

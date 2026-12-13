@@ -159,7 +159,44 @@ def free_preview(root, source, iid, at, *, known=True):
     )
 
 
-def run(display=lambda _label, _message: None):
+def _brief_before(t, a, b, iid):
+    period = dict(start=t.tick.value - 3600, end=t.tick.value + 1)
+    data = b.post("brief/cases", period, confirm=True)
+    (wait,) = [entry for entry in data["items"] if "handoff" in entry["flags"]]
+    _check(wait["next"] == wait["receiver"] == "self" and wait["owner"] != "self")
+    key = dict(reference=wait["link"].split("#")[1])
+    _check(b.post("brief/case", key)["incident_id"] == iid)
+    _check(
+        b.post("brief/cases", dict(period, previous=data["seal"]), confirm=True) == data
+    )
+    _check(a.post("brief/case", key, expected=404) == dict(code="not_found"))
+    return key
+
+
+def _brief_after(t, b, bookmark):
+    period = dict(start=t.tick.value - 3600, end=t.tick.value + 1)
+    _check(b.post("brief/case", bookmark, expected=409) == dict(code="version_changed"))
+    summary = b.post("brief/cases", period, confirm=True)
+    _check(summary["counts"]["recheck"] == summary["counts"]["evidence"] == 1)
+    _check(all("reserved_micro" not in item for item in summary["items"]))
+    manager = Analyst(t, "manager")
+    try:
+        archive = manager.post("brief/fees", period, confirm=True)
+        (claim,) = archive["items"]
+        status = manager.post("brief/fee", dict(reference=claim["link"].split("#")[1]))
+        _check(
+            status["paid"] is False
+            and status["archive"] == "read_only"
+            and status["item"] == claim
+            and claim["outstanding_micro"] == "20"
+            and claim["charged_micro"] is None
+            and "counts" not in archive
+        )
+    finally:
+        manager.client.close()
+
+
+def run(display=lambda _label, _message: None, *, briefs=False):
     steps = []
 
     def step(label, message, **facts):
@@ -169,6 +206,12 @@ def run(display=lambda _label, _message: None):
     with TemporaryDirectory(prefix="r2-demo-") as directory:
         root = Path(directory).resolve()
         t = shift_team(root)
+        if briefs is True:
+            from app.team.api import create_team_app
+
+            t.app = create_team_app(
+                t.site, enabled=True, http_timeline=True, shifts=True, briefs=True
+            )
         original = migration._inputs(t.config, t.sample.source.jobs)
         later = late_config(t.config, root / "second")
         upcoming = migration._inputs(later, None)
@@ -207,6 +250,14 @@ def run(display=lambda _label, _message: None):
             b.queue("incoming")["counts"]["incoming"] == 1
             and b.read(iid)["owner"] == "alice"
         )
+        if briefs is True:
+            bookmark = _brief_before(t, a, b, iid)
+            step(
+                "pending_brief",
+                "接班摘要复验一致。Bob 可核对目标版本，其他账号不能借用链接。",
+                identical=True,
+                other_user_refused=True,
+            )
         b.act(iid, "decline", "需说明采集与首次接收时间差")
         a.act(iid, "offer", "已核对首次接收批次", target="bob")
         b.act(iid, "accept", "接班资料已核实")
@@ -261,6 +312,15 @@ def run(display=lambda _label, _message: None):
             reopened=result["reopened"],
             replay_changes=replay["changed"],
         )
+        if briefs is True:
+            _brief_after(t, b, bookmark)
+            step(
+                "updated_brief",
+                "旧版本链接已失效。案件摘要列出 1 件重审，预算管理员单独核到 20 微美元未结。",
+                stale_link_refused=True,
+                reopened=1,
+                archive_pending_micro="20",
+            )
         money = free_preview(root, later, iid, t.tick.value)
         _check(money["weekly_left_micro"] == 1 and money["worst_case_micro"] > 1)
         step(
@@ -300,6 +360,9 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--json", action="store_true", help="只输出脱敏结果")
     mode.add_argument("--walk", action="store_true", help="逐步查看，每一步按回车继续")
+    parser.add_argument(
+        "--briefs", action="store_true", help="加入两次本地交班摘要和分权限复验"
+    )
     args = parser.parse_args()
 
     def offline(event, values):
@@ -321,7 +384,7 @@ def main():
 
     if not args.json:
         print("RiskOps　合成值班演练 · 仅本机进程内操作", flush=True)
-    result = run(show)
+    result = run(show, briefs=args.briefs)
     if args.json:
         print(json.dumps(result, sort_keys=True))
     else:

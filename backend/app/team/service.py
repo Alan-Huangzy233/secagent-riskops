@@ -5,7 +5,7 @@ from __future__ import annotations
 from ..evaluation import blind
 from ..investigation import cases, http_timeline, search
 from ..investigation.access import Rejected
-from . import audit, evidence, generation_view, migration, plans, shifts
+from . import audit, briefing, evidence, generation_view, migration, plans, shifts
 from .base import metadata, require, transaction
 from .identity import (
     Account,
@@ -21,6 +21,7 @@ from .identity import (
 # sensitive filters and object IDs out of URLs and server access logs.
 POST = {
     **shifts.POST,
+    **briefing.POST,
     **blind.POST,
     "login": (Login, None, False),
     "logout": (Command, None, False),
@@ -58,11 +59,13 @@ class Team:
         shifts_enabled=False,
         blind_enabled=False,
         guided_enabled=False,
+        briefs_enabled=False,
     ):
         self.site = site
         self.shifts_enabled = shifts_enabled
         self.blind_enabled = blind_enabled
         self.guided_enabled = guided_enabled
+        self.briefs_enabled = briefs_enabled is True and shifts_enabled is True
         self.auth = Directory(site, migration.keys(config))
 
     def _bound(self, db, state, viewer):
@@ -144,6 +147,8 @@ class Team:
                 now = self.site.now()
                 require(current and current["expires"] > now, "login", 401)
                 data["lease_seconds"] = current["expires"] - now
+            if self.briefs_enabled and briefing.mode(actor):
+                data["brief"] = dict(kind=briefing.mode(actor), now=self.site.now())
             if self.blind_enabled and actor.can("review"):
                 with transaction(self.site) as db:
                     reviewer = self.auth.check(db, actor.session)
@@ -182,6 +187,21 @@ class Team:
             if resource in blind.POST:
                 require(self.blind_enabled, "not_found", 404)
                 return blind.handle(db, site, a, resource, c)
+            if resource in briefing.POST:
+                require(self.briefs_enabled, "not_found", 404)
+                # The budget role has no case permission. Never grant it a viewer.
+                if resource in {"brief/fee", "brief/fees"}:
+                    return briefing.handle(db, site, None, a, None, resource, c)
+                recipient = self.auth.viewer(a)
+                return briefing.handle(
+                    db,
+                    site,
+                    self._bound(db, state, recipient),
+                    a,
+                    recipient,
+                    resource,
+                    c,
+                )
             viewer = self.auth.viewer(a)
             bound = self._bound(db, state, viewer)
             if resource in shifts.POST:
@@ -217,7 +237,8 @@ class Team:
         with transaction(
             self.site,
             write=resource not in {"plans/preview", "blind/list"}
-            and resource not in shifts.POST,
+            and resource not in shifts.POST
+            and resource not in briefing.POST,
         ) as db:
             current = self.auth.check(db, actor.session)
             current.need(permission)

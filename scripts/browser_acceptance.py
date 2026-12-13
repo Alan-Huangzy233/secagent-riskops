@@ -60,6 +60,13 @@ ADDITIONAL = (
         for width in (1440, 390, 320)
     ]
     + [
+        (
+            "test_r2_briefs_browser",
+            f"test_local_brief_links_files_and_downgrade[{width}]",
+        )
+        for width in (1440, 390, 320)
+    ]
+    + [
         ("test_r2_weekly_browser", "test_weekly_signed_archive_in_team"),
     ]
     + [
