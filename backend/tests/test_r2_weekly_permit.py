@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from app.agents.model_triage import BudgetExceeded
-from app.telemetry.ai_jobs import Ledger
+from app.telemetry.ai_jobs import Jobs, Ledger
 from test_ai_shared_budget import rows
 from test_manual_ai_triage import enqueue, world as world
 from test_r2_weekly_services import approval_policy, worker
@@ -109,3 +109,27 @@ def test_failed_audit_cannot_consume_or_release_a_reservation(pending, monkeypat
     with pytest.raises(BudgetExceeded, match="weekly_authorization_required"):
         ledger.consume_permit(*args)
     assert ledger.jobs.budget()["weekly"]["all_reserved"] == args[0].reservation()
+
+
+def test_clock_rollback_after_dispatch_keeps_original_hold_and_accepts_late_receipt(world, pending):
+    """The authorization can be committed several seconds after the initial hold."""
+    ledger, args = pending
+    amount = args[0].reservation()
+    world.tick.value += 10
+    ledger.consume_permit(*args)
+    assert len(_used(ledger)) == 1
+    world.tick.value -= 5  # Still after reserve, but earlier than the durable permission.
+    observed = ledger.jobs.budget()["weekly"]
+    assert observed["reason"] == "clock_rollback"
+    assert observed["known"] is False and observed["all_reserved"] == amount
+    reopened = Jobs(ledger.jobs.path, clock=ledger.jobs.clock)
+    assert reopened.budget()["weekly"] == observed
+    assert "clock_rollback" in ledger.jobs.admission(1)[1]
+    ledger.complete(ledger.job["call_id"], 13, {"settled": True})
+    blocked = ledger.jobs.budget()["weekly"]
+    assert blocked["reason"] == "clock_rollback"
+    assert blocked["all_reserved"] == 0
+    world.tick.value += 5
+    recovered = ledger.jobs.budget()["weekly"]
+    assert recovered["known"] and recovered["charged"] == 13
+    assert recovered["reserved"] == 0 and len(_used(ledger)) == 1

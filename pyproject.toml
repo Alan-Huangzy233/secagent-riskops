@@ -36,6 +36,9 @@ ai = [
 where = ["backend"]
 include = ["app*"]
 
+[tool.setuptools.package-data]
+"app.webdemo" = ["static/*.css", "static/*.html", "static/*.js"]
+
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"

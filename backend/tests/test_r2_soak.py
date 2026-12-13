@@ -412,3 +412,56 @@ for name, args in [("socket.connect", ()), ("os.system", ()), ("subprocess.Popen
     subprocess.run(
         [sys.executable, "-IB", "-c", check], cwd=report.ROOT, check=True, timeout=10
     )
+
+
+@pytest.mark.parametrize("invalid", [0, 1, "on", None])
+def test_requesting_a_writer_requires_an_explicit_boolean(tmp_path, invalid):
+    with pytest.raises(report.StopRun, match="writer_mode"):
+        runner.run(tmp_path / "reject", compressed_cycles=1, batch_writes=invalid)
+    assert not (tmp_path / "reject").exists()
+
+
+def test_writer_selection_is_bound_to_each_tick_and_prior_proofs_remain_readable(
+    rehearsal,
+):
+    output, summary, _ = rehearsal
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    assert manifest["batch_writes"] is summary["batch_writes"] is False
+    rows = frames(output)
+    assert all(t["batch_writes"] is False for row in rows for t in row["ticks"])
+
+    def check(values):
+        previous = report.digest(manifest)
+        for row in values:
+            row["previous"] = previous
+            previous = report.digest(row)
+        return report.summarize(
+            manifest,
+            values,
+            summary["terminal"],
+            summary["elapsed_ms"],
+            manifest["source_sha256"],
+        )
+
+    rows[1]["ticks"][2]["batch_writes"] = True
+    with pytest.raises(report.StopRun, match="writer_mode"):
+        check(rows)
+    for row in rows:
+        for tick in row["ticks"]:
+            del tick["batch_writes"]
+    with pytest.raises(report.StopRun, match="writer_mode"):
+        check(rows)
+    del manifest["batch_writes"]
+    assert "batch_writes" not in check(rows)
+
+
+def test_do_not_accept_fallback_for_opted_in_run(tmp_path, monkeypatch):
+    tmp_path.chmod(0o700)
+    worker = Mock(return_value=dict(batch_writes=False))
+    monkeypatch.setattr(runner, "_worker", worker)
+    target = tmp_path / "stopped"
+    with pytest.raises(report.StopRun, match="writer_mode"):
+        runner.run(target, compressed_cycles=1, batch_writes=True, test_hooks=Mock())
+    assert worker.call_args.kwargs["batch_writes"] is True
+    assert json.loads((target / "failure.json").read_bytes())["reason"] == "writer_mode"
+    assert not (target / "summary.json").exists()

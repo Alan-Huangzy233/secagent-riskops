@@ -37,27 +37,47 @@ REQUIRED = [
         for width in (1440, 390, 320)
     ),
 ]
-ADDITIONAL = [
-    ("test_r2_soc_browser", f"test_investigation_continuation_clocks_and_export[{width}]")
-    for width in (1440, 390, 320)
-] + [
-    ("test_r2_shifts_browser", f"test_two_analysts_late_evidence_and_scope[{width}]")
-    for width in (1440, 390, 320)
-] + [
-    ("test_r2_weekly_browser", f"test_weekly_blocked_preview_investigation[{width}]")
-    for width in (1440, 390, 320)
-] + [
-    ("test_r2_weekly_browser", "test_weekly_signed_archive_in_team"),
-] + [
-    ("test_r2_blind_browser", f"test_blind_signed_transfer_and_reveal[{width}]")
-    for width in (1440, 390, 320)
-] + [
-    ("test_r2_reading_browser", f"test_paired_navigation_and_decisions[{width}]")
-    for width in (1440, 390, 320)
-] + [
-    ("test_r2_reading_browser", "test_split_and_reauthorize_across_evidence_pages"),
-    ("test_r2_reading_browser", "test_relocate_after_individual_decision_on_later_page"),
-]
+ADDITIONAL = (
+    [
+        (
+            "test_r2_soc_browser",
+            f"test_investigation_continuation_clocks_and_export[{width}]",
+        )
+        for width in (1440, 390, 320)
+    ]
+    + [
+        (
+            "test_r2_shifts_browser",
+            f"test_two_analysts_late_evidence_and_scope[{width}]",
+        )
+        for width in (1440, 390, 320)
+    ]
+    + [
+        (
+            "test_r2_weekly_browser",
+            f"test_weekly_blocked_preview_investigation[{width}]",
+        )
+        for width in (1440, 390, 320)
+    ]
+    + [
+        ("test_r2_weekly_browser", "test_weekly_signed_archive_in_team"),
+    ]
+    + [
+        ("test_r2_blind_browser", f"test_blind_signed_transfer_and_reveal[{width}]")
+        for width in (1440, 390, 320)
+    ]
+    + [
+        ("test_r2_reading_browser", f"test_paired_navigation_and_decisions[{width}]")
+        for width in (1440, 390, 320)
+    ]
+    + [
+        ("test_r2_reading_browser", "test_split_and_reauthorize_across_evidence_pages"),
+        (
+            "test_r2_reading_browser",
+            "test_relocate_after_individual_decision_on_later_page",
+        ),
+    ]
+)
 VERSION = """
 const library=process.env.RISKOPS_PLAYWRIGHT_MODULE;
 const assert=require('node:assert/strict');
@@ -71,8 +91,20 @@ assert.equal(require(library+'/package.json').version,'1.56.1');
 """
 
 
-def verify(report, *, required=REQUIRED):
+def verify(report, *, required=REQUIRED, standalone=False):
+    """Also allow checking a full-suite report that contains the mandatory subset."""
+    if not required or len(set(required)) != len(required):
+        raise ValueError("empty or duplicate browser plan")
     root = ElementTree.parse(report)
+    for suite in root.iter():
+        if suite.tag not in ("testsuite", "testsuites"):
+            continue
+        if any(int(suite.get(k, "0")) != 0 for k in ("skipped", "errors", "failures")):
+            raise ValueError("suite reports incomplete execution")
+        if "tests" in suite.attrib and int(suite.get("tests")) != sum(
+            1 for _ in suite.iter("testcase")
+        ):
+            raise ValueError("suite case count disagrees with report")
     seen = Counter()
     failures = []
     for test in root.iter("testcase"):
@@ -82,8 +114,12 @@ def verify(report, *, required=REQUIRED):
         if any(child.tag in {"failure", "error", "skipped"} for child in test):
             failures.append(pair)
     missing = [pair for pair in required if seen[pair] != 1]
-    if failures or missing:
-        raise ValueError(f"failed/skipped={failures}, missing/duplicated={missing}")
+    extra = set(seen).difference(required) if standalone else set()
+    if failures or missing or extra:
+        raise ValueError(
+            f"failed/skipped={failures}, missing/duplicated={missing}, "
+            f"unexpected={sorted(extra)}"
+        )
     print(
         f"Confirmed {len(LEGACY)} original and {len(required) - len(LEGACY)} additional browser cases."
     )
@@ -99,7 +135,8 @@ def main():
             parser.error("Set RISKOPS_PLAYWRIGHT_MODULE to the pinned module first.")
         subprocess.run(["node", "-e", VERSION], check=True, timeout=60)
         ids = [
-            f"backend/tests/{module}.py::{test}" for module, test in REQUIRED + ADDITIONAL
+            f"backend/tests/{module}.py::{test}"
+            for module, test in REQUIRED + ADDITIONAL
         ]
         result = subprocess.run(
             [
@@ -116,7 +153,7 @@ def main():
         )
         if result.returncode:
             return result.returncode
-    verify(args.junit, required=REQUIRED + ADDITIONAL)
+    verify(args.junit, required=REQUIRED + ADDITIONAL, standalone=not args.check_only)
     return 0
 
 

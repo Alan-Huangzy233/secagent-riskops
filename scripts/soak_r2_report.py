@@ -400,11 +400,21 @@ def summarize(manifest, frames, final, elapsed_ms, current_tree):
             cycles == FORMAL_CYCLES and 5_400_000 <= elapsed_ms <= 5_460_000,
             "elapsed_not_formal",
         )
+    writer = manifest.get("batch_writes", False)
+    require(type(writer) is bool, "writer_mode")
     head, previous = digest(manifest), None
     totals = Counter()
     for frame in frames:
         require(frame["previous"] == head, "journal_chain")
         check_frame(frame, previous, timed)
+        require(
+            all(
+                t.get("batch_writes", False) is writer
+                and ("batch_writes" in t) == ("batch_writes" in manifest)
+                for t in frame["ticks"]
+            ),
+            "writer_mode",
+        )
         if frame["hooks"] is not None:
             totals.update(frame["hooks"])
         head, previous = digest(frame), frame
@@ -461,6 +471,7 @@ def summarize(manifest, frames, final, elapsed_ms, current_tree):
     )
     require(not any(acceptance.values()), "acceptance")
     return dict(
+        **(dict(batch_writes=writer) if "batch_writes" in manifest else {}),
         mode=mode,
         formal_passed=timed,
         status="passed",

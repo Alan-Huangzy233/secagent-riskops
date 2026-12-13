@@ -524,7 +524,8 @@ def _minute(root, ssh, now, cycle):
     )
 
 
-def run_tick(root, tick, origin):
+def run_tick(root, tick, origin, *, batch_writes=False):
+    require(type(batch_writes) is bool, "writer_mode")
     step, cycle = tick % TICKS, tick // TICKS + 1
     now = BASE + tick * SIMULATED_STEP
     stamp = datetime.fromtimestamp(now, timezone.utc)
@@ -535,7 +536,10 @@ def run_tick(root, tick, origin):
         patch.object(store, "_now", return_value=stamp),
         patch.object(collector, "utc_now", return_value=stamp.isoformat()),
     ):
-        ssh = store.TelemetryStore(root / "ssh.db")
+        options = {"batch_writes": True} if batch_writes else {}
+        ssh = store.TelemetryStore(root / "ssh.db", **options)
+        result["batch_writes"] = getattr(ssh, "batch_writes", False)
+        require(result["batch_writes"] is batch_writes, "writer_mode")
         with _meter(root, result):
             result["pulse"] = _collect(root, ssh, "pulse", tick + 1, now, "pulse")
             if step in (0, 1, 4, 8):
@@ -717,7 +721,12 @@ def main():
                 and 0 < request["origin"] <= time.monotonic_ns(),
                 "invalid_tick_request",
             )
-            response = run_tick(root, request["tick"], request["origin"])
+            response = run_tick(
+                root,
+                request["tick"],
+                request["origin"],
+                batch_writes=request["batch_writes"],
+            )
         print(json.dumps(response, allow_nan=False))
         return 0
     except StopRun as exc:

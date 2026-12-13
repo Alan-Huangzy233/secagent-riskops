@@ -77,8 +77,16 @@ def test_joint_owner_rechecks_approval_in_write_transaction_without_http(world, 
         assert not rows(w.ssh.jobs, "ai_calls")
     else:
         assert ledger.reserve_api(*args) is None
+        w.tick.value += 4
         ledger.consume_permit(w.ssh.profile, fixture, body)
+        # An authorization in the joint queue must advance the SSH owner's
+        # clock guard. A later timeout must not move it backwards again.
+        w.tick.value -= 1
+        assert "clock_rollback" in w.ssh.jobs.admission(1)[1]
         ledger.fail(job["call_id"], "synthetic_timeout")
+        assert w.service.jobs.budget()["weekly"]["reason"] == "clock_rollback"
+        w.tick.value += 1
+        assert w.service.jobs.budget()["weekly"]["known"]
         charge, = rows(w.ssh.jobs, "ai_calls")
         assert charge["channel"] == "joint" and charge["status"] == "uncertain"
         assert w.service.jobs.budget() == w.ssh.jobs.budget()

@@ -658,6 +658,9 @@ class Ledger:
             if (row["day"] != datetime.fromtimestamp(int(final), timezone.utc).date().isoformat()
                     or row["week_start"] != policy.window(final)[0] or final >= policy.approval.valid_until):
                 raise BudgetExceeded("budget_period_changed")
+            # The durable permission may be newer than its reservation. A
+            # rollback into that gap must block fresh spending after restart.
+            ai_weekly.observe(account, final)
             self.jobs._audit(db, self.job["id"], "dispatch_authorized", attempt=attempt)
 
     def _authorize(self, amount, binding):

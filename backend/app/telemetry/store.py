@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterator
 
 from . import collection, notifications, scoring, source_totals
 from .detection import MAX_WINDOW_SECONDS, RuleMatch, detect_matches
+from .event_batch import EventBatch
 from .sshd_parse import FAILURE_KINDS, parse_sshd
 
 
@@ -182,7 +183,16 @@ COLLABORATION_APP_ID = 0x524F5053
 class TelemetryStore:
     """A filesystem-backed store; each operation owns its database connection."""
 
-    def __init__(self, path: str | Path, retention_days: int = 14) -> None:
+    _batch_writes = False  # Read-only team snapshots do not run the writer constructor.
+
+    @property
+    def batch_writes(self) -> bool:
+        return self._batch_writes
+
+    def __init__(self, path: str | Path, retention_days: int = 14, *, batch_writes: bool = False) -> None:
+        if type(batch_writes) is not bool:
+            raise ValueError("batch_writes must be a boolean")
+        self._batch_writes = batch_writes
         if str(path) == ":memory:":
             raise ValueError("live telemetry requires a durable filesystem database")
         if isinstance(retention_days, bool) or not isinstance(retention_days, int) or retention_days < 1:
@@ -453,6 +463,9 @@ class TelemetryStore:
         payload_hash = _hash(_json({"hostname": hostname,
                                    "record_hashes": [record["record_hash"] for record in normalized],
                                    "error": error}))
+        batch = None
+        if self.batch_writes:
+            batch = EventBatch(source_id, hostname, received_at, normalized, _json)
         with self._connection(write=True, operation="ingest") as db:
             receipt = db.execute("SELECT * FROM batches WHERE source_id=? AND batch_id=?",
                                  (source_id, batch_id)).fetchone()
@@ -472,27 +485,34 @@ class TelemetryStore:
                         "incident_ids": sorted({self._canonical_incident(db, item) for item in original["incident_ids"]}),
                         "replayed_batch": True, "last_seen": received_at}
 
-            accepted = duplicates = 0
-            detection_rows: list[dict[str, Any]] = []
-            for record in normalized:
-                prior = db.execute("SELECT record_hash FROM event_receipts WHERE source_id=? AND event_id=?",
-                                   (source_id, record["event_id"])).fetchone()
-                if prior:
-                    if prior["record_hash"] != record["record_hash"]:
-                        raise ValueError("event_id was already used for different content")
-                    duplicates += 1
-                    continue
-                db.execute("INSERT INTO event_receipts VALUES(?,?,?,?)",
-                           (source_id, record["event_id"], record["record_hash"], received_at))
-                snapshot = {**record, "source_id": source_id, "hostname": hostname,
-                            "received_at": received_at}
-                db.execute("""INSERT INTO events(source_id,event_id,hostname,timestamp,event_ts,
-                    received_at,event_type,src_ip,ssh_user,record_json) VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                    (source_id, record["event_id"], hostname, record["timestamp"], record["event_ts"],
-                     received_at, record["event_type"], record["src_ip"], record["ssh_user"], _json(snapshot)))
-                accepted += 1
-                if record["event_type"] in (*_FAILURE_TYPES, *_SUCCESS_TYPES) and record["src_ip"] is not None:
-                    detection_rows.append(snapshot)
+            if batch is not None:
+                inserted = batch.write(db)
+                accepted = len(inserted)
+                duplicates = len(normalized) - accepted
+                detection_rows = [s for s in inserted
+                                  if s["event_type"] in (*_FAILURE_TYPES, *_SUCCESS_TYPES) and s["src_ip"] is not None]
+            else:
+                accepted = duplicates = 0
+                detection_rows: list[dict[str, Any]] = []
+                for record in normalized:
+                    prior = db.execute("SELECT record_hash FROM event_receipts WHERE source_id=? AND event_id=?",
+                                       (source_id, record["event_id"])).fetchone()
+                    if prior:
+                        if prior["record_hash"] != record["record_hash"]:
+                            raise ValueError("event_id was already used for different content")
+                        duplicates += 1
+                        continue
+                    db.execute("INSERT INTO event_receipts VALUES(?,?,?,?)",
+                               (source_id, record["event_id"], record["record_hash"], received_at))
+                    snapshot = {**record, "source_id": source_id, "hostname": hostname,
+                                "received_at": received_at}
+                    db.execute("""INSERT INTO events(source_id,event_id,hostname,timestamp,event_ts,
+                        received_at,event_type,src_ip,ssh_user,record_json) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                        (source_id, record["event_id"], hostname, record["timestamp"], record["event_ts"],
+                         received_at, record["event_type"], record["src_ip"], record["ssh_user"], _json(snapshot)))
+                    accepted += 1
+                    if record["event_type"] in (*_FAILURE_TYPES, *_SUCCESS_TYPES) and record["src_ip"] is not None:
+                        detection_rows.append(snapshot)
             incident_ids = self._detect_advanced(db, detection_rows, received_at)
             # Out-of-order input can join two prior windows. Return canonical IDs.
             incident_ids = {self._canonical_incident(db, item) for item in incident_ids}
@@ -508,8 +528,10 @@ class TelemetryStore:
                       "accepted": accepted, "duplicates": duplicates,
                       "incident_ids": sorted(incident_ids), "last_seen": received_at,
                       "replayed_batch": False}
-            db.execute("INSERT INTO batches VALUES(?,?,?,?,?,?)",
-                       (source_id, batch_id, payload_hash, received_at, len(records), _json(result)))
+            saved = db.execute("INSERT INTO batches VALUES(?,?,?,?,?,?)",
+                               (source_id, batch_id, payload_hash, received_at, len(records), _json(result)))
+            if batch is not None and saved.rowcount != 1:
+                raise sqlite3.IntegrityError("missing batch receipt")
             collection.record_batch(db, source_id=source_id, batch_id=batch_id, received_at=received_at,
                                     previous=previous, reports=reports or [],
                                     record_times=[record["timestamp"] for record in normalized],

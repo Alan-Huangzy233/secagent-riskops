@@ -15,8 +15,12 @@ python -IB scripts/soak_r2.py --output "$LAB/short" --compressed-cycles 1
 python -IB scripts/soak_r2.py --verify "$LAB/short"
 python -IB scripts/soak_r2.py --output "$LAB/timed"
 python -IB scripts/soak_r2.py --verify "$LAB/timed"
+# 独立目录复测显式批写。不要与第一轮并发。
+python -IB scripts/soak_r2.py --batch-writes --output "$LAB/timed-batch"
+python -IB scripts/soak_r2.py --verify "$LAB/timed-batch"
 ```
 
+- 未指定 `--batch-writes` 时沿用逐条写入。试验仅切换 SSH 写入路径，其他负载、确认、持久化参数和校验不变。新记录在清单、每次采集与汇总中保存相同布尔值，缺少此字段的旧版证据只可按原路径复核。`current_source_matches` 为假时须核对当次使用的源码后再判断可复现性。
 - 默认模式 `timed` 使用真实单调时钟，每 15 秒启动一次采集进程，每分钟 4 次。每 3 分钟完成一轮，共 30 轮、360 次采集和 90 条逐分钟记录。最后一个采集窗口结束后，再启动独立进程核对全部数据。只有实测用时 5,400 至 5,460 秒且全部校验通过时，`formal_passed` 才会为真。
 - `--compressed-cycles 1` 至 `30` 运行相同业务步骤并取消定时等待。压缩模式只报告自身的实测用时。单元测试通过 Python 函数注入的测试替身单列为 `test_double`。两者均无正式验收资格。
 - 每次采集的业务时钟前进 180 个模拟秒，独立于实钟。业务时钟用于模拟入库、重试和通知到期。这里所有数据都来自本地合成负载，不能外推现场流量、可用率或成本。

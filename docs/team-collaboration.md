@@ -21,7 +21,7 @@ python scripts/benchmark_team_audit.py
 
 正常输出应包含 `chain_verified=true`、`success=verified`、`failure=restored`、`external_actions=0`。6 条申请含已过期、撤销、驳回、失效、模拟成功和模拟回滚各 1 条。3 条曾获批准，其中 1 条因复核改变而失效。两个状态转换得到拒绝响应时仍会保存失效或过期状态。单次演练中记录 68 条链上事件，后续增加审计点可能改变数量。
 
-在 [浏览器准备](investigation.md) 完成后，运行 `python scripts/browser_acceptance.py --junit "$EVIDENCE/browser.xml"`。门禁逐项要求原 12 个用例、调查台和协作台各 3 个宽度。固定 Playwright 1.56.1 和 Chromium 141.0.7390.37，无头浏览器请求仅经进程内路由进入测试客户端。未装浏览器时单独运行 pytest 可能跳过浏览器用例，不能作为通过该门禁的依据。
+在 [浏览器准备](investigation.md) 完成后，运行 `python scripts/browser_acceptance.py --junit "$EVIDENCE/browser.xml"`。门禁逐项要求原 12 个用例、调查台和协作台各 3 个宽度，并核对新增的联合续页、分权交班、费用、分组阅读与盲审流程。独立运行时清单须完全一致。对全量 JUnit 使用 `--check-only` 时允许其他测试同时存在，但不得有遗漏、重复的必验项或任何失败、跳过。固定 Playwright 1.56.1 和 Chromium 141.0.7390.37，无头浏览器请求仅经进程内路由进入测试客户端。未装浏览器时单独运行 pytest 可能跳过浏览器用例，不能作为通过该门禁的依据。
 
 ## 操作路径
 

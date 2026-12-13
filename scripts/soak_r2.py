@@ -161,6 +161,7 @@ def verify(output):
         status="verified",
         mode=computed["mode"],
         formal_passed=computed["formal_passed"],
+        batch_writes=computed.get("batch_writes", False),
         head_sha256=computed["head_sha256"],
         receipt_sha256=computed["receipt_sha256"],
         source_sha256=computed["source_sha256"],
@@ -202,6 +203,10 @@ def _exercise(root, output, manifest, hooks, progress):
                     action="tick",
                     tick=tick,
                     origin=origin,
+                    batch_writes=manifest["batch_writes"],
+                )
+                report.require(
+                    row.get("batch_writes") is manifest["batch_writes"], "writer_mode"
                 )
                 row["started_ms"] = start
                 report.check_tick(tick, row, timed)
@@ -251,8 +256,9 @@ def _exercise(root, output, manifest, hooks, progress):
     )
 
 
-def run(output, *, compressed_cycles=None, test_hooks=None):
+def run(output, *, compressed_cycles=None, test_hooks=None, batch_writes=False):
     """An injected test double is permitted only for an explicitly short test."""
+    report.require(type(batch_writes) is bool, "writer_mode")
     if compressed_cycles is None:
         report.require(test_hooks is None, "formal_hooks_required")
         cycles, mode = report.FORMAL_CYCLES, "timed"
@@ -278,6 +284,7 @@ def run(output, *, compressed_cycles=None, test_hooks=None):
         files = report.code_manifest()
         manifest = dict(
             format=1,
+            batch_writes=batch_writes,
             mode=mode,
             cycles=cycles,
             run_id=secrets.token_hex(16),
@@ -329,15 +336,27 @@ def main():
         type=int,
         help="Run 1–30 complete synthetic cycles without waiting. Never a timed pass.",
     )
+    parser.add_argument(
+        "--batch-writes",
+        action="store_true",
+        help="Opt in to the synthetic SSH batch writer for every tick.",
+    )
     args = parser.parse_args()
     os.umask(0o077)
     report.restrict(worker=False)
     try:
         if args.verify:
-            report.require(args.compressed_cycles is None, "verify_arguments")
+            report.require(
+                args.compressed_cycles is None and not args.batch_writes,
+                "verify_arguments",
+            )
             answer = verify(args.verify)
         else:
-            answer = run(args.output, compressed_cycles=args.compressed_cycles)
+            answer = run(
+                args.output,
+                compressed_cycles=args.compressed_cycles,
+                batch_writes=args.batch_writes,
+            )
     except Exception as exc:
         print(json.dumps(dict(status="failed", reason=_reason(exc))))
         return 2
