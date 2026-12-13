@@ -1,12 +1,13 @@
 """Personal planning is explicitly requested. Sessions, URLs and storage never retain it."""
 
 PLANNING = r"""
-let capacity=null,planTimeout=null;
+let capacity=null,planTimeout=null,optionTimeout=null;
 const projectionStatus={expired:'已逾期',too_late:'即刻安排也将越限',at_risk:'预计等待中越限',
  in_time:'预计按时',unknown:'时限未知'};
 const excludedReason={archived:'已归档',pending:'等待对方处理，仅可撤回',not_actionable:'当前无可用操作'};
 function clearProjection(){
  clearTimeout(planTimeout);planTimeout=null;capacity=null;
+ clearTimeout(optionTimeout);optionTimeout=null;
  $('capacityForm').reset();$('estimateResult').replaceChildren();$('planDetail').replaceChildren();
  $('planPanel').hidden=$('openEstimate').hidden=true;
  $('openEstimate').setAttribute('aria-expanded','false');
@@ -80,7 +81,7 @@ function shortageSummary(gap){
 }
 function todayAgenda(result){
  const agenda=node('section');agenda.id='todayAgenda';agenda.setAttribute('aria-label','今日预计时段');
- agenda.append(node('h3','今日预计时段 · UTC'));
+ agenda.append(node('h3','今日预计时段 · 原顺序 · UTC'));
  if(!result.today){
   agenda.append(node('p',!result.eligible?'暂无待办。':!result.remaining_today?
    '今天没有剩余名额，待办从次日开始排入。':'已过当天最晚开工时刻，待办从次日开始排入。'));
@@ -101,12 +102,46 @@ function todayAgenda(result){
  }
  return agenda;
 }
-function showProjection(result,request){
+function todayOption(result,request,started){
+ const choice=result.today_option;
+ if(!choice)return null;
+ const until=started+choice.usable_seconds*1000;
+ if(performance.now()>=until)return null;
+ const block=node('details');block.id='todayOption';
+ block.append(node('summary','比较今日顺序 · 预计可挽回 '+choice.saved+' 件，'+choice.delayed+' 件稍后处理'));
+ const note=node('p','最晚于 ');
+ note.append(timestamp(choice.start_by),node('span',' UTC 开始，连续处理，每件 15 分钟。稍后处理的案件仍可按时完成。'));
+ const grid=node('div',null,'optionSlots');
+ const expire=()=>{
+  if(!block.isConnected)return;
+  block.replaceChildren(node('summary','今日换序对照已失效，请重新计算。'));
+  block.open=false;
+ };
+ for(const [slot,rank] of choice.order.entries()){
+  const row=listing.items[rank-1],planned=listing.items[slot].estimate;
+  const delta=planned.start-row.estimate.start;
+  const effect=delta===0?'时段不变':delta<0?'提前 '+waitDuration(-delta)+'，可转按时':
+   '推迟 '+waitDuration(delta)+'，仍按时';
+  const b=btn('',()=>{
+   if(performance.now()>=until){expire();return}
+   if(capacity===request&&!active&&!saving&&block.isConnected)openCase(row.incident_id,row.version,true);
+  });
+  b.dataset.original=String(rank);
+  b.append(node('strong',when(planned.start).slice(11)+' · 原第 '+rank+' 件'),node('small',effect));
+  b.setAttribute('aria-label','查看原第 '+rank+' 件，'+effect);grid.append(b);
+ }
+ block.append(note,grid,node('p','仅作对照。列表及“下一件”仍按原顺序，名额不变。不会自动接班或变更案件。'));
+ optionTimeout=setTimeout(expire,Math.max(0,until-performance.now()));
+ return block;
+}
+function showProjection(result,request,started){
  if(!result||!Number.isSafeInteger(result.valid_seconds)||result.valid_seconds<=0||
     result.day_utc!==request.day_utc||result.remaining_today!==request.remaining_today)
    throw {code:'expired',status:409};
+ const left=result.valid_seconds*1000-(performance.now()-started);
+ if(left<=0)throw {code:'expired',status:409};
  capacity=request;
- planTimeout=setTimeout(()=>problem({code:'expired',status:409}),result.valid_seconds*1000);
+ planTimeout=setTimeout(()=>problem({code:'expired',status:409}),left);
  $('planPanel').hidden=false;$('openEstimate').hidden=true;
  $('openEstimate').setAttribute('aria-expanded','true');
  $('todaySlots').value=String(request.remaining_today);
@@ -119,7 +154,7 @@ function showProjection(result,request){
   estimateNumber('时限未知',c.unknown));
  const notes=node('div');notes.id='estimateNotes';
  if(result.eligible){
-  const finish=node('p','按此安排，当前待办预计在 ');finish.append(timestamp(result.finish),node('span',' 完成。'));
+  const finish=node('p','按原顺序，当前待办预计在 ');finish.append(timestamp(result.finish),node('span',' 完成。'));
   notes.append(finish,node('p','与固定排班相比，'+result.earlier+' 件可提前开工，'+result.newly_in_time+' 件可从越限转为按时。'),
    node('p','预计按时 '+c.in_time+' 件，最早开工仍将越限 '+c.too_late+' 件，等待中可能越限 '+c.at_risk+' 件。'));
  }else notes.append(node('p','目前没有可由你处理的待办。'));
@@ -128,7 +163,8 @@ function showProjection(result,request){
  if(result.first_at_risk)links.append(btn('定位等待中可能越限的案件',()=>jumpProjection(result.first_at_risk,'at_risk')));
  if(result.first_excluded)links.append(btn('查看未排入的案件',()=>jumpProjection(result.first_excluded,'excluded')));
  const info=node('div');info.id='projectionInfo';info.append(notes,todayAgenda(result));
- $('estimateResult').replaceChildren(group,shortageSummary(result.shortfall),info,links);
+ const option=todayOption(result,request,started);
+ $('estimateResult').replaceChildren(group,shortageSummary(result.shortfall),...(option?[option]:[]),info,links);
  $('splitGroups').hidden=$('export').hidden=true;
  $('groupNote').hidden=false;
  $('groupNote').textContent='按排程逐件核对 · 共 '+result.visible+' 件'+

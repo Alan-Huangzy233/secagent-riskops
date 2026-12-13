@@ -21,7 +21,7 @@ def test_all_new_browser_workflows_have_explicit_unique_entries():
                     current.add((src.stem, node.name + suffix))
     earlier = gate.REQUIRED + gate.ADDITIONAL
     assert len(earlier) == len(set(earlier)) == 39
-    assert current == set(gate.PLANNING) and len(current) >= 4
+    assert current == set(gate.PLANNING) and len(current) >= 7
     assert gate.ALL_CASES == earlier + gate.PLANNING
     assert len(gate.ALL_CASES) == len(set(gate.ALL_CASES))
 
@@ -44,9 +44,28 @@ def test_old_and_new_cases_are_mandatory(tmp_path, damage):
     elif damage == "duplicate":
         page.append(page[-1])
     elif damage == "wrong_width":
-        page[-2].set("name", page[-2].get("name").replace("320", "412"))
+        row = next(c for c in page if c.get("name").endswith("[320]"))
+        row.set("name", row.get("name").removesuffix("[320]") + "[412]")
     else:
         page.remove(page[0])
+    XML.ElementTree(page).write(path)
+    with pytest.raises(ValueError):
+        gate.verify(path, required=gate.ALL_CASES, standalone=True)
+
+
+@pytest.mark.parametrize(
+    ("target", "case"),
+    [(module, name) for module, name in gate.PLANNING if name.endswith("]")],
+)
+def test_each_planned_width_must_match(tmp_path, target, case):
+    assert case.endswith(("[320]", "[390]", "[1440]"))
+    page = XML.Element("testsuite")
+    for module, name in gate.ALL_CASES:
+        if (module, name) == (target, case):
+            name = case.rsplit("[", 1)[0] + "[412]"
+            assert name != case
+        XML.SubElement(page, "testcase", classname="backend.tests." + module, name=name)
+    path = tmp_path / "wrong-width.xml"
     XML.ElementTree(page).write(path)
     with pytest.raises(ValueError):
         gate.verify(path, required=gate.ALL_CASES, standalone=True)

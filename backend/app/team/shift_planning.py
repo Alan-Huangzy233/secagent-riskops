@@ -13,6 +13,7 @@ from pydantic import Field
 
 from ..investigation import review_calendar as cal
 from ..investigation.access import digest
+from . import day_exchange
 from .base import require
 from .identity import Command
 from .shift_schema import Filter
@@ -234,6 +235,11 @@ def project(items, counts, scope, cmd, nav, now, *, guided):
             offset=offset,
             service_seconds=cal.SERVICE,
             today=today,
+            today_option=(
+                day_exchange.preview(schedule[:today], now)
+                if not offset and today <= cmd.limit
+                else None
+            ),
             shortfall=gap,
             earlier=earlier,
             newly_in_time=saved,

@@ -97,6 +97,13 @@ PLANNING = [
         "test_r3_planning_browser",
         "test_ungrouped_planning_filters_offline_and_clock_expiry",
     ),
+    *(
+        (
+            "test_r3_exchange_browser",
+            f"test_personal_deadline_exchange_is_only_a_comparison[{width}]",
+        )
+        for width in (1440, 390, 320)
+    ),
 ]
 ALL_CASES = REQUIRED + ADDITIONAL + PLANNING
 VERSION = """

@@ -120,7 +120,7 @@ async function changePage(to){
  await refresh(null,null,true,null,request);
  if(request&&request===capacity)$('heading').focus();
 }
-function renderList(forecast){
+function renderList(forecast,started){
  $('desk').hidden=false;$('filters').hidden=false;tabs();
  $('heading').textContent=tabNames[filters.tab]+' · '+listing.counts[filters.tab]+' 件';
  renderGroups();
@@ -133,7 +133,7 @@ function renderList(forecast){
  if(listing.next)$('pageNav').append(btn('下一页',()=>{if(!listing.groups&&!listing.projection)historyPages.push(page);changePage(listing.next)}));
  $('export').hidden=!me.permissions.includes('cases.export');
  $('openEstimate').hidden=!me.review_planning;
- if(forecast)showProjection(listing.projection,forecast);
+ if(forecast)showProjection(listing.projection,forecast,started);
  notice('已按当前权限核对 · '+when(listing.as_of));
 }
 async function refresh(id=null,version=null,retain=false,rest=null,forecast=null){
@@ -151,11 +151,12 @@ async function refresh(id=null,version=null,retain=false,rest=null,forecast=null
   if(filters.source&&!who.sources.includes(filters.source))throw {code:'not_found',status:404};
   const position=page?{cursor:page}:{locate:id,remaining:rest||[]};
   if(forecast&&(!who.review_planning||who.csrf!==forecast.session))throw {code:'login',status:401};
+  const started=performance.now();
   const result=forecast?await call('plan',{filters,remaining_today:forecast.remaining_today,day_utc:forecast.day_utc,cursor:page}):
    who.guided?await call('groups',{...filters,...position,separated}):
    await call('list',{...filters,cursor:page});
   if(seq!==serial)return;
-  listing=result;renderList(forecast);
+  listing=result;renderList(forecast,started);
   if(id)await openCase(id,version,false,rest);else route();
  }catch(e){if(seq===serial)problem(e)}
 }

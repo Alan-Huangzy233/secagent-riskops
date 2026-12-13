@@ -29,10 +29,13 @@ STYLE = """
 #projectionInfo #estimateNotes{margin:0}
 #todayAgenda{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;align-content:start}
 #todayAgenda h3{font-size:14px;color:var(--muted);grid-column:1/-1}
-#todayAgenda button{text-align:left;font-size:14px;padding:7px 11px;background:#112d37;border-color:#366069}
-#todayAgenda button:hover{background:#18414b;border-color:var(--signal)}
-#todayAgenda button strong{font-variant-numeric:tabular-nums}
-#todayAgenda button small{display:block;color:#b9cfe3}
+#todayOption{margin-top:12px;background:#102c30;border:1px solid #2c6768;border-radius:9px}
+#todayOption summary{line-height:1.7;cursor:pointer;color:var(--signal)}
+#todayOption .optionSlots{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,184px),1fr))}
+#todayAgenda button,#todayOption button{text-align:left;font-size:14px;padding:7px 11px;background:#112d37;border-color:#366069}
+#todayAgenda button:hover,#todayOption button:hover{background:#18414b;border-color:var(--signal)}
+#todayAgenda button strong,#todayOption button strong{font-variant-numeric:tabular-nums}
+#todayAgenda button small,#todayOption button small{display:block;color:#b9cfe3}
 #todayAgenda button small.warn{color:var(--amber)}
 #todayAgenda p{grid-column:1/-1}
 .estimateLine{border-left:3px solid #5ed7bf;margin:4px 0 13px;padding:8px 11px;
@@ -80,6 +83,8 @@ PANEL = """
 <p>名额缺口按最早截止优先估算，列表仍按等待起点排序。只计算有明确时限、最快开工还能赶上的待办。
 对每个截止时刻，用此前应办件数减去你能完成的件数，取最大差额。每个名额为 15 分钟。
 接班或借调仍需人工核实权限和可用时间，页面不会通知其他人。</p>
+<p>若今日完整时段都在这一页，另试算能否通过换序减少超时。仅允许把仍能按时完成的案件推迟一个时段，
+让原来预计越限的案件赶在截止前完成。时限未知或最快开工仍无法赶上的案件不移动。有改善且仍来得及开工时才显示对照。</p>
 <p>到达截止时刻即提示风险。时限未知的案件仍逐项排入。此处只估算当前待办，未计新到案件、休息或其他工作。
 不会认领案件、修改实际班表或替你作出决定。完成操作后请按实际余量重新估算。</p>
 </details></section>
