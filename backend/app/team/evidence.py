@@ -293,6 +293,10 @@ def review(db, site, state, person, viewer, command):
     )
     intact(saved.rowcount == 1)
     invalidate_case(db, site, person, iid)
+    if getattr(state, "support_version", None) is not None:
+        from .shift_state import review_changed
+
+        review_changed(db, site, person, iid)
     return dict(
         changed=True,
         incident_id=iid,
@@ -339,6 +343,13 @@ def binding(db, site, state, viewer, iid):
         "evidence_changed",
         409,
     )
+    sources = ["ssh/" + key for key in facts["source_ids"]]
+    if getattr(state, "support_version", None) is not None:
+        from . import shift_state
+
+        document = shift_state.load(db, site, iid, viewer)
+        require(not any(link["stale"] for link in document["links"]), "evidence_changed", 409)
+        sources = shift_state.sources(document)
     return dict(
         incident=iid,
         version=facts["version"],
@@ -353,7 +364,7 @@ def binding(db, site, state, viewer, iid):
         job=job,
         observations=facts["evidence_count"],
         revision=snapshot["revision"],
-        sources=["ssh/" + key for key in facts["source_ids"]],
+        sources=sources,
         gaps=facts["gaps"],
     )
 

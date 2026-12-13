@@ -79,7 +79,7 @@ class Limited(Exception):
 
 
 @contextmanager
-def reader(path, *, deadline=None, bytes_limit=131072):
+def reader(path, *, deadline=None, bytes_limit=131072, prepare=None):
     """Shared bound for the count-free selection and its projection."""
     steps = 0
     if deadline is None:
@@ -106,6 +106,8 @@ def reader(path, *, deadline=None, bytes_limit=131072):
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
+            if prepare is not None:
+                prepare(db)
             yield db
             check()
         except sqlite3.Error as exc:
@@ -419,7 +421,8 @@ def search(state, viewer, query):
             else:
                 store = state.http_store if kind == "http" else state.store
                 with reader(
-                    store.path, deadline=min(deadline, time.monotonic() + 2)
+                    store.path, deadline=min(deadline, time.monotonic() + 2),
+                    prepare=getattr(store, "prepare", None),
                 ) as db:
                     if kind == "http":
                         rows, more = _http(

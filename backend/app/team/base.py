@@ -22,6 +22,7 @@ from ..investigation.access import Rejected, digest, encode
 from ..telemetry.store import COLLABORATION_APP_ID
 
 VERSION = 1
+SHIFT_SCHEMA = 2
 NAME = "collaboration.sqlite3"
 USER = r"^[a-z][a-z0-9_.-]{1,47}$"
 IDENTIFIER = r"^[a-f0-9]{32}$"
@@ -171,7 +172,6 @@ def update_meta(db, site, data):
 def metadata(db, site):
     intact(
         db.execute("PRAGMA application_id").fetchone()[0] == COLLABORATION_APP_ID
-        and db.execute("PRAGMA user_version").fetchone()[0] == VERSION
     )
     row = db.execute("SELECT * FROM team_meta WHERE id=1").fetchone()
     intact(row)
@@ -180,6 +180,8 @@ def metadata(db, site):
         data["format"] == VERSION
         and data["mode"] == "offline"
         and data["file"] == identity(site.path)
+        and db.execute("PRAGMA user_version").fetchone()[0]
+        == (SHIFT_SCHEMA if data.get("shifts") else VERSION)
     )
     return data
 

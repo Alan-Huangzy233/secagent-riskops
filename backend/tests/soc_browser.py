@@ -38,7 +38,7 @@ async function checkWidth(page,label){
  const browser=await chromium.launch({headless:true, executablePath:process.env.RISKOPS_BROWSER_EXECUTABLE,
   args:['--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--disable-background-networking']});
  const version=browser.version();
- let failNext=false;
+ let failNext=false,dropActionReceipt=false;
  async function openBrowser(){
   const ctx=await browser.newContext({viewport:{width:cfg.width,height:cfg.width===1440?970:840},
       locale:'zh-CN',timezoneId:'UTC',serviceWorkers:'block'});
@@ -50,6 +50,9 @@ async function checkWidth(page,label){
     failNext=false;return route.fulfill({status:503,contentType:'application/json',body:'{"code":"timeout"}'});
    }
    const result=await rpc({url:u.pathname+u.search,method:request.method(),body:request.postData(),headers:await request.allHeaders()});
+   if(dropActionReceipt&&u.pathname==='/api/team/shifts/action'&&result.status===200){
+    dropActionReceipt=false;return route.abort('connectionreset');
+   }
    try{await route.fulfill({status:result.status,headers:result.headers,body:result.body})}
    catch(e){if(!String(e).includes('closed'))throw e}
   });
@@ -68,7 +71,7 @@ SUFFIX = r"""
 """
 
 
-def run_browser(client, config, script, allowed, *, prefix="soc", timeout=180):
+def run_browser(client, config, script, allowed, *, prefix="soc", timeout=180, step=None):
     node = shutil.which("node")
     if not node or not os.environ.get("RISKOPS_PLAYWRIGHT_MODULE"):
         pytest.skip("Run the pinned offline browser acceptance job")
@@ -94,6 +97,9 @@ def run_browser(client, config, script, allowed, *, prefix="soc", timeout=180):
                     break
                 if "init" in msg:
                     packet = {"data": config}
+                elif "step" in msg and step is not None:
+                    # Offline fixture actions never become HTTP routes.
+                    packet = {"data": step(msg["step"])}
                 else:
                     path = msg["url"]
                     assert path in allowed, path

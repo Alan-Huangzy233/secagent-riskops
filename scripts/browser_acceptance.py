@@ -40,6 +40,9 @@ REQUIRED = [
 ADDITIONAL = [
     ("test_r2_soc_browser", f"test_investigation_continuation_clocks_and_export[{width}]")
     for width in (1440, 390, 320)
+] + [
+    ("test_r2_shifts_browser", f"test_two_analysts_late_evidence_and_scope[{width}]")
+    for width in (1440, 390, 320)
 ]
 VERSION = """
 const library=process.env.RISKOPS_PLAYWRIGHT_MODULE;

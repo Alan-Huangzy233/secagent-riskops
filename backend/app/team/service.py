@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..investigation import cases, http_timeline, search
 from ..investigation.access import Rejected
-from . import audit, evidence, migration, plans
+from . import audit, evidence, generation_view, migration, plans, shifts
 from .base import metadata, require, transaction
 from .identity import (
     Account,
@@ -19,6 +19,7 @@ from .identity import (
 # (strict input, required operation, fresh passphrase). Read-only POST routes keep
 # sensitive filters and object IDs out of URLs and server access logs.
 POST = {
+    **shifts.POST,
     "login": (Login, None, False),
     "logout": (Command, None, False),
     "sessions/revoke": (Revoke, None, True),
@@ -47,9 +48,17 @@ GET = {
 class Team:
     review_schema = evidence.Review
 
-    def __init__(self, site, config):
+    def __init__(self, site, config, *, shifts_enabled=False):
         self.site = site
+        self.shifts_enabled = shifts_enabled
         self.auth = Directory(site, migration.keys(config))
+
+    def _bound(self, db, state, viewer):
+        meta = metadata(db, self.site)
+        require(bool(meta.get("shifts")) == self.shifts_enabled, "unavailable", 503)
+        if self.shifts_enabled:
+            return generation_view.pin(db, self.site, state, viewer)
+        return state
 
     def session(self, request):
         with transaction(self.site) as db:
@@ -65,7 +74,9 @@ class Team:
     def recent(self, state, viewer):
         with transaction(self.site) as db:
             self._validate(db, viewer)
-            return evidence.recent(db, self.site, state, viewer)
+            return evidence.recent(
+                db, self.site, self._bound(db, state, viewer), viewer
+            )
 
     def search(self, state, viewer, command):
         return self._read(search.search, state, viewer, command)
@@ -76,20 +87,23 @@ class Team:
     def observation(self, state, viewer, command):
         return self._read(http_timeline.observation, state, viewer, command)
 
-    def _read(self, reader, state, viewer, command):
-        result = reader(state, viewer, command)
+    def _read(self, reader, state, viewer, command, *, history=False):
+        with transaction(self.site) as db:
+            self._validate(db, viewer)
+            bound = self._bound(db, state, viewer)
+        result = reader(bound, viewer, command)
         with transaction(self.site) as db:
             self._validate(db, viewer)
             migration._archives(self.site, metadata(db, self.site))
+            if self.shifts_enabled:
+                generation_view.validate_read(db, self.site, bound)
+            if history:
+                current = self._bound(db, state, viewer)
+                evidence.history(db, self.site, current, viewer, result)
         return result
 
     def detail(self, state, viewer, command):
-        result = cases.detail(state, viewer, command)
-        with transaction(self.site) as db:
-            self._validate(db, viewer)
-            migration._archives(self.site, metadata(db, self.site))
-            evidence.history(db, self.site, state, viewer, result)
-        return result
+        return self._read(cases.detail, state, viewer, command, history=True)
 
     def review(self, state, viewer, command):
         with transaction(self.site) as db:
@@ -99,13 +113,21 @@ class Team:
             command,
             "review",
             lambda db, a, c: evidence.review(
-                db, self.site, state, a, self.auth.viewer(a), c
+                db,
+                self.site,
+                self._bound(db, state, self.auth.viewer(a)),
+                a,
+                self.auth.viewer(a),
+                c,
             ),
         )
 
     def get(self, actor, resource):
         if resource == "me":
-            return self.auth.me(actor)
+            data = self.auth.me(actor)
+            if self.shifts_enabled and actor.can("read"):
+                data["shifts"] = True
+            return data
         if resource == "accounts":
             return self.auth.accounts(actor)
         with transaction(self.site) as db:
@@ -134,13 +156,17 @@ class Team:
                 audit.record(db, site, a, "audit.exported", reason="independent_check")
                 return dict(events=audit.export(db, site))
             viewer = self.auth.viewer(a)
+            bound = self._bound(db, state, viewer)
+            if resource in shifts.POST:
+                require(self.shifts_enabled, "not_found", 404)
+                return shifts.handle(db, site, bound, a, viewer, resource, c)
             if resource == "cases/export":
-                return evidence.export_case(db, site, state, a, viewer, c)
+                return evidence.export_case(db, site, bound, a, viewer, c)
             if resource == "http/export":
                 migration._archives(site, metadata(db, site))
-                return http_timeline.export_case(db, site, state, a, viewer, c)
+                return http_timeline.export_case(db, site, bound, a, viewer, c)
             if resource == "plans/preview":
-                return plans.preview(db, site, state, a, viewer, c)
+                return plans.preview(db, site, bound, a, viewer, c)
             fn = {
                 "plans/submit": plans.submit,
                 "plans/list": plans.listing,
@@ -149,7 +175,7 @@ class Team:
                 "audit/trace": plans.trace,
             }.get(resource)
             if fn:
-                return fn(db, site, state, self.auth.enrolled, a, viewer, c)
+                return fn(db, site, bound, self.auth.enrolled, a, viewer, c)
             raise Rejected()
 
         if fresh:
@@ -159,7 +185,9 @@ class Team:
                 "accounts": self.auth.change,
             }.get(resource, run)
             return self.auth.sensitive(actor, command, permission, handler)
-        with transaction(self.site, write=resource != "plans/preview") as db:
+        with transaction(
+            self.site, write=resource != "plans/preview" and resource not in shifts.POST
+        ) as db:
             current = self.auth.check(db, actor.session)
             current.need(permission)
             return run(db, current, command)

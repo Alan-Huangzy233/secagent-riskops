@@ -147,6 +147,11 @@ def _identity(db, state, viewer, iid, *, references=None):
         triage=case["triage_status"],
         last_review=log[0]["seq"] if log else 0,
     )
+    support = getattr(state, "support_version", None)
+    if support is not None:
+        stamp = support(db, iid)
+        if stamp is not None:
+            facts["support_version"] = stamp
     return dict(
         **facts, version=digest(facts), log=log[:50], more_reviews=len(log) > 50
     ), snapshot
@@ -256,7 +261,8 @@ def detail(state, viewer, request):
     if request.channel == "http":
         return _http(state, viewer, request)
     references = set() if getattr(state.config, "joint_cases", None) else None
-    with reader(state.store.path, bytes_limit=524288) as db:
+    with reader(state.store.path, bytes_limit=524288,
+                prepare=getattr(state.store, "prepare", None)) as db:
         facts, snapshot = _identity(
             db, state, viewer, request.incident_id, references=references
         )

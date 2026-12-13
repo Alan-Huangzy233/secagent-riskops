@@ -585,7 +585,9 @@ class TelemetryStore:
             (incident_id, state, stamp, now, actor))
         db.execute("""INSERT INTO incident_triage_log(incident_id,at,ts,actor,from_state,to_state,cause,note,reference)
             VALUES(?,?,?,?,?,?,?,?,?)""", (incident_id, now, stamp, actor, previous, state, cause, note, reference))
-        db.execute("UPDATE incidents SET updated_at=? WHERE incident_id=?", (now, incident_id))
+        # The collaboration reader can overlay read-only evidence. Human
+        # triage and its compatibility timestamp always belong to main.
+        db.execute("UPDATE main.incidents SET updated_at=? WHERE incident_id=?", (now, incident_id))
         return True
 
     def _refresh_incident(self, db: sqlite3.Connection, incident_id: str) -> None:

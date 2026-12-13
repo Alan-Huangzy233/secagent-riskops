@@ -327,11 +327,15 @@ def inspect(site):
         meta = metadata(db, site)
         _archives(site, meta, full=True)
         _valid(db)
+        if meta.get("shifts"):
+            from .generation_view import active
+
+            active(db, site, full=True)
         rows = audit.export(db, site)
         if meta["has_ai"]:
             intact(_summarize(db, AI) == {k: meta["baseline"][k] for k in AI})
         return dict(
-            version=VERSION,
+            version=db.execute("PRAGMA user_version").fetchone()[0],
             status=meta["status"],
             id=meta["id"],
             counts={k: v["rows"] for k, v in meta["baseline"].items()},

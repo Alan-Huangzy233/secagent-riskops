@@ -56,6 +56,7 @@ HTML = (
 <path d="M5 16h5l3-6 3 11 2-5h5" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
 RiskOps <span class="muted">/</span> <strong>协作台</strong></div>
 <div class="actions" id="nav" hidden><a id="go" href="/investigate">统一调查</a>
+<a id="shifts" hidden href="/shifts">值班队列</a>
 <span id="identity" class="identity"></span><button id="exit" class="subtle" type="button">退出登录</button></div>
 </div></header>
 <main class="wrap">

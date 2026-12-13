@@ -14,7 +14,7 @@ from starlette.datastructures import Headers
 from ..investigation import api as investigation, search
 from ..investigation.access import Rejected
 from ..live_api import RequestBoundaryMiddleware
-from . import audit, evidence, migration, plans
+from . import audit, evidence, generation_view, migration, plans
 from .base import Principal, metadata, require, transaction, update_meta
 from .identity import COOKIE, LIFETIME
 from .service import Team, POST, GET
@@ -102,12 +102,15 @@ def parse(raw, model):
         raise Rejected("invalid_request", 422) from None
 
 
-def create_team_app(site, *, enabled=False, http_timeline=False):
+def create_team_app(site, *, enabled=False, http_timeline=False, shifts=False):
     """Call only on an explicitly prepared private copy with a separate HTTPS origin."""
     if enabled is not True:
         raise ValueError("collaboration_disabled")
     with transaction(site, write=True, activate=True) as db:
         meta = metadata(db, site)
+        require(bool(meta.get("shifts")) == (shifts is True), "unavailable", 503)
+        if shifts is True:
+            generation_view.active(db, site, full=True)
         # Expensive full digests and chain verification run on explicit inspect,
         # export or policy upgrade. Ordinary startup only checks signed anchors.
         migration._archives(site, meta)
@@ -138,7 +141,7 @@ def create_team_app(site, *, enabled=False, http_timeline=False):
             )
             plans.invalidate_all(db, site, actor, reason="policy_changed")
             update_meta(db, site, {**meta, "policy_version": site.policy_version})
-    service = Team(site, config)
+    service = Team(site, config, shifts_enabled=shifts is True)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(Boundary, origin=site.origin)
     app.add_middleware(RequestBoundaryMiddleware)
@@ -192,6 +195,21 @@ def create_team_app(site, *, enabled=False, http_timeline=False):
 
         return HTMLResponse(HTML, headers={"Content-Security-Policy": CSP})
 
+    if service.shifts_enabled:
+
+        @app.get("/shifts")
+        def shift_desk():
+            from .shift_workspace import HTML, CSP
+
+            return HTMLResponse(
+                HTML,
+                headers={
+                    "Content-Security-Policy": CSP,
+                    "Cache-Control": "no-store",
+                    "Referrer-Policy": "no-referrer",
+                },
+            )
+
     @app.get("/api/team/{resource:path}")
     def get(request: Request, resource: str):
         try:
@@ -205,6 +223,8 @@ def create_team_app(site, *, enabled=False, http_timeline=False):
         actor = None
         try:
             require(resource in POST, "not_found", 404)
+            if resource.startswith("shifts/"):
+                require(service.shifts_enabled, "not_found", 404)
             if resource == "http/export":
                 require(state.soc_http, "not_found", 404)
             if resource == "login":

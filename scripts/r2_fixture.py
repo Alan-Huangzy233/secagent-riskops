@@ -282,3 +282,61 @@ def http_sample(root, *, sample=None):
     sample.http = store
     sample.http_id = case["incident_id"]
     return sample
+
+
+def shift_policy(*, case_seconds=300, handoff_seconds=90):
+    from app.team.shift_schema import Policy, ServiceMap
+
+    return Policy(
+        case_seconds=case_seconds,
+        handoff_seconds=handoff_seconds,
+        services=[
+            ServiceMap(asset_id="east-service", source_id="web", service_id="shop")
+        ],
+    )
+
+
+def shift_team(root, *, policy=None):
+    from app.team.api import create_team_app
+    from app.team.generations import install
+
+    t = team_source(root, sample=http_sample(root), extended=True)
+    t.config = t.sample.source.config
+    t.policy = policy or shift_policy()
+    t.generation = install(t.site, t.config, t.policy, synthetic=True)["generation"]
+    t.app = create_team_app(t.site, enabled=True, http_timeline=True, shifts=True)
+    return t
+
+
+def late_config(source, dest, *, serial=1, heartbeat=False, source_id="east"):
+    """A synthetic producer writes into a fresh branch. Neither input is edited."""
+    from datetime import timedelta
+    from app.team.migration import _duplicate
+
+    dest.mkdir(mode=0o700)
+    path = dest / "telemetry.sqlite3"
+    _duplicate(Path(source.database_path), path, "ssh")
+    result = source.model_copy(update={"database_path": str(path)})
+    now = START + timedelta(seconds=310 + serial)
+    peer = PEER if source_id == "east" else "192.0.2.2"
+    records = (
+        []
+        if heartbeat
+        else [
+            dict(
+                event_id=f"late-{serial}",
+                timestamp=(
+                    START - timedelta(seconds=128, microseconds=serial)
+                ).isoformat(),
+                message=f"Failed password for sample from {peer} port 2222 ssh2",
+                identifier="sshd",
+            )
+        ]
+    )
+    with patch("app.telemetry.store._now", return_value=now):
+        store = TelemetryStore(path)
+        store.ingest(
+            source_id, source_id + ".example.invalid", f"late-{serial}", records
+        )
+    path.chmod(0o600)
+    return result

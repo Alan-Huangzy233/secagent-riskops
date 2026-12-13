@@ -297,7 +297,8 @@ async function start(){
  try{
   const current=await call('me');if(seq!==serial)return;
   me=current;$('auth').hidden=true;$('auth').reset();$('desk').hidden=$('nav').hidden=false;
-  $('go').hidden=!can('read');$('welcome').hidden=can('decisions')||!can('read');
+  $('go').hidden=!can('read');$('shifts').hidden=!me.shifts||!can('read');
+  $('welcome').hidden=can('decisions')||!can('read');
   $('heading').textContent=can('accounts')?'成员管理':can('decisions')?'审批与复核':'调查工作区';
   $('identity').textContent=me.name+' · '+roles[me.role];
   $('about').textContent='当前可见 '+me.sources.length+' 个来源';
