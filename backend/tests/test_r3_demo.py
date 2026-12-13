@@ -22,6 +22,8 @@ def test_offline_standalone_batch_and_calendar_demo(tmp_path):
         cases=28,
         open=27,
         eligible=25,
+        feasible_deadlines=24,
+        missing_personal_slots=21,
         today=4,
         newly_in_time=3,
         batches=dict(accepted=112, replayed=40, commits=6),

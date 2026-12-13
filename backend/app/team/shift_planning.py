@@ -69,11 +69,58 @@ def _category(booking, as_of):
     return "in_time"
 
 
+def _shortfall(schedule, as_of):
+    """Count additional on-time completions needed even in the best order.
+
+    All jobs are available by as_of and each takes the same time. Hence the
+    first k completion times are independent of the order of those jobs.
+    For each strict deadline, subtract the number of such opportunities from
+    demand due by then. The largest positive difference is a lower bound.
+    Exclude impossible and undated work only in this calculation.
+    """
+    first_possible = cal.earliest(as_of) + cal.SERVICE
+    demand = Counter(
+        row.job.due
+        for row in schedule
+        if row.job.due is not None and row.job.due > first_possible
+    )
+    needed = slots = missing = 0
+    first = peak = None
+    for due, count in sorted(demand.items()):
+        needed += count
+        while slots < len(schedule) and schedule[slots].finish < due:
+            slots += 1
+        if needed - slots > missing:
+            missing = needed - slots
+            peak = dict(due=due, required=needed, available=slots)
+            if first is None:
+                first = peak
+    position = None
+    if first:
+        # Point to one currently threatened case within the first deficit.
+        # Keep the normal list order and do not choose a case to postpone.
+        threatened = (
+            (row.job.due, index)
+            for index, row in enumerate(schedule)
+            if row.job.due is not None
+            and first_possible < row.job.due <= first["due"]
+            and row.finish >= row.job.due
+        )
+        _, position = min(threatened)
+    return dict(
+        considered=needed,
+        missing=missing,
+        first=first,
+        peak=peak,
+        target_rank=position + 1 if position is not None else None,
+    )
+
+
 def _position(scope, cmd, nav, now, guided):
     require(cmd.day_utc == now // cal.DAY, "expired", 409)
     key = digest(
         [
-            "review-hours-v1",
+            "review-hours-v2",
             scope,
             cmd.day_utc,
             cmd.remaining_today,
@@ -143,12 +190,22 @@ def project(items, counts, scope, cmd, nav, now, *, guided):
     require(len(results) == len(items), "unavailable", 503)
     require(offset == 0 or 0 < offset < len(results), "expired", 409)
 
+    pointers = {}
+
     def page(position):
         if position is None or position < 0 or position >= len(results):
             return None
         start = position // cmd.limit * cmd.limit
-        return nav.save_private(key, (as_of, start), expires)
+        if start not in pointers:
+            pointers[start] = nav.save_private(key, (as_of, start), expires)
+        return pointers[start]
 
+    gap = _shortfall(schedule, as_of)
+    require(gap["missing"] <= totals["at_risk"], "unavailable", 503)
+    if gap["target_rank"] is not None:
+        gap["target_page"] = page(gap["target_rank"] - 1)
+    else:
+        gap["target_page"] = None
     end = offset + cmd.limit
     return dict(
         as_of=as_of,
@@ -177,6 +234,7 @@ def project(items, counts, scope, cmd, nav, now, *, guided):
             offset=offset,
             service_seconds=cal.SERVICE,
             today=today,
+            shortfall=gap,
             earlier=earlier,
             newly_in_time=saved,
             finish=schedule[-1].finish if schedule else None,

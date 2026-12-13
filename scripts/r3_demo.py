@@ -80,9 +80,28 @@ def run(display=lambda *args: None, *, include_previous=False):
                 "schedule",
                 "27 件在办，25 件本人可处理。当天排入 4 件，预计有 3 件可从越限转为按时。",
             )
+            gap = summary["shortfall"]
+            require(gap["considered"] == 24 and gap["missing"] == 21)
+            pressure = alice.post(
+                "shifts/plan",
+                dict(day_utc=today, remaining_today=4, cursor=gap["target_page"]),
+            )
+            selected = [
+                row
+                for row in pressure["items"]
+                if row["estimate"].get("rank") == gap["target_rank"]
+            ]
+            require(
+                len(selected) == 1 and selected[0]["estimate"]["category"] == "at_risk"
+            )
+            display(
+                "capacity",
+                "24 件有机会按时完成。即使先办最早截止的案件，个人至少还缺 21 个 15 分钟名额。只定位相关项，不改排程。",
+            )
             no_capacity, held = plan(alice, today, 0)
             require(
                 no_capacity["projection"]["today"] == 0
+                and no_capacity["projection"]["shortfall"]["missing"] == 24
                 and held[0]["estimate"]["start"] == (today + 1) * 86400 + 21600
             )
             subset, scoped = plan(limited, today, 2)
@@ -149,6 +168,8 @@ def run(display=lambda *args: None, *, include_previous=False):
         cases=28,
         open=27,
         eligible=summary["eligible"],
+        feasible_deadlines=gap["considered"],
+        missing_personal_slots=gap["missing"],
         today=summary["today"],
         newly_in_time=summary["newly_in_time"],
         categories=summary["categories"],

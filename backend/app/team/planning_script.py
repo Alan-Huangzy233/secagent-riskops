@@ -43,7 +43,7 @@ function projectionLine(i){
 function estimateNumber(label,n,css=''){
  const el=node('div');el.append(node('strong',String(n),css),node('span',label));return el;
 }
-async function jumpProjection(token,kind){
+async function jumpProjection(token,kind,rank=null){
  if(!capacity||active||saving||!token)return;
  const request=capacity;
  page=token;
@@ -51,8 +51,32 @@ async function jumpProjection(token,kind){
  if(!capacity||capacity!==request||!listing?.projection)return;
  if(kind==='today'){($('todayAgenda').querySelector('button')||$('heading')).focus();return}
  const line=Array.from($('list').querySelectorAll('.estimateLine')).find(
-  x=>kind==='excluded'?x.classList.contains('excluded'):x.dataset.kind===kind);
+  x=>rank!==null?x.dataset.rank===String(rank):
+     kind==='excluded'?x.classList.contains('excluded'):x.dataset.kind===kind);
  (line?.closest('article')?.querySelector('.open')||$('heading')).focus();
+}
+function shortageSummary(gap){
+ const block=node('section');block.id='shortage';block.setAttribute('aria-label','个人名额缺口');
+ if(!gap.considered){
+  block.append(node('p','当前没有时限明确且最快开工可以赶上的待办，无法估算名额缺口。'));
+ }else if(!gap.missing){
+  block.append(node('p','按最早截止优先估算，'+gap.considered+' 件可赶上的待办暂不缺名额。按原顺序仍需逐件核对。'));
+ }else{
+  block.classList.add('deficit');
+  const text=node('div');text.append(node('strong','个人名额至少缺 '+gap.missing+' 个'));
+  const describe=(title,cut)=>{
+   const line=node('p',title);
+   line.append(timestamp(cut.due),node('span',' UTC 前须完成 '+cut.required+' 件，你最多可完成 '+cut.available+' 件。'));
+   text.append(line);
+  };
+  describe('最早缺口 · ',gap.first);
+  if(gap.peak.due!==gap.first.due)describe('最大缺口 · ',gap.peak);
+  const link=btn('定位相关案件 · 第 '+gap.target_rank+' 件',
+   ()=>jumpProjection(gap.target_page,'at_risk',gap.target_rank));
+  link.id='locateShortage';
+  block.append(text,link);
+ }
+ return block;
 }
 function todayAgenda(result){
  const agenda=node('section');agenda.id='todayAgenda';agenda.setAttribute('aria-label','今日预计时段');
@@ -104,7 +128,7 @@ function showProjection(result,request){
  if(result.first_at_risk)links.append(btn('定位等待中可能越限的案件',()=>jumpProjection(result.first_at_risk,'at_risk')));
  if(result.first_excluded)links.append(btn('查看未排入的案件',()=>jumpProjection(result.first_excluded,'excluded')));
  const info=node('div');info.id='projectionInfo';info.append(notes,todayAgenda(result));
- $('estimateResult').replaceChildren(group,info,links);
+ $('estimateResult').replaceChildren(group,shortageSummary(result.shortfall),info,links);
  $('splitGroups').hidden=$('export').hidden=true;
  $('groupNote').hidden=false;
  $('groupNote').textContent='按排程逐件核对 · 共 '+result.visible+' 件'+
