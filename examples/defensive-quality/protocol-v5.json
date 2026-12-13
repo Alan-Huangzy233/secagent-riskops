@@ -1,0 +1,40 @@
+{
+  "version": 5,
+  "purpose": "Compare an earlier second shift against a two-person half-day roster on a separate mixed replay. These are synthetic workloads. No live schedule is changed.",
+  "days": 30,
+  "units_per_day": 100,
+  "positive_percent": [1, 5],
+  "source_types": {"ssh": 3, "http": 1, "network": 1, "linux": 1},
+  "splits": {
+    "development": {
+      "seeds": [501017, 501031, 501077],
+      "start": "2017-01-09T00:00:00+00:00",
+      "site": "larch", "users": "cobalt", "service": "dispatch", "subnet": "203.0.113.",
+      "busy_hours": [15, 8, 18, 2, 6, 9, 21],
+      "buffer_minutes": 13, "transfer_minutes": 121, "retry_denominator": 12,
+      "transit_limit_seconds": 1320,
+      "positive_templates": ["warehouse_entry","warehouse_shift","portable_scanner","dispatch_overlap","dispatch_list","dispatch_refresh","courier_inventory","warehouse_arrivals","courier_grant","combined_entry"],
+      "controls": ["registered_courier","operator_correction","warehouse_service","dispatch_station","normal_inventory","normal_dispatch","scheduled_roles","unlinked_device","divided_patrol"]
+    },
+    "holdout": {
+      "seeds": [922131, 922173, 922219],
+      "start": "2019-03-04T00:00:00+00:00",
+      "site": "polder", "users": "rush", "service": "catalogue", "subnet": "198.51.100.",
+      "busy_hours": [0, 10, 17, 3, 21, 5, 14],
+      "buffer_minutes": 29, "transfer_minutes": 161, "retry_denominator": 8,
+      "transit_limit_seconds": 2580,
+      "positive_templates": ["gallery_entry","late_show","visitor_kiosk","gallery_overlap","catalogue_index","catalogue_refresh","ticket_inventory","entrance_peak","gallery_roles","two_entrances"],
+      "controls": ["regular_visitor","desk_correction","nightly_index","shared_gallery","regular_browsing","ticket_check","gallery_access_update","unknown_badge","separate_visits"]
+    }
+  },
+  "generation": "Retain v2 channel semantics and v4 daily rotation. Add an independent delay per source and UTC half-hour of delivery. Never move an observation earlier. Keep genuine retries and repeated campaign entities.",
+  "intake": "Keep the original v2 intake, matching and strict precision definitions. Every expanded set contains its primary observations. Seal all cases, arrivals, unmodified v4 coverage and additional calendars before reading the corresponding labels.",
+  "opportunities_minutes": [0, 15, 30, 45, 60, 120],
+  "reference": "split",
+  "primary_minutes": 30,
+  "service_seconds": 900,
+  "limit_per_utc_day": 4,
+  "deadline_seconds": 28800,
+  "contract": "Same UTC day, worker, FIFO order and work as the half-day split. The second person may be available before noon. On each job use the first permitted time subject to arrival, previous start and the same worker's previous end.",
+  "acceptance": "For 30 minutes on expanded 5 percent holdout, strictly fewer late than split. For all 19 ordinary and stress scenarios the 30 minute calendar may not worsen any start, wait, peak, total waiting, late count or timely strict match. Report losses versus daytime flexible work separately."
+}
