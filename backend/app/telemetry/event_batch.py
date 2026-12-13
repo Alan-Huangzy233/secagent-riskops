@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from itertools import chain
 import sqlite3
 import sys
 from typing import Any, Callable
@@ -37,7 +36,6 @@ class EventBatch:
         self._hashes: dict[str, str] = {}
         self._rows = []
         self._conflict = False
-        remaining = _MAX_CACHED_BYTES
         for row in records:
             key, fingerprint = row["event_id"], row["record_hash"]
             if key in self._hashes:
@@ -48,12 +46,6 @@ class EventBatch:
                 continue
             self._hashes[key] = fingerprint
             doc = dict(row, source_id=source, hostname=hostname, received_at=received)
-            serialized = None
-            if remaining > 0:
-                text = encode(doc)
-                remaining -= sys.getsizeof(text)
-                if remaining >= 0:
-                    serialized = text
             receipt = (source, key, fingerprint, received)
             fields = (
                 source,
@@ -66,7 +58,21 @@ class EventBatch:
                 row["src_ip"],
                 row["ssh_user"],
             )
-            self._rows.append((receipt, fields, doc, serialized))
+            self._rows.append((receipt, fields, doc, None))
+
+        # Preparing one small page shortens the write lock. Avoid a long
+        # run of encodes before opening the database on multi-page input.
+        # Never retain a partial cache alongside the streaming page.
+        if not self._conflict and 0 < len(records) <= _PAGE:
+            remaining = _MAX_CACHED_BYTES
+            prepared = []
+            for receipt, fields, doc, _ in self._rows:
+                text = encode(doc)
+                remaining -= sys.getsizeof(text)
+                if remaining < 0:
+                    return
+                prepared.append((receipt, fields, doc, text))
+            self._rows = prepared
 
     def _existing(self, db):
         # The same indexed (source_id, event_id) key as the individual lookup.
@@ -96,36 +102,43 @@ class EventBatch:
         # Multi-row SQL saves repeated execution of the SQLite program. Bound
         # the number of variables, statement length and SQLite temporary data.
         # Only placeholders enter SQL. All event fields remain bound values.
+        columns = _VALUES.count("?")
         width = min(
             _PAGE,
-            db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // _VALUES.count("?"),
+            db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // columns,
             (db.getlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH) - len(_INSERT) + 1)
             // (len(_VALUES) + 1),
         )
         if width < 1:
             raise sqlite3.OperationalError("event insert limit too small")
-        for offset in range(0, len(rows), width):
-            page = rows[offset : offset + width]
-            if page[-1][3] is None:
-                # Once the text budget is exhausted every remaining entry is
-                # uncached. Stream them without building another large buffer.
-                rest = rows[offset:]
-                inserted = db.executemany(
-                    _INSERT + _VALUES,
-                    (
-                        (*fields, text if text is not None else self._encode(doc))
-                        for _, fields, doc, text in rest
-                    ),
-                )
-                if inserted.rowcount != len(rest):
-                    raise sqlite3.IntegrityError("missing event")
-                return
-            statement = _INSERT + ",".join([_VALUES] * len(page))
-            params = list(
-                chain.from_iterable((*fields, text) for _, fields, _, text in page)
-            )
-            if db.execute(statement, params).rowcount != len(page):
+
+        def flush():
+            count = len(params) // columns
+            sql = _INSERT + ",".join([_VALUES] * count)
+            if db.execute(sql, params).rowcount != count:
                 raise sqlite3.IntegrityError("missing event")
+            params.clear()
+
+        # Reuse the prepared single page. Larger batches only serialize new
+        # events after deduplication, one page at a time.
+        # Retain at most the page budget plus one encoding in flight. A
+        # single oversize record is inserted alone with the same SQL.
+        params = []
+        cached = 0
+        for _, fields, doc, ready in rows:
+            text = ready if ready is not None else self._encode(doc)
+            size = sys.getsizeof(text)
+            if params and cached + size > _MAX_CACHED_BYTES:
+                flush()
+                cached = 0
+            params.extend(fields)
+            params.append(text)
+            cached += size
+            if len(params) == width * columns or cached >= _MAX_CACHED_BYTES:
+                flush()
+                cached = 0
+        if params:
+            flush()
 
     def write(self, db: sqlite3.Connection) -> list[dict[str, Any]]:
         """Call only after BEGIN IMMEDIATE and the normal batch replay guard."""

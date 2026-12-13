@@ -553,3 +553,91 @@ def test_short_sql_limit_restricts_lookup_and_values(tmp_path, monkeypatch):
         assert len(plan.write(db)) == 260
         assert plan.write(db) == []
     assert source_totals.verify(active)["differing_groups"] == 0
+
+
+@pytest.mark.parametrize("size", [33, 200, 500])
+def test_multi_page_packets_only_serialize_new_receipts(tmp_path, monkeypatch, size):
+    old, active = versions(tmp_path)
+    initial = [message(i) for i in range(size)]
+    for instance in (old, active):
+        instance.ingest("east", "node", "existing", initial)
+    original = store._json
+    seen = []
+
+    def observe(data):
+        if isinstance(data, dict) and "record_hash" in data and "source_id" in data:
+            seen.append(data["event_id"])
+        return original(data)
+
+    with monkeypatch.context() as patches:
+        patches.setattr(store, "_json", observe)
+        assert active.ingest("east", "node", "existing", initial)["replayed_batch"]
+        assert active.ingest("east", "node", "overlap", initial)["duplicates"] == size
+        assert not seen
+        partly = initial[:-1] + [message("new")]
+        assert active.ingest("east", "node", "partial", partly)["accepted"] == 1
+        assert seen == ["new"]
+        with pytest.raises(ValueError, match="event_id was already"):
+            active.ingest(
+                "east",
+                "node",
+                "conflict",
+                [
+                    message("uncommitted"),
+                    *initial[1:-1],
+                    dict(initial[0], message="changed"),
+                ],
+            )
+        assert seen == ["new"]
+    assert old.ingest("east", "node", "existing", initial)["replayed_batch"]
+    old.ingest("east", "node", "overlap", initial)
+    old.ingest("east", "node", "partial", partly)
+    assert state(active) == state(old)
+
+
+def test_deferred_pages_respect_byte_cap_and_keep_oversize_rows_in_order(
+    tmp_path, monkeypatch
+):
+    import sys
+    from app.telemetry import event_batch
+
+    old, active = versions(tmp_path)
+    original = active._connection
+    sizes = []
+    recorded = []
+    cap = 2048  # two regular snapshots, less than the size of one wide message
+    monkeypatch.setattr(event_batch, "_MAX_CACHED_BYTES", cap)
+
+    class Observe:
+        def __init__(self, db):
+            self.db = db
+
+        def __getattr__(self, name):
+            return getattr(self.db, name)
+
+        def execute(self, sql, *args):
+            if sql.startswith("INSERT INTO events("):
+                texts = args[0][9::10]
+                sizes.append(len(texts))
+                assert len(texts) == 1 or sum(map(sys.getsizeof, texts)) <= cap
+                recorded.extend(json.loads(row)["event_id"] for row in texts)
+            return self.db.execute(sql, *args)
+
+        def executemany(self, sql, *args):
+            assert not sql.startswith("INSERT INTO events(")
+            return self.db.executemany(sql, *args)
+
+    @contextmanager
+    def watched(**options):
+        with original(**options) as db:
+            yield Observe(db)
+
+    monkeypatch.setattr(active, "_connection", watched)
+    events = [message(i) for i in range(51)]
+    for position in (0, 19, 20, 50):
+        events[position]["message"] = "扫码" * 2000
+    expected = old.ingest("east", "node", "text", events)
+    assert active.ingest("east", "node", "text", events) == expected
+    assert recorded == [item["event_id"] for item in events]
+    assert sizes.count(1) >= 4 and max(sizes) > 1
+    assert state(active) == state(old)
