@@ -15,7 +15,7 @@ import re
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -24,6 +24,7 @@ from . import collection, notifications, scoring, source_totals
 from .detection import MAX_WINDOW_SECONDS, RuleMatch, detect_matches
 from .event_batch import EventBatch
 from .sshd_parse import FAILURE_KINDS, parse_sshd
+from .write_window import WriteWindow
 
 
 _WINDOW_SECONDS = 300
@@ -184,6 +185,8 @@ class TelemetryStore:
     """A filesystem-backed store; each operation owns its database connection."""
 
     _batch_writes = False  # Read-only team snapshots do not run the writer constructor.
+    _window: WriteWindow | None = None
+    _closed = False
 
     @property
     def batch_writes(self) -> bool:
@@ -200,6 +203,8 @@ class TelemetryStore:
         self.path = str(Path(path).expanduser().resolve())
         self.retention_days = retention_days
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        if batch_writes:
+            WriteWindow.preflight(self.path)
         with self._connection(transaction=False) as db:
             if db.execute("PRAGMA application_id").fetchone()[0] == COLLABORATION_APP_ID:
                 raise ValueError("isolated collaboration database")
@@ -310,6 +315,22 @@ class TelemetryStore:
         with self._connection(write=True) as db:
             source_totals.install(db)
             self._legacy_metadata(db, 16, startup=True)
+        if batch_writes:
+            self._window = WriteWindow(self.path)
+
+    def close(self) -> None:
+        """Stop callers first. Closing a batch writer releases its idle WAL connection."""
+        if self._window is not None:
+            self._window.close()
+        self._closed = True
+
+    def __enter__(self) -> TelemetryStore:
+        if self._closed:
+            raise sqlite3.ProgrammingError("telemetry store closed")
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
 
     def _legacy_metadata(self, db, limit, *, startup=False):
         if db.execute("SELECT 1 FROM maintenance WHERE name='detection_metadata_v1'").fetchone():
@@ -348,9 +369,17 @@ class TelemetryStore:
         with self._connection(write=True, operation="legacy_metadata") as db:
             return self._legacy_metadata(db, limit)
 
-    @contextmanager
     def _connection(self, *, write: bool = False, transaction: bool = True,
-                    operation: str = "telemetry", search: bool = False) -> Iterator[sqlite3.Connection]:
+                    operation: str = "telemetry", search: bool = False) -> AbstractContextManager[sqlite3.Connection]:
+        operation_db = self._operation(write, transaction, operation, search)
+        if self._window is not None:
+            return self._window.use(self.path, operation_db)
+        return operation_db
+
+    @contextmanager
+    def _operation(self, write: bool, transaction: bool, operation: str, search: bool) -> Iterator[sqlite3.Connection]:
+        if self._closed:
+            raise sqlite3.ProgrammingError("telemetry store closed")
         started = time.monotonic()
         ready = worked = None
         outcome = "failed"
@@ -362,6 +391,8 @@ class TelemetryStore:
             db.search_deadline = deadline
             db.set_progress_handler(lambda: int(_search_now() >= deadline), _SEARCH_PROGRESS_STEPS)
         try:
+            if self._window is not None:
+                self._window.check_file(self.path)
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA synchronous=FULL")
             if transaction:
