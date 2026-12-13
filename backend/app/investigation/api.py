@@ -16,7 +16,7 @@ from ..telemetry.http_incident_search import HttpIncidentSearchUnavailable
 from ..telemetry.network_classify import PROTOCOL_FILTERS
 from ..telemetry.store import SearchQueryUnavailable
 from .access import Navigation, Rejected, Viewer, catalog
-from . import cases, model, search
+from . import cases, http_timeline, model, search
 
 
 def _single(request):
@@ -33,6 +33,8 @@ class Pilot:
     search = staticmethod(search.search)
     detail = staticmethod(cases.detail)
     review = staticmethod(cases.review)
+    timeline = staticmethod(http_timeline.timeline)
+    observation = staticmethod(http_timeline.observation)
 
 
 def _safe(fn, *args):
@@ -82,13 +84,16 @@ async def _submit(request, schema, fn, service):
     return await run_in_threadpool(_safe, handle)
 
 
-def register(app, operator, operator_write, *, service=None, index=None):
+def register(
+    app, operator, operator_write, *, service=None, index=None, http_enabled=False
+):
     from .workspace import HTML, CSP
 
     pilot = service is None
     service = service or Pilot()
     app.state.soc_index = os.environ.get("RISKOPS_SOC_INDEX") if pilot else index
     app.state.soc_navigation = Navigation(secrets.token_bytes(32))
+    app.state.soc_http = http_enabled is True
 
     @app.get("/investigate", dependencies=[Depends(operator)])
     def page():
@@ -107,12 +112,15 @@ def register(app, operator, operator_write, *, service=None, index=None):
                 sources=catalog(state.config, viewer),
                 protocols=list(PROTOCOL_FILTERS),
                 actor=viewer.actor,
+                evidence_epoch=getattr(state, "evidence_epoch", None),
                 pilot=pilot,
                 review=viewer.review,
                 csrf=csrf,
                 recent=jobs,
                 ai=model.status(state.ai, viewer),
                 raw_http="unsupported",
+                http_timeline=state.soc_http,
+                http_export=state.soc_http and not pilot and viewer.can_export,
             )
 
         return _safe(summary)
@@ -124,6 +132,20 @@ def register(app, operator, operator_write, *, service=None, index=None):
     @app.post("/api/soc/case", dependencies=[Depends(operator_write)])
     async def detail(request: Request):
         return await _submit(request, cases.Case, service.detail, service)
+
+    if app.state.soc_http:
+
+        @app.post("/api/soc/http/timeline", dependencies=[Depends(operator_write)])
+        async def http_list(request: Request):
+            return await _submit(
+                request, http_timeline.Timeline, service.timeline, service
+            )
+
+        @app.post("/api/soc/http/event", dependencies=[Depends(operator_write)])
+        async def http_event(request: Request):
+            return await _submit(
+                request, http_timeline.Observation, service.observation, service
+            )
 
     @app.post("/api/soc/review", dependencies=[Depends(operator_write)])
     async def review(request: Request):

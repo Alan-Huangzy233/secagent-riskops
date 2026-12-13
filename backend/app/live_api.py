@@ -181,7 +181,7 @@ def _joint_ai_service(config, ai, control):
 
 def create_app(config: LiveConfig | None = None, store: Any | None = None,
                control: Any | None = None, ai: Any | None = None,
-               joint_ai: Any | None = None) -> FastAPI:
+               joint_ai: Any | None = None, *, http_timeline: bool = False) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         from .telemetry.store import TelemetryStore
@@ -473,7 +473,7 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
     from .telemetry.joint_api import register_workflow_routes
     register_workflow_routes(application, operator, operator_write)
     from .investigation.api import register as register_investigation
-    register_investigation(application, operator, operator_write)
+    register_investigation(application, operator, operator_write, http_enabled=http_timeline)
 
     def ai_service(request: Request):
         service = request.app.state.ai

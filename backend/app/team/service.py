@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..investigation import cases, search
+from ..investigation import cases, http_timeline, search
 from ..investigation.access import Rejected
 from . import audit, evidence, migration, plans
 from .base import metadata, require, transaction
@@ -26,6 +26,7 @@ POST = {
     "accounts": (Account, "accounts", True),
     "settings": (evidence.Setting, "settings", True),
     "cases/export": (evidence.ExportCase, "cases.export", True),
+    "http/export": (http_timeline.Export, "cases.export", True),
     "plans/preview": (plans.Preview, "request", False),
     "plans/submit": (plans.Apply, "request", True),
     "plans/list": (plans.Page, "decisions", False),
@@ -67,15 +68,26 @@ class Team:
             return evidence.recent(db, self.site, state, viewer)
 
     def search(self, state, viewer, command):
-        result = search.search(state, viewer, command)
+        return self._read(search.search, state, viewer, command)
+
+    def timeline(self, state, viewer, command):
+        return self._read(http_timeline.timeline, state, viewer, command)
+
+    def observation(self, state, viewer, command):
+        return self._read(http_timeline.observation, state, viewer, command)
+
+    def _read(self, reader, state, viewer, command):
+        result = reader(state, viewer, command)
         with transaction(self.site) as db:
             self._validate(db, viewer)
+            migration._archives(self.site, metadata(db, self.site))
         return result
 
     def detail(self, state, viewer, command):
         result = cases.detail(state, viewer, command)
         with transaction(self.site) as db:
             self._validate(db, viewer)
+            migration._archives(self.site, metadata(db, self.site))
             evidence.history(db, self.site, state, viewer, result)
         return result
 
@@ -124,6 +136,9 @@ class Team:
             viewer = self.auth.viewer(a)
             if resource == "cases/export":
                 return evidence.export_case(db, site, state, a, viewer, c)
+            if resource == "http/export":
+                migration._archives(site, metadata(db, site))
+                return http_timeline.export_case(db, site, state, a, viewer, c)
             if resource == "plans/preview":
                 return plans.preview(db, site, state, a, viewer, c)
             fn = {

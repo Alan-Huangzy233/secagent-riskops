@@ -262,7 +262,9 @@ class Directory:
 
     def viewer(self, p):
         p.need("read")
-        return Viewer(p.name, p.session, p.sources, p.can("review"), False)
+        return Viewer(
+            p.name, p.session, p.sources, p.can("review"), False, p.can("cases.export")
+        )
 
     def csrf(self, key):
         return self.site.mac("csrf", key)

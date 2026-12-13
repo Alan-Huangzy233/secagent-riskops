@@ -301,7 +301,12 @@ def test_http_review_evidence_no_raw_queries_and_scoped_sources(state):
     )
     req = cases.Case(incident_id=iid, channel="http")
     result = cases.detail(state, ALL, req)
-    assert result["events"] and all(not e["received"] for e in result["events"])
+    batch = state.http_store.page("web", "public", batches=True)["items"][0]
+    assert result["events"] and all(
+        (e["received"], e["collected"], e["batch_id"])
+        == (batch["received_at"], batch["collected_at"], batch["batch_id"])
+        for e in result["events"]
+    )
     assert (
         not result["review_allowed"]
         and not result["ai"]

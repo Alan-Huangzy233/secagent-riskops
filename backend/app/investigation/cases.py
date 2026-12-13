@@ -5,22 +5,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
-import sqlite3
-import time
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..telemetry import http_incident_search as web
-from ..telemetry import http_incidents
 from ..telemetry import network_search as ns
-from ..telemetry.evidence_review import joint_review
-from ..telemetry.joint_case_contract import CaseStoreError
-from ..telemetry.joint_case_query import open_query
-from ..telemetry.joint_config import compile_joint_config
 from ..telemetry.store import TRIAGE_TRANSITIONS, _bounded_text, _iso
 from .access import catalog, digest, encode, Rejected
-from . import model
+from . import links, model
 from .search import Limited, reader
 
 
@@ -30,6 +22,8 @@ class Case(BaseModel):
     channel: Literal["ssh", "http"] = "ssh"
     page: int = Field(1, ge=1, le=10000)
     version: str | None = Field(None, max_length=64)
+    joint_cursor: str | None = Field(None, pattern="^[A-Za-z0-9_-]{43}$")
+    http_snapshot: str | None = Field(None, pattern="^[a-f0-9]{64}$")
 
 
 class Review(BaseModel):
@@ -87,7 +81,7 @@ def recent(state, viewer):
         return model.recent(state.ai, accessible)
 
 
-def _identity(db, state, viewer, iid):
+def _identity(db, state, viewer, iid, *, references=None):
     iid, sources = scope(db, state.config, viewer, iid)
     store = state.store
     items = store._incidents(db, None, 1, 0, include_evidence=False, incident_id=iid)
@@ -100,7 +94,7 @@ def _identity(db, state, viewer, iid):
     # snapshots. Never submit the raw snapshots to a model or to this page.
     content, count, total = hashlib.sha256(), 0, 0
     for item in db.execute(
-        "SELECT source_id,event_id,snapshot_json FROM incident_evidence "
+        "SELECT source_id,event_id,event_ts,snapshot_json FROM incident_evidence "
         "WHERE incident_id=? ORDER BY event_ts,source_id,event_id LIMIT 10001",
         (iid,),
     ):
@@ -115,6 +109,8 @@ def _identity(db, state, viewer, iid):
             or raw.get("event_id") != item["event_id"]
         ):
             raise Rejected("evidence_changed", 409)
+        if references is not None:
+            links.retain(references, item, raw)
         content.update(
             encode(
                 [
@@ -184,12 +180,13 @@ def _observations(db, iid, sources, page):
     return items
 
 
-def _receipt_times(state, linked):
+def _receipt_times(state, linked, until):
     """Receipts are separate annotations. Do not mutate the saved projection."""
     store = getattr(state, "network_store", None)
     if store is None or not linked:
         return
     budget = ns._Budget()
+    budget.deadline = min(until, budget.deadline)
     times = []
     try:
         with ns._snapshot(store, budget) as db:
@@ -218,90 +215,10 @@ def _receipt_times(state, linked):
         record["received_us"] = stamp
 
 
-def _joint(state, viewer, facts, family):
-    """A peer match is a candidate. Require a saved, mapped case reference too."""
-    linked = []
-    if not getattr(state.config, "joint_cases", None):
-        return dict(status="unavailable", items=[])
-    try:
-        spec = compile_joint_config(state.config)
-        assets = {
-            m.asset_id
-            for m in spec.scope.mappings
-            if set(m.ssh_source_ids).intersection(facts["source_ids"])
-            and all(viewer.allows("ssh", s) for s in m.ssh_source_ids)
-            and all(viewer.allows("network", n.source_id) for n in m.network_bindings)
-        }
-        if not assets:
-            return dict(status="outside_scope", items=[])
-        query = open_query(
-            spec.database_path,
-            spec.scope,
-            spec.limits,
-            catalog_min_seq=spec.catalog_min_seq,
-        )
-        page = query.list_cases(
-            dict(ip=facts["src_ip"], start=facts["first_seen"], end=facts["last_seen"]),
-            limit=6,
-        )
-        partial = page["total_pages"] > 1
-        deadline = time.monotonic() + 2
-        for row in page["items"]:
-            if time.monotonic() > deadline:
-                partial = True
-                break
-            if row["asset_id"] not in assets:
-                continue
-            detail = query.case_detail(row["case_id"], row["revision"])
-            projection = detail["projection"]
-            observations = projection["timeline"]
-            if projection["asset_id"] != row["asset_id"] or not all(
-                viewer.allows(obs["kind"], obs["source_id"]) for obs in observations
-            ):
-                continue
-            if not projection["timeline_complete"]:
-                partial = True
-            if not any(
-                obs["kind"] == "ssh"
-                and obs["source_id"] in facts["source_ids"]
-                and any(
-                    r["canonical_incident_id"] in family or r["incident_id"] in family
-                    for r in obs["incident_refs"]
-                )
-                for obs in observations
-            ):
-                continue
-            network = [
-                dict(
-                    kind="network",
-                    event_id=obs["event_id"],
-                    source_id=obs["source_id"],
-                    occurred_us=obs["event_ts_us"],
-                    received=None,
-                    case_id=row["case_id"],
-                    revision=row["revision"],
-                )
-                for obs in observations
-                if obs["kind"] == "network"
-            ]
-            linked.append(
-                dict(
-                    case_id=row["case_id"],
-                    asset=row["asset_id"],
-                    revision=row["revision"],
-                    state=projection["state"],
-                    evidence=joint_review(detail),
-                    network=network[:20],
-                    limited=len(network) > 20,
-                )
-            )
-        _receipt_times(state, linked)
-        return dict(
-            status="incomplete" if partial else "ok" if linked else "no_match",
-            items=linked,
-        )
-    except (CaseStoreError, ValueError, KeyError, TypeError, OSError, sqlite3.Error):
-        return dict(status="unavailable", items=[])
+def _joint(state, viewer, facts, family, references, cursor=None):
+    return links.linked_cases(
+        state, viewer, facts, family, references, cursor, _receipt_times
+    )
 
 
 def _check(request, version, count):
@@ -312,93 +229,49 @@ def _check(request, version, count):
 
 
 def _http(state, viewer, request):
-    sources = {
-        s["id"]: s["services"]
-        for s in catalog(state.config, viewer)
-        if s["channel"] == "http"
-    }
-    if not sources or state.http_store is None:
-        raise Rejected()
-    with reader(state.http_store.path) as db:
-        row = db.execute(
-            "SELECT * FROM http_incidents WHERE incident_id=?", (request.incident_id,)
-        ).fetchone()
-        if not row or row["service_id"] not in sources.get(row["source_id"], ()):
-            raise Rejected()
-        payload = web._decode(row)
-        version = str(payload["revision"])
-        count = payload["evidence_count"]
-        _check(request, version, count)
-        data = http_incidents.evidence(
-            db,
-            request.incident_id,
-            revision=payload["revision"],
-            page=request.page,
-            limit=40,
-        )
-        if data is None or data["total"] != count:
-            raise Rejected("evidence_changed", 409)
-        events = []
-        for item in data["items"]:
-            if (
-                item["source_id"] != row["source_id"]
-                or item["service_id"] != row["service_id"]
-            ):
-                raise Rejected("evidence_changed", 409)
-            events.append(
-                dict(
-                    kind="http",
-                    event_id=item["event_id"],
-                    source_id=item["source_id"],
-                    occurred=item["timestamp"],
-                    received=None,
-                    event_type=item["method"] + " " + str(item["status"]),
-                )
-            )
-        facts = {
-            k: payload[k]
-            for k in (
-                "incident_id",
-                "evidence_count",
-                "evidence_sha256",
-                "rules",
-                "assessment",
-                "first_seen",
-                "last_seen",
-                "title",
-                "service_id",
-            )
-        }
-        facts.update(
-            src_ip=payload["client_ip"],
-            source_ids=[row["source_id"]],
-            version=version,
-            gaps=[payload["coverage"]] if payload["coverage"] != "complete" else [],
-            log=[],
-            triage=None,
-        )
-        return dict(
-            channel="http",
-            requested_id=request.incident_id,
-            case=facts,
-            events=events,
-            page=request.page,
-            review_allowed=False,
-            joint=dict(status="unsupported", items=[]),
-            ai=None,
-        )
+    from . import http_timeline
+
+    facts, events = http_timeline.case_page(state, viewer, request)
+    _check(request, facts["version"], facts["evidence_count"])
+    return dict(
+        channel="http",
+        requested_id=request.incident_id,
+        case=facts,
+        events=events,
+        page=request.page,
+        note=http_timeline.NOTE,
+        review_allowed=False,
+        joint=dict(status="unsupported", items=[]),
+        ai=None,
+    )
 
 
 def detail(state, viewer, request):
+    if request.http_snapshot and request.channel != "http":
+        raise Rejected("invalid_query", 422)
+    if request.joint_cursor and (
+        request.channel != "ssh" or request.page != 1 or not request.version
+    ):
+        raise Rejected("expired", 409)
     if request.channel == "http":
         return _http(state, viewer, request)
+    references = set() if getattr(state.config, "joint_cases", None) else None
     with reader(state.store.path, bytes_limit=524288) as db:
-        facts, snapshot = _identity(db, state, viewer, request.incident_id)
+        facts, snapshot = _identity(
+            db, state, viewer, request.incident_id, references=references
+        )
         _check(request, facts["version"], facts["evidence_count"])
         events = _observations(
             db, facts["incident_id"], facts["source_ids"], request.page
         )
-    linked = _joint(state, viewer, facts, snapshot["related_incident_ids"])
+    linked = _joint(
+        state,
+        viewer,
+        facts,
+        snapshot["related_incident_ids"],
+        references,
+        request.joint_cursor,
+    )
     return dict(
         channel="ssh",
         requested_id=request.incident_id,

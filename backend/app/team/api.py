@@ -102,7 +102,7 @@ def parse(raw, model):
         raise Rejected("invalid_request", 422) from None
 
 
-def create_team_app(site, *, enabled=False):
+def create_team_app(site, *, enabled=False, http_timeline=False):
     """Call only on an explicitly prepared private copy with a separate HTTPS origin."""
     if enabled is not True:
         raise ValueError("collaboration_disabled")
@@ -182,7 +182,9 @@ def create_team_app(site, *, enabled=False):
         except STORAGE:
             raise Rejected("unavailable", 503) from None
 
-    investigation.register(app, operator, operator_write, service=service)
+    investigation.register(
+        app, operator, operator_write, service=service, http_enabled=http_timeline
+    )
 
     @app.get("/")
     def index():
@@ -203,6 +205,8 @@ def create_team_app(site, *, enabled=False):
         actor = None
         try:
             require(resource in POST, "not_found", 404)
+            if resource == "http/export":
+                require(state.soc_http, "not_found", 404)
             if resource == "login":
                 require(request.headers.get("X-RiskOps-CSRF") == "login", "csrf", 403)
                 command = parse(raw, POST[resource][0])

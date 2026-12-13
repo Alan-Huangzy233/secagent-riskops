@@ -37,6 +37,10 @@ REQUIRED = [
         for width in (1440, 390, 320)
     ),
 ]
+ADDITIONAL = [
+    ("test_r2_soc_browser", f"test_investigation_continuation_clocks_and_export[{width}]")
+    for width in (1440, 390, 320)
+]
 VERSION = """
 const library=process.env.RISKOPS_PLAYWRIGHT_MODULE;
 const assert=require('node:assert/strict');
@@ -50,7 +54,7 @@ assert.equal(require(library+'/package.json').version,'1.56.1');
 """
 
 
-def verify(report):
+def verify(report, *, required=REQUIRED):
     root = ElementTree.parse(report)
     seen = Counter()
     failures = []
@@ -60,11 +64,11 @@ def verify(report):
         seen[pair] += 1
         if any(child.tag in {"failure", "error", "skipped"} for child in test):
             failures.append(pair)
-    missing = [pair for pair in REQUIRED if seen[pair] != 1]
+    missing = [pair for pair in required if seen[pair] != 1]
     if failures or missing:
         raise ValueError(f"failed/skipped={failures}, missing/duplicated={missing}")
     print(
-        f"Confirmed {len(LEGACY)} existing and {len(REQUIRED) - len(LEGACY)} new browser cases."
+        f"Confirmed {len(LEGACY)} original and {len(required) - len(LEGACY)} additional browser cases."
     )
 
 
@@ -77,7 +81,9 @@ def main():
         if not os.environ.get("RISKOPS_PLAYWRIGHT_MODULE"):
             parser.error("Set RISKOPS_PLAYWRIGHT_MODULE to the pinned module first.")
         subprocess.run(["node", "-e", VERSION], check=True, timeout=60)
-        ids = [f"backend/tests/{module}.py::{test}" for module, test in REQUIRED]
+        ids = [
+            f"backend/tests/{module}.py::{test}" for module, test in REQUIRED + ADDITIONAL
+        ]
         result = subprocess.run(
             [
                 sys.executable,
@@ -93,7 +99,7 @@ def main():
         )
         if result.returncode:
             return result.returncode
-    verify(args.junit)
+    verify(args.junit, required=REQUIRED + ADDITIONAL)
     return 0
 
 

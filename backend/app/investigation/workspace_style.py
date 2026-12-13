@@ -63,4 +63,6 @@ aside{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}asid
 dl{grid-template-columns:84px minmax(0,1fr);gap:6px 9px}.intro{margin:10px 0 14px}.caseHero h1{font-size:20px}.intro p{font-size:14px}}
 @media(max-width:355px){.more,.result{grid-template-columns:minmax(0,1fr)}.panel{padding:12px}button{font-size:14px}.wordmark{gap:7px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.result .reference{grid-column:1/-1;min-width:0}
+.result .reference:empty{display:none}
 """

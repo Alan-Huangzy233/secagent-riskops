@@ -208,31 +208,32 @@ def _ssh(db, q, ids, allowed, start, end, position):
 
 
 def _http(db, q, sources, start, end, position):
+    from ..telemetry import http_incidents
+
     # Bind services to *their own* source, even if the same name occurs at two nodes.
     selected = {s["id"]: [q.service] if q.service else s["services"] for s in sources}
+    enrollment, enrolled_args = http_incidents.enrollment(selected)
+    table = "http_incidents INDEXED BY http_incidents_stream"
     if q.ip:
-        total = db.execute(
-            "SELECT count(*) FROM (SELECT 1 FROM http_incidents INDEXED BY http_incidents_peer "
-            "WHERE client_ip=? LIMIT ?)",
-            (web.canonical_ip(q.ip), web.MAX_PEER_CASES + 1),
-        ).fetchone()[0]
+        table, total = web.peer_candidates(
+            db, web.canonical_ip(q.ip), selected,
+            high=position["high"] if position else None,
+        )
         if total > web.MAX_PEER_CASES:
             raise Limited()
-    sql = """SELECT seq,source_id,service_id,incident_id,revision,client_ip,active,coverage,score,hour
-             FROM http_incidents WHERE """
+    sql = f"""SELECT seq,source_id,service_id,incident_id,revision,client_ip,active,coverage,score,hour
+             FROM {table} WHERE """
     args = []
     if q.ip:
         sql += "client_ip=? AND "
         args.append(web.canonical_ip(q.ip))
-    sql += """hour>? AND hour<=? AND EXISTS (
-        SELECT 1 FROM json_each(?) s JOIN json_each(s.value) v
-        WHERE s.key=http_incidents.source_id AND v.value=http_incidents.service_id)
+    sql += f"""hour>? AND hour<=? AND {enrollment}
         AND seq<=? ORDER BY hour DESC,seq DESC LIMIT ?"""
     rows, more = _page(
         db,
         "http_incidents",
         sql,
-        [*args, start - 3600, end, json.dumps(selected)],
+        [*args, start - 3600, end, *enrolled_args],
         q.limit,
         position,
     )
@@ -245,9 +246,13 @@ def _http(db, q, sources, start, end, position):
         total_bytes += size
         if size > web.MAX_RECORD_BYTES or total_bytes > web.MAX_SELECTED_BYTES:
             raise Limited()
-        payload = web._decode(full)
+        payload = web.public_case(web._decode(full))
         item.update(
             title=payload["title"],
+            node=next(s["node"] for s in sources if s["id"] == item["source_id"]),
+            peer_role="connection_peer",
+            version=str(payload["revision"]),
+            stale=payload["stale"],
             occurred=payload["last_seen"],
             first_seen=payload["first_seen"],
             evidence_count=payload["evidence_count"],
@@ -346,10 +351,19 @@ def search(state, viewer, query):
     visible = catalog(cfg, viewer)
     ssh = [s["id"] for s in visible if s["channel"] == "ssh"]
     params = q.model_dump(exclude={"cursor"})
-    binding = digest([viewer.binding, visible, params, CLASSIFIER_VERSION])
+    binding = digest(
+        [
+            "soc-search",
+            viewer.binding,
+            visible,
+            params,
+            CLASSIFIER_VERSION,
+            getattr(state, "evidence_epoch", None),
+        ]
+    )
     group = position = expires = None
     if q.cursor:
-        group, position, expires = state.soc_navigation.open(q.cursor, binding)
+        (group, position), expires = state.soc_navigation.read_private(q.cursor, binding)
     groups = []
     budget = None
     deadline = time.monotonic() + 4
@@ -398,6 +412,8 @@ def search(state, viewer, query):
                     result["position"],
                 )
                 item["indexed"] = result["indexed"]
+                if result["projection"] is not None:
+                    item["projection"] = result["projection"]
                 item["expired_window"] = result["history_expired"]
                 item["last_receipt_us"] = result["observed_through_us"]
             else:
@@ -423,9 +439,13 @@ def search(state, viewer, query):
                 else "no_match",
             )
             if more is not None:
-                item["next"] = state.soc_navigation.issue(binding, key, more, expires)
-        except network.Expired:
+                item["next"] = state.soc_navigation.save_private(
+                    binding, (key, more), expires
+                )
+        except network.Expired as exc:
             item["status"] = "expired"
+            if kind == "network" and state.soc_index is not None:
+                item["projection"] = exc.projection
         except Limited:
             item["status"] = "timeout"
         except ns.NetworkSearchUnavailable:
@@ -436,6 +456,10 @@ def search(state, viewer, query):
                 or budget.bytes_read > ns.MAX_JSON_BYTES
                 else "unavailable"
             )
+            if kind == "network" and state.soc_index is not None:
+                item["projection"] = network.index.status(
+                    "budget" if item["status"] == "timeout" else "index_unavailable"
+                )
         except (
             ValueError,
             TypeError,

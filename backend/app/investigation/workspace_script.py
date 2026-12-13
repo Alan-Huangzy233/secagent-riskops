@@ -17,7 +17,7 @@ function disclosure(parent,label,child){
  const d=el('details');d.append(el('summary',label),child);parent.append(d);return d;
 }
 function line(parent,...nodes){const l=el('div',undefined,'line');l.append(...nodes);parent.append(l);return l}
-const names={ssh:'SSH 告警',events:'SSH 日志',network:'网络观察',http:'HTTP 案件'};
+const names={ssh:'SSH 告警',events:'SSH 日志',network:'网络观察',http:'HTTP 案件',http_events:'HTTP 观察'};
 const states={pending:'待复核',acknowledged:'已知晓',resolved:'已解决',unknown:'未知',ok:'已读取',no_match:'保留范围内无匹配',
  unavailable:'来源暂不可用或尚未配置',forbidden:'无权查看此来源',outside_filter:'无符合筛选的来源',outside_scope:'无可核验的映射或查看权限',
  timeout:'查询超时或达到读取预算，请缩短范围后重试',expired:'数据、索引或快照已过期，请重新查询',
@@ -70,6 +70,25 @@ async function api(path,body,signal){
  return data;
 }
 const error=e=>e instanceof TypeError?'连接失败，请重试。':e.message||'暂时无法读取数据。';
+async function reauthorize(){
+ if(context.pilot)return true;
+ const seq=sequence;
+ try{
+  const now=await api('',undefined,controller.signal);
+  if(seq!==sequence)return false;
+  if(now.actor===context.actor&&now.csrf===context.csrf&&now.evidence_epoch===context.evidence_epoch&&
+     JSON.stringify(now.sources)===JSON.stringify(context.sources))return true;
+ }catch(e){if(seq!==sequence)return false}
+ pages.clear();drafts.clear();$('results').replaceChildren();$('recent').replaceChildren();
+ $('record').replaceChildren();announce('会话、授权或证据已变化，请重新打开查询。',true);
+ location.replace('/');return false;
+}
+async function groups(q,signal){
+ if(q.channel!=='http_events')return api('/search',q,signal);
+ const {channel,...query}=q;
+ const result=await api('/http/timeline',query,signal);
+ return {query,groups:[{...result,kind:channel,key:channel}]};
+}
 function setTime(hours){const end=Date.now();$('end').value=local(end);$('start').value=local(end-hours*3600000)}
 function filters(){
  const q={};for(const key of ['channel','node','source','protocol','service','triage'])if($(key).value)q[key]=$(key).value;
@@ -80,9 +99,10 @@ function filters(){
 }
 function configureFilters(changed){
  const channel=$('channel').value;
+ const family=channel==='events'?'ssh':channel==='http_events'?'http':channel;
  if(changed==='channel')for(const id of ['source','service','triage','protocol'])$(id).value='';
  if(changed==='source')for(const id of ['service','triage','protocol'])$(id).value='';
- const type=$('source').value.split('/')[0]||(channel==='events'?'ssh':channel);
+ const type=$('source').value.split('/')[0]||family;
  const needed={service:'http',protocol:'network',triage:'ssh'};
  for(const key of Object.keys(needed)){
   const unavailable=type!=='all'&&type!==needed[key]||key==='triage'&&channel==='events';
@@ -92,7 +112,7 @@ function configureFilters(changed){
  for(const item of $('source').options){
   if(!item.value)continue;
   const entry=context.sources.find(s=>s.key===item.value);
-  item.disabled=channel!=='all'&&entry.channel!==(channel==='events'?'ssh':channel)||!!$('node').value&&$('node').value!==entry.node;
+  item.disabled=channel!=='all'&&entry.channel!==family||!!$('node').value&&$('node').value!==entry.node;
   if(item.disabled&&item.selected){$('source').value='';return configureFilters('source')}
  }
 }
@@ -117,6 +137,29 @@ function displayRecent(list){
   parent.append(btn);
  }
 }
+function httpFacts(parent,row){
+ facts(parent,[['节点 / 服务',row.node+' / '+row.service_id],['连接对端',row.src_ip],
+   ['发生时间',date(row.occurred)],['采集时间',date(row.collected)],['首次接收',received(row)],
+   ['证据编号',row.event_id],['首次批次',row.batch_id||'未记录']]);
+ parent.append(el('small','连接对端可能是代理。不从转发头推断客户端身份。'));
+}
+function httpObservation(item,row,summary){
+ summary.append(el('small','采集 '+date(row.collected)),el('small',row.node));
+ const panel=el('div');panel.setAttribute('role','status');
+ const inspect=button('核验证据',async()=>{
+  if(inspect.disabled)return;
+  if(panel.childElementCount){panel.replaceChildren();inspect.textContent='核验证据';return}
+  const seq=sequence;panel.textContent='正在核验…';inspect.disabled=true;
+  const {source_id,service_id,event_id,version}=row;
+  try{
+   const saved=await api('/http/event',{source_id,service_id,event_id,version},controller.signal);
+   if(seq!==sequence||!item.isConnected)return;
+   panel.replaceChildren();httpFacts(panel,saved);inspect.textContent='收起证据';
+  }catch(e){if(seq===sequence)panel.textContent=error(e)}
+  finally{inspect.disabled=false}
+ });
+ item.append(inspect,panel);panel.className='reference';
+}
 function displayRow(parent,kind,row){
  const item=el('article',undefined,'result'),title=el('div'),when=el('div'),evaluation=el('div');item.dataset.id=row.incident_id||row.event_id;
  title.append(el('strong',titleOf(row)||name(row.event_type||row.protocol)),el('span',row.src_ip,'mono'),
@@ -128,6 +171,8 @@ function displayRow(parent,kind,row){
   const btn=button('查看案件',()=>openCase(kind,row.incident_id,btn,null,kind==='http'?String(row.revision):null));
   btn.setAttribute('aria-label','查看案件 '+row.incident_id);btn.dataset.open=row.incident_id;
   item.append(title,when,evaluation,btn);
+ }else if(kind==='http_events'){
+  item.append(title,when,evaluation);httpObservation(item,row,evaluation);
  }else{
   evaluation.append(el('small',kind==='network'?'目标端口 '+(row.dst_port??'未知'):'SSH 观察'));
   if(row.coverage?.length)evaluation.append(tag('字段有限','amber'));
@@ -140,12 +185,27 @@ function renderGroup(slot,focus=false){
  parent.replaceChildren();const title=el('h3',names[g.kind]+(g.kind==='network'&&g.sources.length?' / '+g.sources[0]:''));title.tabIndex=-1;
  line(parent,title,tag(g.items.length?'本页 '+g.items.length+' 条':name(g.status),g.items.length?'teal':''));
  parent.append(el('p',g.note+(g.observed_ip?' 当前地址 '+g.observed_ip:'')+' · 仅限留存数据，覆盖不完整'));
+ if(g.projection){
+  const p=g.projection;
+  if(p.backlog!=null)parent.append(el('small','本来源待索引 '+(p.backlog_at_least?'至少 ':'')+p.backlog+' 条'));
+  if(p.action==='offline_refresh'){
+   parent.append(el('p','索引待刷新。当前结果无法核实，请勿按零条处理。','warn'));
+   const guide=el('div');
+   guide.append(el('p','由维护员在隔离的合成副本执行。刷新完成后重新查询。'),
+    el('code','python scripts/build_soc_projection.py --source-copy "$NETWORK_COPY" --output "$INDEX_PATH" --refresh'));
+   disclosure(parent,'查看离线刷新步骤',guide);
+  }else if(p.action==='restart')parent.append(el('p','上一页已失效，请重新查询。','warn'));
+ }
  if(g.known_gap)parent.append(el('p','所选时间窗存在已知采集缺口。','warn'));
  if(g.oldest_last_receipt||g.last_receipt_us)parent.append(el('p','最近接收（取各来源中最早者） '+date(g.oldest_last_receipt||g.last_receipt_us/1000)));
  if(!g.items.length)parent.append(el('div',name(g.status),'empty '+(['timeout','expired','unavailable'].includes(g.status)?'warn':'muted')));
  for(const row of g.items)displayRow(parent,g.kind,row);
  const pager=el('div',undefined,'actions pager');
- if(slot.history.length)pager.append(button('上一页',()=>{slot.active=slot.history.pop();renderGroup(slot,true)}));
+ if(slot.history.length)pager.append(button('上一页',async e=>{
+  const btn=e.currentTarget;if(btn.disabled||slot.busy)return;btn.disabled=true;
+  if(await reauthorize()&&slot.active===g){slot.active=slot.history.pop();renderGroup(slot,true)}
+  else btn.disabled=false;
+ }));
  if(slot.history.length||g.next)pager.append(el('small','第 '+(slot.history.length+1)+' 页'));
  if(g.next)pager.append(button('下一页',e=>loadNext(slot,e.currentTarget)));
  if(['timeout','expired','unavailable'].includes(g.status))pager.append(button('重新查询',()=>lookup(applied)));
@@ -158,7 +218,7 @@ async function loadNext(slot,btn){
  if(!msg){msg=el('p',undefined,'warn');msg.setAttribute('role','status');slot.node.append(msg)}
  msg.replaceChildren();
  try{
-  const data=await api('/search',{...applied,cursor:before.next},controller.signal);
+  const data=await groups({...applied,cursor:before.next},controller.signal);
   if(seq!==sequence||slot.active!==before)return;
   const [page]=data.groups;
   if(!page||page.key!==before.key||page.status!=='ok')throw new Error(name(page?.status||'expired'));
@@ -174,7 +234,7 @@ async function lookup(q){
  $('results').replaceChildren(el('p','正在检索各来源…','panel'));$('asof').textContent='';$('querySummary').textContent='';
  $('results').setAttribute('aria-busy','true');announce('正在查询保留数据…');
  try{
-  const result=await api('/search',q,controller.signal);
+  const result=await groups(q,controller.signal);
   if(seq!==sequence)return;
   applied=q;$('results').replaceChildren();$('asof').textContent='快照 · '+date(Date.now());
   if(window.matchMedia('(max-width:600px)').matches)$('advanced').open=false;
@@ -201,8 +261,10 @@ function timeline(view,left){
  for(const obs of ordered){
   const row=el('li');row.dataset.kind=obs.kind;
   line(row,el('strong',obs.kind.toUpperCase()+' · '+(obs.kind==='network'?'映射观察':name(obs.event_type))),el('time',date(millis(obs))));
-  row.append(el('small',obs.source_id+' · 接收 '+received(obs)));
-  const ref=el('div');facts(ref,[['证据编号',obs.event_id],['记录摘要',obs.record_hash],['联合案件',obs.case_id],['修订',obs.revision]]);
+  row.append(el('small',obs.source_id+(obs.kind==='http'?' · 采集 '+date(obs.collected)+' · 首次':' · ')+'接收 '+received(obs)));
+  const ref=el('div');
+  if(obs.kind==='http')httpFacts(ref,obs);
+  else facts(ref,[['证据编号',obs.event_id],['记录摘要',obs.record_hash],['联合案件',obs.case_id],['修订',obs.revision]]);
   disclosure(row,'查看证据引用',ref);list.append(row);
  }
  if(!ordered.length)box.append(el('p','本版没有可显示的证据。'));
@@ -213,7 +275,7 @@ function timeline(view,left){
   for(const change of [-1,1]){
    if(change===1)p.append(el('small',view.page+' / '+total+' 页 · 映射观察见首页'));
    if(view.page+change>=1&&view.page+change<=total)p.append(button(change<0?'上一页证据':'下一页证据',
-     ()=>openCase(view.channel,c.incident_id,null,null,c.version,view.page+change)));
+     ()=>openCase(view.channel,c.incident_id,null,null,c.version,view.page+change,'',c.export_version)));
   }
   box.append(p);
  }
@@ -231,8 +293,30 @@ function related(view,parent){
   }
   if(item.limited)box.append(el('small','只显示本联合案件前 20 条网络观察。'));
  }
- if(view.joint.status==='incomplete')box.append(el('p','候选案件或证据未全部显示。','warn'));
+ if(view.joint.status==='incomplete'){
+  const why={timeline:'保存的时间线或留存引用有缺口，请核对来源后刷新。',timeout:'查询超时，结果不完整。',
+   budget:'到达本次读取上限，结果不完整。',window:'候选案件未全部核对。'};
+  box.append(el('p',why[view.joint.reason]||'候选案件或证据未全部显示。','warn'));
+  if(view.joint.next)box.append(button('继续核对关联案件',e=>continueJoint(view,e.currentTarget),'primary'));
+  box.append(button('重新查询案件',()=>openCase('ssh',view.case.incident_id)));
+ }
  parent.append(box);
+}
+async function continueJoint(view,btn){
+ if(current!==view||btn.disabled)return;
+ const seq=sequence,c=view.case;btn.disabled=true;
+ try{
+  const next=await api('/case',{incident_id:c.incident_id,version:c.version,joint_cursor:view.joint.next},controller.signal);
+  if(seq!==sequence||current!==view)return;
+  if(next.case.incident_id!==c.incident_id||next.case.version!==c.version)throw new Error(name('evidence_changed'));
+  next.joint.items=[...view.joint.items,...next.joint.items];
+  current=next;renderCase(next,null);
+  const target=$('related');target.tabIndex=-1;target.focus();target.scrollIntoView({block:'start'});
+  announce(next.joint.next?'本次核对结束，可继续读取。':'已读取该快照中可核对的关联案件。');
+ }catch(e){
+  if(seq!==sequence)return;
+  current=null;$('record').replaceChildren(el('p',error(e),'warn'),button('重新查询案件',()=>openCase('ssh',c.incident_id)));
+ }
 }
 function explainAI(view,right,selected){
  const ai=view.ai;if(!ai)return;
@@ -270,9 +354,38 @@ function explainAI(view,right,selected){
  }
  right.append(box);
 }
+function httpExport(view,box){
+ const form=el('form'),proof=el('input'),label=el('label','再次输入当前账号密码以导出本版摘要');
+ proof.type='password';proof.id='httpProof';proof.autocomplete='current-password';proof.required=true;proof.maxLength=256;
+ const submit=el('button','导出脱敏摘要','primary');submit.type='submit';
+ const msg=el('p');msg.setAttribute('role','status');
+ label.append(proof);form.append(label,submit,msg);box.append(form);
+ form.addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(current!==view||submit.disabled)return;
+  const seq=sequence,body=JSON.stringify({incident_id:view.case.incident_id,version:view.case.export_version,passphrase:proof.value});
+  proof.value='';submit.disabled=true;msg.textContent='正在核对授权与证据…';
+  try{
+   const response=await fetch('/api/team/http/export',{method:'POST',cache:'no-store',credentials:'same-origin',
+    headers:{'Content-Type':'application/json','X-RiskOps-CSRF':context.csrf},body,signal:controller.signal});
+   const data=await response.json();
+   if(current!==view||seq!==sequence)return;
+   if(!response.ok)throw new Error(name(data.code||'unavailable'));
+   if(data.export_version!==view.case.export_version)throw new Error(name('evidence_changed'));
+   const a=el('a','下载摘要'),url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+   a.href=url;a.download='http-evidence.json';box.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+   msg.textContent='已记录本次导出，请核对下载的文件。';
+  }catch(e){if(current===view)msg.textContent=error(e)}
+  finally{submit.disabled=false}
+ });
+}
 function reviewPanel(view,parent){
  const c=view.case,box=panel('人工复核','decisions');
- if(view.channel!=='ssh'){box.append(el('p','本页仅查看 HTTP 案件版本与证据。'));parent.append(box);return}
+ if(view.channel!=='ssh'){
+  box.append(el('p','仅查看登记服务的 HTTP 案件。连接对端可能是代理，不能据此确认身份。'));
+  if(context.http_export&&c.export_version)httpExport(view,box);
+  parent.append(box);return;
+ }
  const key=c.incident_id+'/'+c.version;
  if(view.review_allowed){
   const form=el('form');form.id='review';
@@ -361,13 +474,13 @@ function renderCase(view,job){
  }
  hero.append(jump);title.focus({preventScroll:true});window.scrollTo(0,0);
 }
-async function openCase(channel,id,control=null,job=null,version=null,page=1,msg=''){
+async function openCase(channel,id,control=null,job=null,version=null,page=1,msg='',http_snapshot=undefined){
  const seq=next();current=null;
  if(control)lastControl=control;
  show($('explore'),false);show($('inspection'),true);
  $('record').replaceChildren(el('p','正在核对证据与版本…','panel'));$('back').focus();announce('正在读取案件…');
  try{
-  const view=await api('/case',{channel,incident_id:id,version,page},controller.signal);
+  const view=await api('/case',{channel,incident_id:id,version,page,http_snapshot},controller.signal);
   if(seq!==sequence)return;
   if(view.channel!==channel||view.requested_id!==id||!view.case?.incident_id)throw new Error('案件编号无法核实。');
   current=view;renderCase(view,job);announce(msg||'已读取案件。此页不会提交模型任务。');
@@ -377,9 +490,11 @@ async function openCase(channel,id,control=null,job=null,version=null,page=1,msg
   announce('未能打开案件，请重试或返回列表。',true);
  }
 }
-function back(){
+async function back(){
  if($('inspection').hidden)return;
- next();current=null;$('record').replaceChildren();show($('inspection'),false);show($('explore'),true);$('run').disabled=false;
+ next();current=null;$('record').replaceChildren();
+ if(!await reauthorize())return;
+ show($('inspection'),false);show($('explore'),true);$('run').disabled=false;
  if(!applied)lookup(filters());else announce('已返回原查询快照，重新查询可获取最新记录。');
  if(lastControl?.isConnected)lastControl.focus();else $('heading').focus();
  lastControl=null;
@@ -394,6 +509,10 @@ async function init(){
    channel.onmessage=()=>location.replace('/');
   }
   $('operator').textContent=data.actor;$('scope').textContent='可见来源 '+data.sources.length+' 个';
+  if(data.http_timeline&&data.sources.some(s=>s.channel==='http')){
+   option($('channel'),'HTTP 观察','http_events');
+   $('coverageNote').textContent='选择 HTTP 观察按发生时间核对采集、首次接收和批次。连接对端可能是代理。地址与端口不能证明访问成功。';
+  }
   for(const s of data.sources)option($('source'),s.channel.toUpperCase()+' / '+s.id,s.key);
   for(const n of new Set(data.sources.map(s=>s.node)))option($('node'),n,n);
   for(const name of new Set(data.sources.flatMap(s=>s.services)))option($('service'),name,name);

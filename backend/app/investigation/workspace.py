@@ -54,7 +54,7 @@ RiskOps <span class="muted">/</span> <strong>调查台</strong></div>
 <aside><section class="panel"><h2>最近 SSH 分析</h2><p>打开任务对应的告警和依据。</p><div id="recent"></div></section>
 <section class="panel"><h2>分析状态</h2><div id="aiStatus"></div></section>
 <section class="panel muted"><h2>覆盖范围</h2><p>仅查询保留数据。缺口、过期或延迟会限制结果，无匹配不能排除活动。</p>
-<p>HTTP 仅支持已分析案件，原始请求未接入。网络地址与端口不能单独证明访问成功。</p></section></aside>
+<p id="coverageNote">HTTP 显示已分析案件。网络地址与端口不能单独证明访问成功。</p></section></aside>
 </div></div>
 <div id="inspection" hidden>
 <div class="line trail"><button id="back" type="button">← 返回列表</button><small>可按 Esc 返回</small></div>

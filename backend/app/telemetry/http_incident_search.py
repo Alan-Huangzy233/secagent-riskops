@@ -13,6 +13,7 @@ import re
 import sqlite3
 import time
 
+from . import http_incidents
 from .http_incidents import stamp
 
 MAX_PEER_CASES = 10_000
@@ -81,7 +82,81 @@ def _decode(row):
     return payload
 
 
-def search_cases(store, *, ip, source_id=None, service_id=None, focus="all", page=1, limit=50):
+def public_case(payload):
+    """Return just the documented HTTP case and fixed rule vocabulary.
+
+    Never forward arbitrary nested collector, assessment or revision content.
+    """
+    count = payload["evidence_count"]
+    if (
+        type(count) is not int or not 0 <= count <= 10_000
+        or type(payload["active"]) is not bool or type(payload["stale"]) is not bool
+        or type(payload["revision"]) is not int or payload["revision"] < 1
+        or payload["protocol"] != "http"
+        or payload["correlation_version"] != http_incidents.CORRELATION_VERSION
+        or payload["coverage"] not in ("complete", "expired_context", "context_limit")
+        or not re.fullmatch("[0-9a-f]{64}", payload["evidence_sha256"])
+        or any(not _ID.fullmatch(payload[k]) for k in ("incident_id", "source_id", "service_id"))
+        or payload["client_ip"] != canonical_ip(payload["client_ip"])
+        or not isinstance(payload["rules"], list)
+        or len(payload["rules"]) > len(http_incidents.RULES)
+    ):
+        raise HttpIncidentSearchUnavailable()
+    times = ("first_seen", "last_seen", "updated_at", "window_start", "window_end")
+    for key in times:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{6})?Z", payload[key]):
+            raise HttpIncidentSearchUnavailable()
+    rules = []
+    for rule in payload["rules"]:
+        rid = rule["rule_id"]
+        if (rid not in http_incidents.RULES or type(rule["rule_version"]) is not int
+                or type(rule["window_seconds"]) is not int or type(rule["evidence_count"]) is not int
+                or not 0 < rule["evidence_count"] <= count):
+            raise HttpIncidentSearchUnavailable()
+        rules.append(dict(rule_id=rid, rule_version=rule["rule_version"],
+                          window_seconds=rule["window_seconds"], evidence_count=rule["evidence_count"],
+                          label=http_incidents.RULES[rid][1]))
+    assessment = http_incidents.assessment([r["rule_id"] for r in rules], range(count))
+    if (any(assessment[k] != payload["assessment"][k] for k in ("score", "surfaced", "version"))
+            or bool(count) != payload["active"] or bool(rules) != payload["active"]):
+        raise HttpIncidentSearchUnavailable()
+    data = {k: payload[k] for k in (
+        "incident_id", "source_id", "service_id", "client_ip", "protocol", "revision", "coverage",
+        "correlation_version", "active", "stale", "evidence_count", "evidence_sha256", *times,
+    )}
+    data.update(title="HTTP 请求异常" if payload["active"] else "HTTP 模式已撤回",
+                rules=rules, assessment=assessment)
+    return data
+
+
+def peer_candidates(db, peer, enrolled=None, *, high=None):
+    """One aggregate bound over all visible pairs, before time and focus.
+
+    Pin the compound index for both counting and paging. Otherwise the
+    optimizer may choose the peer-only ordering and scan unrelated streams.
+    Read-only pre-upgrade archives keep the old index and VM deadline.
+    """
+    table = "http_incidents INDEXED BY http_incidents_peer"
+    where, params = ["client_ip=?"], [peer]
+    if enrolled is not None:
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='http_incidents_peer_stream'"
+        ).fetchone():
+            table = "http_incidents INDEXED BY http_incidents_peer_stream"
+        scope, args = http_incidents.enrollment(enrolled)
+        where.append(scope)
+        params.extend(args)
+    if high is not None:
+        where.append("seq<=?")
+        params.append(high)
+    count = db.execute(
+        f"SELECT count(*) FROM (SELECT 1 FROM {table} WHERE " + " AND ".join(where) + " LIMIT ?)",
+        (*params, MAX_PEER_CASES + 1),
+    ).fetchone()[0]
+    return table, count
+
+
+def search_cases(store, *, ip, source_id=None, service_id=None, focus="all", page=1, limit=50, enrolled=None):
     query = _scope(ip, source_id, service_id, focus, page, limit)
     started = time.monotonic()
     steps = 0
@@ -95,6 +170,10 @@ def search_cases(store, *, ip, source_id=None, service_id=None, focus="all", pag
         return int(steps > MAX_VM_STEPS or expired())
 
     where, params = ["client_ip=?"], [query["ip"]]
+    if enrolled is not None:
+        scope, args = http_incidents.enrollment(enrolled)
+        where.append(scope)
+        params.extend(args)
     for field in ("source_id", "service_id"):
         if query[field] is not None:
             where.append(field + "=?")
@@ -106,7 +185,6 @@ def search_cases(store, *, ip, source_id=None, service_id=None, focus="all", pag
     elif focus == "retracted":
         where.append("active=0")
     clause = " AND ".join(where)
-    table = "http_incidents INDEXED BY http_incidents_peer"
     try:
         # Opening a missing database must not create one or run migrations.
         uri = Path(store.path).resolve().as_uri() + "?mode=ro"
@@ -118,8 +196,7 @@ def search_cases(store, *, ip, source_id=None, service_id=None, focus="all", pag
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
             # Bound even selective service/focus searches for a very hot peer.
-            candidates = db.execute("SELECT count(*) FROM (SELECT 1 FROM " + table +
-                                    " WHERE client_ip=? LIMIT ?)", (query["ip"], MAX_PEER_CASES + 1)).fetchone()[0]
+            table, candidates = peer_candidates(db, query["ip"], enrolled)
             if candidates > MAX_PEER_CASES or expired():
                 raise HttpIncidentSearchUnavailable()
             total = db.execute("SELECT count(*) FROM " + table + " WHERE " + clause, params).fetchone()[0]
