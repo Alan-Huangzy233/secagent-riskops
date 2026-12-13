@@ -42,7 +42,15 @@ class WriteWindow:
     def preflight(path: str) -> None:
         # Avoid running migrations through a hard link. SQLite's WAL and SHM
         # are named after the file, so two names can refer to different logs.
-        _identity(path, creating=True)
+        initial = _identity(path, creating=True)
+        for suffix in ("-wal", "-shm"):
+            side = _identity(path + suffix, creating=True)
+            if (
+                initial is None
+                and side is not None
+                and _identity(path, creating=True) is None
+            ):
+                raise sqlite3.OperationalError("orphaned batch database companion")
 
     def __init__(self, path: str):
         self._owner = os.getpid()
@@ -67,6 +75,12 @@ class WriteWindow:
             # Exhaust even a one-row query. An outstanding read would pin a
             # snapshot and prevent recycling the WAL during continuous writes.
             db.execute("SELECT 1 FROM sources LIMIT 1").fetchall()
+            # The idle handle keeps both native WAL companions open. A
+            # checkpoint may truncate them, but replacing or moving one is
+            # unsafe even when the main file still has its original identity.
+            self._companions = tuple(
+                (path + suffix, _identity(path + suffix)) for suffix in ("-wal", "-shm")
+            )
             self.check_file(path)
             self._finish = weakref.finalize(self, _release, self._owner, db)
         except BaseException:
@@ -76,6 +90,9 @@ class WriteWindow:
     def check_file(self, path: str) -> None:
         if path != self._path or _identity(path) != self._file:
             raise sqlite3.OperationalError("batch database file changed")
+        for name, identity in self._companions:
+            if _identity(name) != identity:
+                raise sqlite3.OperationalError("batch database companion changed")
 
     def _check_process(self):
         # Do not acquire an inherited lock. A child must open its own store.

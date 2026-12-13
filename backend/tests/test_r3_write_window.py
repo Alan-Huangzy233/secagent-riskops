@@ -349,3 +349,101 @@ def test_new_alias_during_write_never_returns_a_positive_ack(
             for table in ("events", "event_receipts", "batches"):
                 assert db.execute("SELECT count(*) FROM " + table).fetchone()[0] == 1
             assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm"])
+@pytest.mark.parametrize("kind", ["orphan", "hardlink", "symlink", "directory"])
+def test_preflight_rejects_unsafe_companions_before_creation(tmp_path, suffix, kind):
+    path = tmp_path / "db.sqlite"
+    side = tmp_path / (path.name + suffix)
+    other = tmp_path / "unexpected"
+    if kind == "orphan":
+        side.write_bytes(b"fixture")
+    elif kind == "directory":
+        side.mkdir()
+    else:
+        other.write_bytes(b"fixture")
+        if kind == "hardlink":
+            os.link(other, side)
+        else:
+            side.symlink_to(other)
+    with pytest.raises(sqlite3.OperationalError, match="orphaned|single batch"):
+        TelemetryStore(path, batch_writes=True)
+    assert not path.exists()
+    assert side.is_dir() if kind == "directory" else side.read_bytes() == b"fixture"
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm"])
+@pytest.mark.parametrize("point", ["open", "before", "after"])
+def test_companion_identity_is_part_of_the_ack_boundary(
+    tmp_path, monkeypatch, suffix, point
+):
+    path = tmp_path / "db.sqlite"
+    alias = tmp_path / "held"
+    side = tmp_path / (path.name + suffix)
+    original = sqlite3.connect
+
+    def alias_now():
+        os.link(side, alias)
+
+    class PostCommit(sqlite3.Connection):
+        def commit(self):
+            super().commit()
+            alias_now()
+
+    def connect(*args, **kwargs):
+        kwargs["factory"] = PostCommit
+        return original(*args, **kwargs)
+
+    with TelemetryStore(path, batch_writes=True) as store:
+        assert side.is_file()
+        cleanup = store._cleanup
+
+        def prepare(*args, **kwargs):
+            result = cleanup(*args, **kwargs)
+            alias_now()
+            return result
+
+        with monkeypatch.context() as hooks:
+            if point == "before":
+                hooks.setattr(store, "_cleanup", prepare)
+            elif point == "after":
+                hooks.setattr(sqlite3, "connect", connect)
+            else:
+                alias_now()
+            with pytest.raises(sqlite3.OperationalError, match="single batch"):
+                _send(store, "failure")
+
+        assert alias.samefile(side)
+        assert not store.healthcheck()
+        alias.unlink()
+        assert store.healthcheck()
+        current = store.get_source("east")
+        if point == "after":
+            assert current["accepted_total"] == 20
+        else:
+            assert current is None
+        assert source_totals.verify(store)["differing_groups"] == 0
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm"])
+def test_companion_replacement_before_connect_is_refused(tmp_path, suffix):
+    path = tmp_path / "new.sqlite"
+    side = tmp_path / (path.name + suffix)
+    hold = tmp_path / "held"
+    with TelemetryStore(path, batch_writes=True) as writer:
+        assert _send(writer, "first")["accepted"] == 20
+        side.rename(hold)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="unavailable"):
+                _send(writer, "missing")
+            assert not side.exists()
+            side.touch()
+            with pytest.raises(sqlite3.OperationalError, match="companion changed"):
+                _send(writer, "replaced")
+            assert side.stat().st_size == 0
+        finally:
+            hold.replace(side)
+        assert writer.get_source("east")["accepted_total"] == 20
+        assert _send(writer, "last")["accepted"] == 20
+        assert source_totals.verify(writer)["differing_groups"] == 0
