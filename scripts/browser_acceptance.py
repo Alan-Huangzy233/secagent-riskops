@@ -104,6 +104,13 @@ PLANNING = [
         )
         for width in (1440, 390, 320)
     ),
+    *(
+        (
+            "test_r3_assist_browser",
+            f"test_assistance_is_read_only_and_expires_by_slot[{width}]",
+        )
+        for width in (1440, 390, 320)
+    ),
 ]
 ALL_CASES = REQUIRED + ADDITIONAL + PLANNING
 VERSION = """

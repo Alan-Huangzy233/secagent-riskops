@@ -30,7 +30,16 @@ STYLE = """
 #todayAgenda{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;align-content:start}
 #todayAgenda h3{font-size:14px;color:var(--muted);grid-column:1/-1}
 #todayOption{margin-top:12px;background:#102c30;border:1px solid #2c6768;border-radius:9px}
-#todayOption summary{line-height:1.7;cursor:pointer;color:var(--signal)}
+#todayOption summary,#assistToday summary{line-height:1.7;cursor:pointer;color:var(--signal)}
+#assistToday{margin-top:12px;background:#0d2432;border:1px solid #315565;border-radius:9px}
+#assistToday label{margin:0;font-size:14px}#assistToday select{min-height:44px;width:auto}
+#assistToday .line{justify-content:start;align-items:center;gap:12px;flex-wrap:wrap}
+#assistToday .helpNumbers,#assistToday .helpSlots{display:flex;flex-wrap:wrap;gap:8px}
+#assistToday .helpNumbers div{flex:1;padding:8px 6px;background:#122e40;border-radius:7px;margin-top:10px}
+#assistToday .helpNumbers strong{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+#assistToday .helpNumbers span{color:#bfd0df;font-size:13px}
+#assistToday .helpSlots button{min-height:44px;font-variant-numeric:tabular-nums;text-align:left}
+#assistToday .helpSlots button:hover{background:#194054}
 #todayOption .optionSlots{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,184px),1fr))}
 #todayAgenda button,#todayOption button{text-align:left;font-size:14px;padding:7px 11px;background:#112d37;border-color:#366069}
 #todayAgenda button:hover,#todayOption button:hover{background:#18414b;border-color:var(--signal)}
@@ -85,6 +94,9 @@ PANEL = """
 接班或借调仍需人工核实权限和可用时间，页面不会通知其他人。</p>
 <p>若今日完整时段都在这一页，另试算能否通过换序减少超时。仅允许把仍能按时完成的案件推迟一个时段，
 让原来预计越限的案件赶在截止前完成。时限未知或最快开工仍无法赶上的案件不移动。有改善且仍来得及开工时才显示对照。</p>
+<p>协助试算只在排程首页提供。假设另有一位符合全部条件的同事今天能多处理 1 至 4 件尚未认领的案件。
+双方各自按原顺序处理，先选能多挽回案件的方案，再比较总等待和提前开工的件数。
+只显示还能改善结果的名额档位。定位按钮只带你回到原列表。协助试算和换序对照分别计算。</p>
 <p>到达截止时刻即提示风险。时限未知的案件仍逐项排入。此处只估算当前待办，未计新到案件、休息或其他工作。
 不会认领案件、修改实际班表或替你作出决定。完成操作后请按实际余量重新估算。</p>
 </details></section>

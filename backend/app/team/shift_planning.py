@@ -13,7 +13,7 @@ from pydantic import Field
 
 from ..investigation import review_calendar as cal
 from ..investigation.access import digest
-from . import day_exchange
+from . import assist_today, day_exchange
 from .base import require
 from .identity import Command
 from .shift_schema import Filter
@@ -207,6 +207,18 @@ def project(items, counts, scope, cmd, nav, now, *, guided):
         gap["target_page"] = page(gap["target_rank"] - 1)
     else:
         gap["target_page"] = None
+    help_today = []
+    if not offset:
+        claimable = {
+            key
+            for key, item in tasks.items()
+            if item["status"] == "unclaimed" and "claim" in item["actions"]
+        }
+        help_today = assist_today.compare(schedule, claimable, as_of, now)
+        for scenario in help_today:
+            for slot in scenario["slots"]:
+                slot["page"] = page(slot["rank"] - 1)
+
     end = offset + cmd.limit
     return dict(
         as_of=as_of,
@@ -241,6 +253,7 @@ def project(items, counts, scope, cmd, nav, now, *, guided):
                 else None
             ),
             shortfall=gap,
+            help_today=help_today,
             earlier=earlier,
             newly_in_time=saved,
             finish=schedule[-1].finish if schedule else None,

@@ -104,6 +104,30 @@ def run(display=lambda *args: None, *, include_previous=False):
                 and no_capacity["projection"]["shortfall"]["missing"] == 24
                 and held[0]["estimate"]["start"] == (today + 1) * 86400 + 21600
             )
+            options = no_capacity["projection"]["help_today"]
+            gains = [choice["saved"] for choice in options]
+            require(gains == [1, 2, 3, 3])
+            pair = options[1]
+            require(pair["extra"] == pair["today"] == 2 and pair["earlier"] >= 2)
+            for slot in pair["slots"]:
+                page = alice.post(
+                    "shifts/plan",
+                    dict(day_utc=today, remaining_today=0, cursor=slot["page"]),
+                )
+                original = next(
+                    r
+                    for r in page["items"]
+                    if r["estimate"].get("rank") == slot["rank"]
+                )
+                require(
+                    original["status"] == "unclaimed"
+                    and "claim" in original["actions"]
+                    and original["estimate"]["start"] > slot["start"]
+                )
+            display(
+                "assistance",
+                "本人今天没有余量时，假设合格同事另有 1 至 4 个名额，预计分别可挽回 1、2、3、3 件。定位两件未认领案件，未分派。",
+            )
             subset, scoped = plan(limited, today, 2)
             require(
                 subset["counts"]["all"] == 14
@@ -170,6 +194,7 @@ def run(display=lambda *args: None, *, include_previous=False):
         eligible=summary["eligible"],
         feasible_deadlines=gap["considered"],
         missing_personal_slots=gap["missing"],
+        timely_with_assistance_from_zero=gains,
         today=summary["today"],
         newly_in_time=summary["newly_in_time"],
         categories=summary["categories"],
