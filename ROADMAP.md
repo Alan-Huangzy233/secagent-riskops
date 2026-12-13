@@ -2,6 +2,21 @@
 
 GitHub tracking index: [#170](https://github.com/Alan-Huangzy233/secagent-riskops/issues/170).
 
+## Review capacity and collector latency
+
+- The [isolated shift desk](docs/r3-review.md) estimates personal capacity,
+  the minimum deadline shortfall and optional same-day assistance. Allocation
+  and independent review remain manual. Validate actual review times, staffing
+  and scope before treating [synthetic schedules](docs/r3-queues.md) as a plan.
+- The [opt-in batch writer](docs/r3-writes.md) keeps a bounded connection
+  open to reduce repeated close costs. Compare the original fixed reference,
+  then the previous default and batch writers with opening and final drain
+  included. Evaluate both isolated restarts and long-lived collectors. Confirm
+  actual write tails, concurrent reads, storage headroom and recovery on
+  representative hardware before any operational change.
+- Keep service deployment, real-source validation, identity provisioning,
+  independent audit custody and live automation as separate decisions.
+
 ## Local candidate reviewed 2026-12-12
 
 The [candidate record](docs/release-candidate.md) tracks the five offline

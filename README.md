@@ -6,6 +6,27 @@
 
 **Why:** small security teams drown in duplicate, low-value alerts. Aggressive grouping cuts the noise but can hide an attack, and most tools never say how often that happens.
 
+## Review load and write latency
+
+Run the combined synthetic exercise from a Python 3.12 development environment.
+
+```bash
+python -IB scripts/r3_demo.py --include-r2
+```
+
+The [personal schedule / 个人复核演练](docs/r3-review.md) follows a case
+across pages, estimates the shortfall before upcoming deadlines and checks
+manual handoff and independent review. Every case stays visible within its
+authorized scope. Compare [queue pressure and coverage](docs/r3-queues.md)
+using the same decisions and arrival times. Added coverage and actual service
+time are measured separately.
+
+The [optional batch writer and recovery guide](docs/r3-writes.md) explains
+the SQLite connection lifetime, safe cutback and how to reproduce the original
+paired comparison and the additional unprobed measurements. The batch writer
+and review planning both default off. These commands use disposable local
+fixtures and require no provider credentials.
+
 ## Offline shift exercise
 
 With Python 3.12 and the development dependencies installed, run
