@@ -2,6 +2,31 @@
 
 GitHub tracking index: [#170](https://github.com/Alan-Huangzy233/secagent-riskops/issues/170).
 
+## Review capacity and collector latency
+
+- The [isolated shift desk](docs/r3-review.md) estimates personal capacity,
+  the minimum deadline shortfall and optional same-day assistance. Allocation
+  and independent review remain manual. Validate actual review times, staffing
+  and scope before treating [synthetic schedules](docs/r3-queues.md) as a plan.
+- The [opt-in batch writer](docs/r3-writes.md) keeps a bounded connection
+  open to reduce repeated close costs. Compare the original fixed reference,
+  then the previous default and batch writers with opening and final drain
+  included. Evaluate both isolated restarts and long-lived collectors. Confirm
+  actual write tails, concurrent reads, storage headroom and recovery on
+  representative hardware before any operational change.
+- Keep service deployment, real-source validation, identity provisioning,
+  independent audit custody and live automation as separate decisions.
+
+## Local candidate reviewed 2026-12-12
+
+The [candidate record](docs/release-candidate.md) tracks the five offline
+increments and the remaining release decisions. The next operational gates are
+controlled collector measurements, representative source and retention checks,
+and independent cost and label review. Retain the existing single-operator
+pilot until the separate [team exercise](docs/team-collaboration.md) has its
+own identity, key management, recovery and production review. A second person
+may approve a synthetic label change. No automatic response is enabled.
+
 ## Current focus: production triage and detection coverage
 
 The maintainer has paused further demo work and moved development to the
@@ -9,9 +34,9 @@ independent telemetry pilot. Collection integrity, durable incident scoring,
 console notifications and UTC daily briefings are implemented. Current position:
 
 - The labelled three-model comparison and persistent AI jobs, budgets and
-  evidence validation are implemented. A bounded manual-trigger pilot is in
-  use in the maintained deployment; broader validation and automatic analysis
-  remain separate gates.
+  evidence validation are implemented. [Opt-in monitoring](./docs/ai-monitoring.md)
+  can schedule aggregate traffic summaries and bounded SSH case review.
+  Production accuracy still requires labelled measurement.
 - Expand detection in order: Web, network, then Linux host behavior. HTTP
   parser/rules and opt-in durable collection, continuous cases, scoring and
   console notifications are implemented ([guide](./docs/http-ingestion.md)).
@@ -30,8 +55,8 @@ console notifications and UTC daily briefings are implemented. Current position:
   Visible SSH alert/log filters and network-to-SSH pivots are deployed and checked
   on desktop/mobile, including protected-address search and exact-IP paging.
   [HTTP incident lookup](./docs/http-search.md) adds exact connection-IP filtering
-  with source/service scope; raw HTTP logs and grouped cross-type results remain
-  separate increments in #146.
+  with source/service scope. The offline [grouped investigation](docs/investigation.md)
+  adds cross-type results. Raw HTTP log search remains open in #146.
 - **SSH + network joint cases** ([#147](https://github.com/Alan-Huangzy233/secagent-riskops/issues/147)).
   The [offline evidence foundation](./docs/joint-evidence.md) defines explicit
   asset ownership, typed evidence, bounded time association and reproducible
@@ -47,7 +72,8 @@ console notifications and UTC daily briefings are implemented. Current position:
   manual joint AI review ([#148](https://github.com/Alan-Huangzy233/secagent-riskops/issues/148)) follows separately.
   [Scoped network log lookup](./docs/network-search.md) adds exact source-IP search
   within one configured network source and a bounded time range, with a separate
-  raw-log console view. All-source, HTTP and grouped cross-type lookup remain in #146.
+  raw-log console view. The candidate can query multiple authorized sources
+  with per-group coverage and expiry. Production search budgets still need acceptance.
   The joint AI review's [offline evidence contract](./docs/joint-ai-contract.md) defines bounded
   aliased dossiers and revision-bound advisory checks. A saved-case adapter and
   local console preview now expose versioned summaries with explicit freshness
@@ -69,13 +95,15 @@ console notifications and UTC daily briefings are implemented. Current position:
   history/recovery. Outgoing-field approval, live provider qualification,
   explanation review and explicit pilot approval remain before live joint use.
   The optional workflow remains disabled by default.
-- Linux #121 retains the Web → network → Linux detection order; source inventory
+- [Defensive replay](docs/defensive-quality.md) adds frozen development and
+  held-out families, an opt-in review queue and synthetic Linux evidence.
+  Linux #121 retains the Web → network → Linux detection order. Source inventory
   can proceed alongside search/correlation. A missing business website or pending
   AI permission does not block already-authorized source engineering. Broader
   network rules ([#151](https://github.com/Alan-Huangzy233/secagent-riskops/issues/151)) need verified fields and benign examples.
 - Automatic analysis ([#149](https://github.com/Alan-Huangzy233/secagent-riskops/issues/149)) and controlled automatic
-  response ([#150](https://github.com/Alan-Huangzy233/secagent-riskops/issues/150)) are separate later gates. Existing AI
-  advice and operator-confirmed blocking do not constitute unattended enforcement.
+  response ([#150](https://github.com/Alan-Huangzy233/secagent-riskops/issues/150)) have separate approval gates. The optional local policy
+  can close authorized low-risk SSH incidents. Network enforcement remains manual.
 
 The complete [known-work inventory](./docs/backlog.md) links every remaining
 product/operations direction to an issue, including deferred recovery, GRC,
@@ -83,9 +111,20 @@ knowledge, authorized validation and finding-derived training labs. Historical
 narrowed demo issues stay closed; their production follow-ups carry explicit
 acceptance boundaries.
 Acceptance criteria and active issues are in the
-[production plan](./docs/production-plan.md). AI advice does not change incident
-disposition or execute actions. Implementation and deployment remain separate,
+[production plan](./docs/production-plan.md). Aggregate and joint AI advice is advisory.
+The opt-in SSH policy records reversible dispositions. Implementation and deployment remain separate,
 with maintainer review before merge and release.
+
+### SOC operator workflow
+
+- Use the [traffic map](docs/traffic-map.md) to compare observation counts by
+  monitored node, time and protocol. Keep unknown locations, collection gaps
+  and sampling limits visible. Derive locations locally.
+- Evaluate [protocol identification](docs/soc-protocols.md) against labelled
+  records on every change. Keep transport evidence separate from port hints.
+- Plan optional [FOFA asset context](docs/fofa-plan.md) under external
+  intelligence. Begin with offline fixtures and an ownership check. A live
+  connector needs separate review of the data sent to the provider.
 
 ## Demo baseline: `v0.3.0-demo` — further work paused
 
@@ -335,6 +374,7 @@ Deliverables:
 - Extracted Entity schema
 - Knowledge Candidate schema
 - NVD and CISA KEV connector skeletons
+- [FOFA context for verified, organization-owned assets](docs/fofa-plan.md)
 - EPSS enrichment design
 - ATT&CK enrichment design
 - Crawler safety and governance policy

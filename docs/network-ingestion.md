@@ -98,7 +98,8 @@ The optional live API `network_ingest` object contains:
 | `database_path` | Absolute persistent path, separate from SSH and HTTP databases. Foreign tables or an unsupported schema version are refused. |
 | `sources` | One to 16 sources, each with `id`, `hostname`, a private token's `token_sha256`, and one to 16 `profiles`. |
 | `retention_days` | Default 14; normalized event retention uses server receipt time. |
-| `max_receipts`, `max_batches` | Default 100,000 event identities and 10,000 batch receipts, across all sources. |
+| `max_receipts` | Default 100,000. Accepts integers from 1 to 10,000,000 inclusive. Caps both durable identities and retained events across all sources. |
+| `max_batches` | Default 10,000. Accepts integers from 1 to 1,000,000 inclusive across all sources. |
 | `max_storage_bytes` | Default 256 MiB for database/WAL/SHM accounting, with a conservative internal page limit and reserve. |
 
 Keep older enrolled profile revisions while their pending batches may replay.
@@ -196,6 +197,24 @@ writes. Rejected raw lines are never stored. This intentionally avoids unsafe
 receipt pruning; replay horizons, safe compaction and long-term activation need
 follow-up work. A 14-day event setting does not promise that receipt capacity
 will last 14 days.
+
+The network console reads the existing `GET /api/network/status` response.
+Expand **防火墙日志容量** to see usage and remaining headroom for retained events,
+deduplication receipts, batch receipts, database pages and the combined
+SQLite files. Each quota is independent. The page ceiling reserves space
+for WAL and SHM, so it can stop growth even with file bytes still available.
+These values describe configured limits. Check filesystem space separately.
+
+At 70% usage the summary names the affected resources and their remaining
+capacity, matching the worker's notification threshold. It also distinguishes
+exhausted limits and missing metrics. A failed status refresh clears the
+capacity panel. For incomplete coverage, check the latest source reports and
+the historical coverage detail even after collection resumes.
+
+Both row caps require JSON integers. Booleans, strings and fractional values
+are rejected. Raising these ceilings leaves the file budget and retention
+unchanged. If an explicit value exceeds the old application limit, verify that
+the rollback release accepts it before switching releases.
 
 Counts, limits, file/page usage and exhausted capacities are exposed in status.
 Quota failures roll back the batch and checkpoint; already committed identical

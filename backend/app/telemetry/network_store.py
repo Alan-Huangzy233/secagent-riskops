@@ -8,20 +8,24 @@ from __future__ import annotations
 from contextlib import contextmanager
 from functools import lru_cache
 import json
+import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import time
 
 from .network_parse import SourceProfile
 from .network_protocol import encode, fingerprint, validate_batch
-from . import network_incidents
+from . import network_coverage, network_incidents, network_totals
 
 
 SCHEMA_VERSION = 2
 APPLICATION_ID = 0x4E455431
 MAX_PAGE_LIMIT = 200
+_SLOW_TRANSACTION_SECONDS = 2
+logger = logging.getLogger(__name__)
 RETENTION_BATCH = 1000
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _TABLE_COLUMNS = {
@@ -109,6 +113,31 @@ def _expected_schema_sql(version):
         return _schema_sql(db)
     finally:
         db.close()
+
+
+@contextmanager
+def _ingest_clock():
+    """Local timing only. A WAL checkpoint wait is distinct from BEGIN IMMEDIATE."""
+    at = started = time.monotonic()
+    phases = dict(open=0., checkpoint=0., wait=0., work=0., commit=0., finish=0.)
+    phase = "open"
+    outcome = "failed"
+
+    def advance(next_phase):
+        nonlocal at, phase
+        now = time.monotonic()
+        phases[phase] += now - at
+        at, phase = now, next_phase
+
+    try:
+        yield advance
+        outcome = "ok"
+    finally:
+        advance("finish")
+        if at - started >= _SLOW_TRANSACTION_SECONDS:
+            logger.warning("network_db_slow operation=ingest outcome=%s open_ms=%d checkpoint_ms=%d "
+                           "wait_ms=%d work_ms=%d commit_ms=%d finish_ms=%d",
+                           outcome, *(int(value * 1000) for value in phases.values()))
 
 
 class NetworkStore:
@@ -288,15 +317,18 @@ class NetworkStore:
         now = _now_us() if now_us is None else now_us
         if type(now) is not int or not 0 <= now <= 253402300799999999:
             raise NetworkStoreError("invalid_network_receive_time")
-        with self.connection() as db:
+        with _ingest_clock() as advance, self.connection() as db:
             replay = self._replay(db, batch, payload_hash)
             if replay is not None:
                 return replay
             if batch["collected_at_us"] > now + 300_000_000:
                 raise NetworkStoreError("network_collection_time_in_future")
+            advance("checkpoint")
             self._checkpoint(db)
             self._page_limit(db)
+            advance("wait")
             db.execute("BEGIN IMMEDIATE")
+            advance("work")
             # A concurrent delivery may have committed while this caller waited.
             replay = self._replay(db, batch, payload_hash)
             if replay is not None:
@@ -362,6 +394,8 @@ class NetworkStore:
             response_json = _json(response)
             db.execute("INSERT INTO network_batches(source_id,batch_id,payload_hash,received_at_us,response_json) "
                        "VALUES(?,?,?,?,?)", (batch["source_id"], batch["batch_id"], payload_hash, now, response_json))
+            network_coverage.append(db, response)
+            network_totals.append(db, response)
             db.execute("INSERT INTO network_sources VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET "
                        "profile_revision=excluded.profile_revision,checkpoint=excluded.checkpoint,"
                        "received_at_us=excluded.received_at_us,accepted_total=accepted_total+excluded.accepted_total,"
@@ -369,7 +403,9 @@ class NetworkStore:
                        "last_report_json=excluded.last_report_json",
                        (batch["source_id"], batch["profile_revision"], batch["cursor_after"], now, now,
                         accepted, rejected, duplicates, response_json))
+            advance("commit")
             db.commit()
+            advance("finish")
             # A reader can postpone truncation after commit. The preallocated
             # reserve still bounds this one WAL; subsequent writes fail-stop.
             try:
@@ -380,8 +416,7 @@ class NetworkStore:
 
     @staticmethod
     def _counts(db):
-        return {name: db.execute(f"SELECT count(*) FROM network_{name}").fetchone()[0]
-                for name in ("events", "receipts", "batches", "sources")}
+        return network_totals.counts(db)
 
     def _quota(self, db):
         counts = self._counts(db)
@@ -401,11 +436,12 @@ class NetworkStore:
                 "page_count": page_count, "page_limit": page_limit,
                 "capacity_available": not exhausted, "exhausted": exhausted}
 
-    def _retention_state(self, db, source_id=None):
+    def _retention_state(self, db, source_id=None, *, retained=None):
         cutoff = _now_us() - self.retention_days * 86_400_000_000
         if source_id is None:
             accepted = db.execute("SELECT coalesce(sum(accepted_total),0) FROM network_sources").fetchone()[0]
-            retained = db.execute("SELECT count(*) FROM network_events").fetchone()[0]
+            if retained is None:
+                retained = db.execute("SELECT count(*) FROM network_events").fetchone()[0]
             incomplete = db.execute("SELECT 1 FROM network_events WHERE received_at_us<? LIMIT 1", (cutoff,)).fetchone()
         else:
             accepted = db.execute("SELECT coalesce(sum(accepted_total),0) FROM network_sources WHERE source_id=?",
@@ -454,10 +490,17 @@ class NetworkStore:
                     for row in db.execute("SELECT * FROM network_sources ORDER BY source_id")]
 
     def status(self):
+        try:
+            free = shutil.disk_usage(Path(self.path).parent).free
+        except OSError:
+            free = None
         with self.connection() as db:
             db.execute("BEGIN")
+            quota = self._quota(db)
             return {"schema_version": SCHEMA_VERSION, "retention_days": self.retention_days,
-                    "receipt_retention": "until_capacity_stop", **self._quota(db), **self._retention_state(db)}
+                    "receipt_retention": "until_capacity_stop", **quota,
+                    "empty_heartbeat_batches": network_totals.empty_heartbeats(db), "disk_free_bytes": free,
+                    **self._retention_state(db, retained=quota["counts"]["events"])}
 
     def healthcheck(self):
         try:

@@ -186,3 +186,19 @@ def test_cli_and_json_never_echo_secret(repo, capsys):
     assert value not in capsys.readouterr().out
     assert value not in report.read_text()
     assert all(item["match"] == "[REDACTED]" for item in json.loads(report.read_text()))
+
+@pytest.mark.parametrize("name", ["passphrase","new_passphrase","pilot_passphrase"])
+@pytest.mark.parametrize("quote",['"',"'","`"])
+def test_collaboration_literal_is_never_published(name, quote):
+    value = "synthetic words " + "x" * 12
+    for text in (assignment(value,name=name,quote=quote), json.dumps({name:value})):
+        findings=audit.scan_text(text, "backend/example.py")
+        assert "passphrase-literal" in rules(findings)
+        assert value not in json.dumps(findings)
+
+
+@pytest.mark.parametrize("location", ["demo.env", "local.yaml", ".env", "other.properties"])
+def test_collaboration_bare_configuration_values_are_rejected(location):
+    value = "synthetic" + "x" * 12
+    assert "passphrase-setting" in rules(audit.scan_text(
+        assignment(value,name="RISKOPS_PASSPHRASE",quote=""),location))

@@ -1,7 +1,7 @@
 """Evaluate built-in synthetic SSH/HTTP dossiers with evidence policy v3.
 
-There is deliberately no custom-data argument. Live requests are constructed
-only from the versioned, manifest-verified synthetic generator.
+Real dispatch is disabled. In-memory tests can only use the versioned,
+manifest-verified synthetic generator. Archived recordings remain readable.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from ..agents import model_triage, triage_evidence
 from ..agents.triage_api import APIConfig, APIError, APITriage, read_key
 from ..agents.triage_budget import BudgetLedger, CallUncertain
 from .metrics import _percentile
-from .triage import _append
+from .triage import _append, _require_offline_client
 from .triage_scenarios import SUITE, verified_scenarios
 from . import triage_pilot_scenarios
 
@@ -89,6 +89,7 @@ def evaluate(split: str, tape: Path, *, config: APIConfig, live: APITriage | Non
              limit: int | None = None, suite: str = SUITE) -> dict:
     if limit is not None and (type(limit) is not int or limit <= 0):
         raise ValueError("limit must be positive")
+    _require_offline_client(live)
     if live is not None and (live.config != config or live.run_id != str(tape.resolve())):
         raise ValueError("live configuration and recording path must match")
     all_rows, frozen = _scenarios(split, suite)
@@ -191,7 +192,7 @@ def evaluate(split: str, tape: Path, *, config: APIConfig, live: APITriage | Non
                             "Costs are configured-price estimates, not provider invoices."]}
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, transport=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=SUITES, default=SUITE)
     parser.add_argument("--split", required=True, choices=("development", "holdout"))
@@ -199,11 +200,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tape", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--limit", type=int)
-    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--live", action="store_true", help="disabled without the shared project owner")
     parser.add_argument("--keys-file", type=Path)
     parser.add_argument("--ledger", type=Path)
     parser.add_argument("--budget-usd", default="0")
     args = parser.parse_args(argv)
+    if args.live:
+        # No CLI flag can select a transport. The independent evaluation
+        # ledger cannot attest to the project's owner, week or credentials.
+        from httpx import MockTransport
+        if type(transport) is not MockTransport:
+            parser.error("weekly_owner_required: paid evaluation disabled. Use an offline tape")
     paths = [args.config, args.tape, args.out, protocol_path(args.tape), args.keys_file, args.ledger]
     resolved = [p.resolve() for p in paths if p is not None]
     if len(set(resolved)) != len(resolved):
@@ -222,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             key = read_key(args.keys_file, config.key_name)
             ledger = BudgetLedger(args.ledger, args.budget_usd)
-            live = APITriage(config, key, ledger=ledger, tape=args.tape)
+            live = APITriage(config, key, ledger=ledger, tape=args.tape, transport=transport)
         except (OSError, ValueError):
             parser.error("invalid private keys or shared budget configuration")
     elif args.keys_file or args.ledger or args.budget_usd != "0":

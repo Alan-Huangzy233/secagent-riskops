@@ -3,7 +3,7 @@ import json
 import threading
 import time
 
-from . import network_incidents, notifications
+from . import capacity, network_incidents, notifications
 
 
 def publish(store, console, now, *, limit=50, after_import=None):
@@ -80,6 +80,7 @@ def capacity_health(store, console, now):
              "usage_percent": {name: round(value * 100, 1) for name, value in ratios.items()},
              "exhausted": status["exhausted"],
              "note": "达到配额后会保留待发送数据并停止新增写入；请先处理容量，勿删除采集游标或去重记录。"}, now)
+    return status
 
 
 class NetworkWorker:
@@ -88,6 +89,7 @@ class NetworkWorker:
         self.store, self.console = store, console
         self.sources, self.heartbeat_timeout = sources, heartbeat_timeout
         self.notify, self.interval = notify, interval
+        self.last_sample = None
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self._run, name="network-analysis", daemon=True)
@@ -104,13 +106,21 @@ class NetworkWorker:
         with self.lock:
             moment = time.time() if now is None else now
             capacity_error = None
+            status = None
             if self.notify:
                 # Full network storage must still report through the console.
                 # A broken notice destination must not prevent local analysis.
                 try:
-                    capacity_health(self.store, self.console, moment)
+                    status = capacity_health(self.store, self.console, moment)
                 except Exception:
                     capacity_error = "网络容量通知暂时失败，将自动重试"
+            if self.console is not None and (self.last_sample is None or moment < self.last_sample
+                                             or moment - self.last_sample >= capacity.INTERVAL):
+                try:
+                    capacity.sample(self.console, status or self.store.status(), moment)
+                    self.last_sample = moment
+                except Exception:
+                    capacity_error = capacity_error or "网络容量采样暂时失败，将自动重试"
             result = network_incidents.process(self.store, moment)
             if self.notify:
                 publish(self.store, self.console, moment)

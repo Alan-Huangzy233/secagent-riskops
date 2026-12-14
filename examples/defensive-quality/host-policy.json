@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "sources": {"linux-fixture": {"channel": "linux"}},
+  "enabled": ["linux_privileged_group"],
+  "approved_changes": []
+}

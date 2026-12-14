@@ -116,8 +116,8 @@ class NetworkIngestConfig(BaseModel):
     database_path: str = Field(min_length=1)
     sources: tuple[NetworkSourceConfig, ...] = Field(min_length=1, max_length=16)
     retention_days: int = Field(default=14, ge=1, le=365, strict=True)
-    max_receipts: int = Field(default=100_000, ge=1, le=1_000_000, strict=True)
-    max_batches: int = Field(default=10_000, ge=1, le=100_000, strict=True)
+    max_receipts: int = Field(default=100_000, ge=1, le=10_000_000, strict=True)
+    max_batches: int = Field(default=10_000, ge=1, le=1_000_000, strict=True)
     max_storage_bytes: int = Field(default=256 * 1024 * 1024, ge=1024 * 1024,
                                    le=8 * 1024**3, strict=True)
 
@@ -127,6 +127,28 @@ class NetworkIngestConfig(BaseModel):
         if not Path(value).is_absolute():
             raise ValueError("Network database must be an absolute persistent path")
         return value
+
+
+class TrafficDestination(BaseModel):
+    """Operator-declared city of a monitored server, scoped to the map."""
+
+    model_config = {"extra": "forbid", "frozen": True, "strict": True}
+
+    id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+    ssh: str | None = None
+    network: str | None = None
+    city: str = Field(min_length=1, max_length=96)
+    country: str = Field(pattern=r"^[A-Z]{2}$")
+    lat: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    lon: float = Field(ge=-180, le=180, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def valid_destination(self):
+        if self.id == "all" or self.ssh is None and self.network is None:
+            raise ValueError("A destination needs a distinct map id and at least one source")
+        if not self.city.isprintable() or self.city != self.city.strip():
+            raise ValueError("Invalid destination city")
+        return self
 
 
 class LiveConfig(BaseModel):
@@ -143,6 +165,7 @@ class LiveConfig(BaseModel):
     http_ingest: HttpIngestConfig | None = None
     network_ingest: NetworkIngestConfig | None = None
     joint_cases: JointCasesConfig | None = None
+    traffic_destinations: tuple[TrafficDestination, ...] = Field(default=(), max_length=216)
     notification_backup_directories: tuple[str, ...] = Field(default=(), max_length=8)
 
     @field_validator("notification_backup_directories")
@@ -193,8 +216,40 @@ class LiveConfig(BaseModel):
                 other_paths.append(Path(self.http_ingest.database_path).resolve())
             if Path(self.network_ingest.database_path).resolve() in other_paths:
                 raise ValueError("Network storage must be separate from SSH and HTTP storage")
-        compile_joint_config(self)
+        joint = compile_joint_config(self)
+        if self.traffic_destinations:
+            self._check_destinations(joint.scope.mappings if joint else ())
         return self
+
+    def _check_destinations(self, mappings):
+        ssh_ids = {s.id for s in self.sources}
+        net_ids = {s.id for s in self.network_ingest.sources} if self.network_ingest else set()
+        taken, ssh, network = set(), {}, {}
+        for entry in self.traffic_destinations:
+            if entry.id in taken:
+                raise ValueError("Duplicate destination id")
+            taken.add(entry.id)
+            for source, enrolled, owners in ((entry.ssh, ssh_ids, ssh), (entry.network, net_ids, network)):
+                if entry.id in enrolled and entry.id != source:
+                    raise ValueError("Destination id collides with another source")
+                if source is not None:
+                    if source not in enrolled or source in owners:
+                        raise ValueError("Unknown or duplicate destination source")
+                    owners[source] = entry
+
+        # Map labels cannot split an existing unambiguous pair or associate
+        # sources that the trusted inventory binds to different servers.
+        for mapping in mappings:
+            auth = mapping.ssh_source_ids
+            sensors = [item.source_id for item in mapping.network_bindings]
+            if len(auth) == len(sensors) == 1 and ssh.get(auth[0]) != network.get(sensors[0]):
+                raise ValueError("Destination conflicts with a paired source")
+            for key in auth:
+                if key in ssh and ssh[key].network is not None and ssh[key].network not in sensors:
+                    raise ValueError("Destination conflicts with SSH inventory")
+            for key in sensors:
+                if key in network and network[key].ssh is not None and network[key].ssh not in auth:
+                    raise ValueError("Destination conflicts with network inventory")
 
 
 def load_config(path: str | None = None) -> LiveConfig:

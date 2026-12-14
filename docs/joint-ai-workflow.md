@@ -1,5 +1,8 @@
 # Manual review of joint cases
 
+> **R2 spending requirement**
+> Joint approval and the original SSH limits still apply. New paid submissions also require a verified [weekly policy](r2-weekly.md) on that SSH owner. Local preview and receipt recovery remain available without a new reservation.
+
 The optional joint-case workflow connects the saved [local preview](joint-ai-contract.md)
 to durable manual jobs and bounded result history for
 [#148](https://github.com/Alan-Huangzy233/secagent-riskops/issues/148). The built-in

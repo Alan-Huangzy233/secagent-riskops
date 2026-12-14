@@ -110,17 +110,20 @@ def simulate():
 
             first = run_once(collector, fetch=fetch, send=send)
             assert first['code'] == 'http_timeout'
+            assert first['delivery']['category'] == 'timeout' and first['delivery']['upload_failures'] == 1
             state, pending = root / 'state/network.state.json', root / 'state/network.pending.json'
             assert not state.exists() and pending.exists()
             assert token not in pending.read_text() and 'MESSAGE' not in pending.read_text()
             assert len(read(client, 'events', source_id=profile.source_id)['items']) == 6
             retry = run_once(collector, fetch=no_fetch, send=send)
             assert retry['status'] == 'acknowledged'
+            assert retry['delivery']['retry_successes'] == 1
             assert attempts[0] == attempts[1] and receipts[0] == receipts[1]
             assert not pending.exists() and json.loads(state.read_text())['cursor'] == 'synthetic-cursor-5'
             available.extend(rows[6:])
             second = run_once(collector, fetch=fetch, send=send)
             assert second['status'] == 'degraded' and second['rejected_records'] == 1
+            assert second['delivery']['accepted_degraded'] == 1 and not second['delivery']['upload_failures']
             assert second['rejection_codes'] == ['invalid_record']
             assert json.loads(state.read_text())['cursor'] == 'synthetic-cursor-22'
             events, after, snapshot, page_count = [], 0, None, 0
@@ -158,6 +161,7 @@ def simulate():
         return {'mode': 'isolated_network_ingest_simulation', 'input_records': len(rows),
                 'stored_unique_events': len(events), 'rejected_records': 1, 'durable_batches': 2,
                 'event_read_pages': page_count, 'lost_ack_replayed_identically': True,
+                'delivery': [result['delivery'] for result in (first, retry, second)],
                 'restart_replayed_identically': True, 'cursor_advanced_only_after_ack': True,
                 'continuous_analysis_configured': True, 'continuous_analysis_exercised': False, 'offline_findings': [
                     {'rule_id': f.rule_id, 'evidence_count': len(f.evidence_ids),

@@ -41,6 +41,10 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
     if(failure)return route.fulfill({status:failure,contentType:'application/json',body:JSON.stringify({detail:'private schema budget',code:'internal'})});
     const q=url.searchParams,query={source_id:q.get('source_id'),ip:q.get('ip')==='2001:0db8:0:0::23'?'2001:db8::23':q.get('ip'),start:q.get('start'),end:q.get('end')},cursor=q.get('cursor'),snapshot=cursor?Number(cursor.split('-')[1]):latestSnapshot,second=cursor?.endsWith('-2');
     data={items:empty?[]:[{...networkEvent,...{source_id:query.source_id,src_ip:query.ip,journal_realtime_us:Date.parse(query.start)*1000,dst_port:second?444:443,ingress_interface:'<img src=x onerror=alert(1)>'}}],query,snapshot,page_cursor:`page-${snapshot}-${second?2:1}`,next_cursor:second||empty?null:`page-${snapshot}-2`,limitations:['retained_observations_only','late_receipts_excluded']};
+    if(q.get('protocol')==='UDP'){
+     query.protocol='UDP';Object.assign(data.items[0],{event_id:'observed',observed_protocol:'17',protocol:'OTHER',tcp_flags:null,dst_port:53});
+     data.protocols={observed:{transport:'UDP',basis:'number',service_hint:'DNS'}};
+    }
     if(query.ip===slowIP)await new Promise(resolve=>{releaseSlow=resolve;});
    }else throw new Error('Unexpected '+path);
    return route.fulfill({contentType:'application/json',body:JSON.stringify(data)});
@@ -76,8 +80,14 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
   assert(releaseSlow);releaseSlow();await page.waitForLoadState('networkidle');assert.doesNotMatch(await page.locator('#network-log-rows').textContent(),/198.51.100.90/);slowIP=null;
   failure=503;await page.locator('#network-log-refresh').click();await page.waitForFunction(()=>document.getElementById('network-log-status').textContent.includes('缩小时间范围或重试'));assert.doesNotMatch(await page.locator('#network-log-rows').textContent(),/198.51.100.91/);assert.doesNotMatch(await page.locator('#network-log-status').textContent(),/private|schema/);
   failure=422;await page.locator('#network-log-submit').click();await page.waitForFunction(()=>document.getElementById('network-log-status').textContent.includes('查询条件无效'));failure=404;await page.locator('#network-log-submit').click();await page.waitForFunction(()=>document.getElementById('network-log-status').textContent.includes('来源未配置或已移除'));assert.match(await page.locator('#network-log-rows').textContent(),/未展示结果/);failure=0;empty=true;await page.locator('#network-log-submit').click();await page.waitForFunction(()=>document.getElementById('network-log-rows').textContent.includes('没有匹配'));assert.match(await page.locator('#network-log-rows').textContent(),/不代表没有活动/);empty=false;
+  await page.locator('#network-log-protocol').selectOption('UDP');assert.equal(await page.locator('#network-log-rows').textContent(),'');
+  await page.locator('#network-log-submit').click();await page.waitForFunction(()=>document.getElementById('network-log-rows').textContent.includes('目的端口推测 DNS'));
+  assert.match(await page.locator('#network-log-rows').textContent(),/UDP.*PROTO=17/s);
+  assert.equal(searchCalls().at(-1).searchParams.get('protocol'),'UDP');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   await page.locator('#network-view-findings').click();await page.locator('#network-rows').getByRole('button',{name:'查网络日志：198.51.100.23',exact:true}).click();await page.waitForFunction(()=>document.getElementById('network-log-page').textContent.includes('第 1 页'));
-  const pivot=searchCalls().at(-1).searchParams;assert.equal(pivot.get('source_id'),'net-a');assert.equal(pivot.get('start'),'2026-01-01T11:30:00.000Z');assert.equal(pivot.get('end'),'2026-01-01T12:31:00.000Z');
+  await page.waitForFunction(()=>document.getElementById('network-log-protocol').value==='');
+  const pivot=searchCalls().at(-1).searchParams;assert.equal(pivot.has('protocol'),false);assert.equal(pivot.get('source_id'),'net-a');assert.equal(pivot.get('start'),'2026-01-01T11:30:00.000Z');assert.equal(pivot.get('end'),'2026-01-01T12:31:00.000Z');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   const beforeRefresh=searchCalls().length;disabled=true;await page.locator('#network-view-findings').click();await page.locator('#network-refresh').click();await page.waitForFunction(()=>document.getElementById('network-health').textContent.includes('尚未配置'));await page.locator('#network-view-logs').click();assert.equal(searchCalls().length,beforeRefresh);assert.equal(await page.locator('#network-log-submit').isDisabled(),true);assert.equal(await page.locator('#network-log-rows').textContent(),'');assert.match(await page.locator('#network-log-scope').textContent(),/不再可用/);
   assert(calls.every(url=>!url.pathname.includes('/ai/')&&!url.pathname.includes('/controls')&&!url.pathname.includes('ip-info')));assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);assert.deepEqual(external,[]);

@@ -1,0 +1,50 @@
+{
+  "version": 4,
+  "purpose": "Supplementary offline sensitivity experiment for review hours, staffing and daily volume. Nothing in this experiment changes the v2 or v3 gates or enables live staffing.",
+  "days": 30,
+  "units_per_day": 100,
+  "positive_percent": [1, 5],
+  "source_types": {"ssh": 3, "http": 1, "network": 1, "linux": 1},
+  "splits": {
+    "development": {
+      "seeds": [412103, 412187, 412273],
+      "start": "2020-01-06T00:00:00+00:00",
+      "site": "amber", "users": "finch", "service": "counter", "subnet": "198.51.100.",
+      "busy_hours": [6, 9, 13, 15, 18, 21, 3],
+      "buffer_minutes": 11, "transfer_minutes": 150, "retry_denominator": 11,
+      "positive_templates": ["branch_entry","long_shift","kiosk_switch","station_overlap","queue_ticket","membership_update","uplink_inventory","bay_arrivals","group_grant","joint_entry"],
+      "controls": ["admitted_member","single_correction","assigned_operator","reused_desk","ticket_view","navigation_receipt","approved_adjustment","missing_owner","separate_rounds"]
+    },
+    "holdout": {
+      "seeds": [862111, 862207, 862319],
+      "start": "2022-07-04T00:00:00+00:00",
+      "site": "hollow", "users": "jade", "service": "directory", "subnet": "203.0.113.",
+      "busy_hours": [22, 11, 4, 16, 2, 19, 7],
+      "buffer_minutes": 23, "transfer_minutes": 225, "retry_denominator": 9,
+      "positive_templates": ["evening_registration","extended_window","travelling_account","concurrent_logins","index_walk","registry_refresh","relay_verification","desk_arrivals","operator_roles","concurrent_registration"],
+      "controls": ["standard_registration","brief_correction","scheduled_worker","relay_exit","index_view","delivery_check","reviewed_adjustment","missing_principal","two_rounds"]
+    }
+  },
+  "observations": "New sites, dates, rotations, buffering and independent seeds. Use the v2 observation dialects and channel semantics. Combine rotating daily rush hours with a weekly partial transfer interruption. A repeated delivery must keep the original event identity, payload and timestamp. Do not share any unit, candidate or booking between streams.",
+  "intake": "Keep all six sources and the complete v2 ingestion and matching procedure. Each review arrives one second after the last required first collection in its two-hour wave. All jobs finish, including the tail. Always process FIFO by availability then opaque key, ignoring conclusions, labels, sources and future arrivals.",
+  "coverage": {
+    "day": "UTC",
+    "service_seconds": 900,
+    "due_seconds": 28800,
+    "late": "Finish strictly later than due. Same-second arrivals count before starts for peak.",
+    "day_slots": [6, 10, 14, 18],
+    "fixed": "Use the unchanged four v2 appointments per daytime reviewer.",
+    "flex": "Use the v3 baseline. Two daytime reviewers can each take four non-overlapping jobs from 06:00 to 18:15.",
+    "split": "Two people, one available 00:00 to 12:00 and one 12:00 to 24:00. Four jobs per person.",
+    "night_1_to_4": "Keep both daytime reviewers and add a third person available from 18:15 to 06:00 the following day. Limit night work by BOTH overnight shift and UTC day to 1, 2, 3 or 4, within the original eight reviews per UTC day across all three people.",
+    "extra": "Night coverage of four with up to twelve jobs per UTC day across the three people.",
+    "accounting": "Finish each job within a shift and one UTC date, including a finish at the boundary. Never carry or borrow a place. On-call hours and paid hours are distinct. No real worker, productivity, savings, or price assumption is implied."
+  },
+  "tests": {
+    "integrity": "Freeze the input fingerprints before replay and all forecasts before truth access per split. Verify every reference, identical primary and expanded candidate sets between policies, per-worker and per-shift budgets, all completions and the original timing metrics. Zero actions and models.",
+    "primary": "Expanded night_4 versus expanded flex, same daily limit, additional night coverage. Every stream has no later starts and no increase in peak, wait P95, late count or lost timely strict positives. Pooled 5% holdout late count and wait P95 must both fall. All other assumptions are reported individually.",
+    "sensitivity": "Limit the second person on days 4, 11, 18 and 25. Reduce the global cap by four each of those days. Separately align the start date of the first two independent 5% streams in each split and replay both against one queue. No rescaling individual arrival offsets. These stresses never count toward the primary result.",
+    "bounds": "Report jobs impossible even with an empty day shift, a conservative relaxed daily-volume bound ignoring within-shift contention, and the peak lower bound from simultaneous releases. Keep every such job in each replay.",
+    "interpretation": "A split shift requires different attendance. Night coverage adds a person even where the total day cap is unchanged. No supplemental case can satisfy the original gates on their behalf."
+  }
+}

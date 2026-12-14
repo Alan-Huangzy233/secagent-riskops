@@ -1,0 +1,57 @@
+{
+  "version": 3,
+  "purpose": "Offline test of review capacity using the existing v2 ingestion and matching rules. No live roster, model, source or decision.",
+  "days": 30,
+  "units_per_day": 100,
+  "positive_percent": [1, 5],
+  "source_types": {"ssh": 3, "http": 1, "network": 1, "linux": 1},
+  "splits": {
+    "development": {
+      "seeds": [330137, 330241, 330367],
+      "start": "2021-02-01T00:00:00+00:00",
+      "site": "iris", "users": "bay", "service": "bulletin", "subnet": "203.0.113.",
+      "hours_by_day": [-1, 0, 1, 1, 0, -1, 0],
+      "rush_hour_utc": 8,
+      "minutes_per_delivery": 7,
+      "positive_templates": ["desk_return","morning_continuation","counter_transfer","arrival_overlap","guide_delay","quota_renewal","floor_gateway","parallel_routes","group_update","shared_arrival"],
+      "controls": ["normal_arrival","short_retries","morning_service","common_desk","guide_session","connection_notes","approved_change","omitted_login","double_shift"]
+    },
+    "holdout": {
+      "seeds": [770113, 770209, 770347],
+      "start": "2023-03-01T00:00:00+00:00",
+      "site": "dune", "users": "reed", "service": "shelf", "subnet": "192.0.2.",
+      "hours_by_day": [2, -2, 0, 0, 2, 0, -2],
+      "rush_hour_utc": 17,
+      "minutes_per_delivery": 19,
+      "positive_templates": ["evening_return","late_sequence","satellite_relay","evening_rotation","collection_requests","renewal_delay","border_notes","concurrent_users","role_revision","handoff_arrival"],
+      "controls": ["end_of_shift","repeated_sync","evening_service","shared_route","shelf_session","connection_receipt","confirmed_change","incomplete_identity","split_duty"]
+    }
+  },
+  "observations": {
+    "generator": "Reuse the v2 wire renderers. Change seeds, namespace, periods, activity cadence, controls, delivery buffers, redelivery frequency and daily load profile. Each simulation stands alone.",
+    "partition": "Inputs contain the effective registry and ordered deliveries only. Each unique record belongs to one scripted episode. True activity dates use UTC. Every day has exactly the stated positive percentage.",
+    "acceptance": "Replay the complete interleaved stream. Each visible job arrives one second after the last required first delivery is collected in its two-hour wave. Never use the first raw event time or repeated deliveries as a substitute."
+  },
+  "unchanged_v2_sections": ["matching", "capacity", "acceptance", "record_identity", "unit", "systems"],
+  "capacity": {
+    "service_seconds": 900,
+    "due_seconds": 28800,
+    "daily_per_reviewer": 4,
+    "reviewers": 2,
+    "day": "UTC",
+    "policies": {
+      "fifo": "v2 reference, two appointments at each of 06, 10, 14 and 18 UTC in arrival and opaque ID order.",
+      "rescue": "Same appointments. Always serve the oldest first. If the second is already too late and can be started next time within 12 hours of arrival, prefer the first of the next two available jobs that can only finish on time now.",
+      "flex": "Take the earliest feasible FIFO starts from 06:00 through 18:00 inclusive. Each reviewer has four non-overlapping 15-minute slots. No carry or borrowing. Requires flexible availability.",
+      "staggered": "Exploratory change of coverage. Reviewer one at 00, 03, 06, 09 and reviewer two at 12, 15, 18, 21. Same work; requires night coverage."
+    },
+    "metrics": "Wait until start. Add arrivals before same-second starts. Complete the backlog including the tail. Late if and only if finish is after the deadline. Nearest-rank quantiles over pooled tasks and maximum of independent stream peaks. Backlog integral is the sum of waiting seconds.",
+    "bounds": "Count deadlines impossible even in an empty flexible shift. Also report a theoretical upper bound on timely completions at the original fixed hours if late work could be deferred without any fairness guarantee."
+  },
+  "gates": {
+    "replay": "All twelve frozen streams, identical raw inputs per comparison. No dropped or duplicate items, no automatic actions or models. Baseline FIFO bookings must agree row for row with v2.",
+    "outcomes": "Freeze all candidate lists and job schedules before opening labels in each split. Report all v2 quality dimensions, timely distinct strict positives, changes in both directions and every missed deadline. Do not change any detector or prevalence to reduce load.",
+    "primary": "Compare flex with fifo for the expanded queue. Every stream must have zero later starts, non-increasing peak, wait p95 and late count, and non-decreasing timely strict positives. At 5% pooled holdout late count and wait p95 must both strictly decrease. No other policy can satisfy this gate on its behalf.",
+    "scope": "Known v2 data are diagnostic only. Rescue and staggered are sensitivity analyses. No inference of real capacity, human accuracy or savings."
+  }
+}

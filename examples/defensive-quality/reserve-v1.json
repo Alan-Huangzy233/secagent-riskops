@@ -1,0 +1,180 @@
+{
+  "book_only_if": "strictly_earlier_than_existing_slot",
+  "booking": "earliest_strictly_after_release_plus_lead",
+  "completion_deadline_inclusive": 28800,
+  "controls": [
+    "flex",
+    "relief"
+  ],
+  "daily": [
+    4,
+    7,
+    10,
+    14
+  ],
+  "days": 30,
+  "daytime": "original_flexible_slots_in_input_order",
+  "extra_shift": {
+    "count_per_day": 1,
+    "duration_seconds": 3600,
+    "off_between_shifts": 39600,
+    "start_grid_seconds": 900
+  },
+  "format": "reserve-v1",
+  "generator_sha256": "1094dda2a6b8cfb01bbb1c2ed8abd8b8237e7ef4d6b612613fa6897f14e9679b",
+  "lead_hours": [
+    1,
+    3,
+    6
+  ],
+  "patterns": [
+    "uniform",
+    "evening",
+    "boundary",
+    "wave"
+  ],
+  "policies": {
+    "keep": {
+      "additional_workers": 1,
+      "daily_limit": 8,
+      "same_day": true
+    },
+    "one": {
+      "additional_workers": 1,
+      "daily_limit": 12,
+      "same_day": false
+    },
+    "two": {
+      "additional_workers": 2,
+      "daily_limit": 16,
+      "same_day": false
+    }
+  },
+  "primary": {
+    "daily": 10,
+    "lower_than_flex": [
+      "late",
+      "backlog_seconds",
+      "p95",
+      "waiting_at_period_end"
+    ],
+    "policy": "one_3"
+  },
+  "priority": "stable_fifo",
+  "seeds": {
+    "development": [
+      804017,
+      804073,
+      804143
+    ],
+    "holdout": [
+      805019,
+      805099,
+      805169
+    ]
+  },
+  "service_seconds": 900,
+  "streams": {
+    "development-boundary-10-804017": "4d55da3e11b79df21082b8c5783736eb665f94ff482d342e9d737e5781c56af8",
+    "development-boundary-10-804073": "3cb89f8a054c0dafb10df46d736af9275d53bd4cc15ba27feda048a26fa24214",
+    "development-boundary-10-804143": "20b2471c6345c4c00ddc82da8f04ecc6db1661f8471587339cd017d275e13859",
+    "development-boundary-14-804017": "ec857bd291ca2f26cd9246b59426bda72442078fd38ab6109e4ebcfe91bbdab9",
+    "development-boundary-14-804073": "90c4109442d3bc5fa5f2e17f22f5cc11d13e8d4f2c1cc3c4dc76e9d70f9f48e3",
+    "development-boundary-14-804143": "89c7ce42ab495993de5863361169f024869e599f4e5e9d144352e046329d8522",
+    "development-boundary-4-804017": "8017727b85499d54d3e47fd8801a0758f30defff935f9911c35a5089d081d13d",
+    "development-boundary-4-804073": "0135ac79601eb97bdba53378b7f231d0981da17a0007bcbda792287f4e082272",
+    "development-boundary-4-804143": "fe73a89f9325371b413196bcef6a734d44e9e471cab2eb2870df46c236cb9b33",
+    "development-boundary-7-804017": "a7eb9b625b7c32bc7cac9d0786558218129408f24a6ab0c2ebd1aa79db6c9504",
+    "development-boundary-7-804073": "84748334fbe516a7ce347840c3e5bb7beee1e11d85ad798aec8620cb78d566eb",
+    "development-boundary-7-804143": "b1ca9663fef060569199379c0b62898115e4442b30d7abf65a6ff6d5460ae4e7",
+    "development-evening-10-804017": "490170f3fad97b9b83d82427bf0fa5bb93da825c0e89017f589581fcd528a35f",
+    "development-evening-10-804073": "91f9b9c9e940e3b7a3330a564c33332420b7388d8337360f7160c05985cd2757",
+    "development-evening-10-804143": "ccac7231fc9cd18d73c7c1f4b47f0b0420db66b93daf66dcaeb32345ff4c9d58",
+    "development-evening-14-804017": "7675bcfb569fb02978538576290ae8a09c0b54ff0aace72527078993dec6112e",
+    "development-evening-14-804073": "1f63b898dbc2e336ef58595a194966f7eeffb70647afacc5652388107bf6ec34",
+    "development-evening-14-804143": "6432615bf16c87dc6a76d7757e5e1cf13a8a33fa17cdda43201a9ea1fa33355e",
+    "development-evening-4-804017": "3eef992cba339765816d86368fcfb498f3732eb22063c46ca8468e554ec86660",
+    "development-evening-4-804073": "d6f7aeb59188ea611e556cd8c47707848d0d239731dd769468b104341262d9e5",
+    "development-evening-4-804143": "e4c43da9a621bc8abaccbb0dd01ce2918ca40d2a5f5ed89f2f5e3dd1e2896455",
+    "development-evening-7-804017": "d93d683f63322a342c947aa491f18d17d112b9e824719ca1782b67258c503a6b",
+    "development-evening-7-804073": "02dab4aea9ba9ed07d42422104cffb0d9804edaac9412910aac6d5d75db7dfb9",
+    "development-evening-7-804143": "f2a250f02c64e339569c7ab40ce8662cd4cf2c81474a7c390666ea90bff17e5c",
+    "development-uniform-10-804017": "145e4d22517189b3da69550ce7afac9665b4397bd08d548c79b17fa71da16dc2",
+    "development-uniform-10-804073": "1a11a209fc5f028dce43a88d4b2fb02ff22395d8d4dfb6ba5368c7d5204ab08d",
+    "development-uniform-10-804143": "aa64acb3ab373a8c3a9f68f4564ef2f1d6e83c7407a467dfd10f879d0ba3c956",
+    "development-uniform-14-804017": "463f9444b7c5389a9fd62dbea7e7f2c24c8bbb990942296748dc753c8626ba15",
+    "development-uniform-14-804073": "ad197de69ddfdc4a87631d9e050310b07bfec9153b6e936574956799a614d853",
+    "development-uniform-14-804143": "429fe63e027ebf1449e877e225ea5b1ea3a76ae59a39936abe9c59ef8b83b97c",
+    "development-uniform-4-804017": "3dc36e11a306476ddf43489185be5bf6314084471a14b041f665778b6d5031bd",
+    "development-uniform-4-804073": "27790c0519c1292a0011b998079500a8ca2a4b0913b8b787ba0050a519ae5183",
+    "development-uniform-4-804143": "d84de1e06f44a6dc91692b62158924ce7d38081a32df71d4575028cbc01da072",
+    "development-uniform-7-804017": "63ae0ee07455340b53b391cf22cd02093ca701343633469f28c5210904031317",
+    "development-uniform-7-804073": "223e53ae18affb38e931b299b46d7214b913f65d4962a08e4e92ba7e7cb51fcf",
+    "development-uniform-7-804143": "3b158363408754bff0bb75b56a901a9e4a2010bf0aaa4defaff8ab6d424daf78",
+    "development-wave-10-804017": "054de7f54ed60a7c3349cd7502f153fd238644f4005004c8fa85690f7f524b65",
+    "development-wave-10-804073": "3f7ed47da107553aa59652adbbbd4b45b6c938b3c4582d3a8c6f2614db60f3c9",
+    "development-wave-10-804143": "1959e4c3482f844f112e0d9850e3cf83654190a22ddce9995c1d1f147b738fcc",
+    "development-wave-14-804017": "52333c366658a20c186deabdc12ed19990de97c01968ecbcd2a1eed475859154",
+    "development-wave-14-804073": "0e4da28095c0be3e8d73a2426b85056b84b3d97454aa413f68fc87220ddf72f0",
+    "development-wave-14-804143": "1c65ae975a9e838c00fb6e93cc1f351a2540569aecb27631ee670da2a4c899d1",
+    "development-wave-4-804017": "c1f34a89dea3c4ce585b98a58fda3a0cbd6dff92b431bf0f1c6d77e0f31b0588",
+    "development-wave-4-804073": "462d618a17384685db414539e7eab6a75c39b6376455f52d0346c1b3f5dfd508",
+    "development-wave-4-804143": "00f2da998742c8986b634eaabcc3576afa328d790ceec9531bfa37fd5ae0cb12",
+    "development-wave-7-804017": "4ab80800d58e49a185f0068c3fa2e78839fce391afb16d09aa65810d2449e8f3",
+    "development-wave-7-804073": "7937ed5b4b23c2520b2af30e77695a7aae55a95bb8f8bfc6e9d42e1950e9e877",
+    "development-wave-7-804143": "c9e5d4c7829221219f952e9957328206db582eac56c18a63f99cdc6710ff3888",
+    "holdout-boundary-10-805019": "bbdeecb412aeeb2b74e7eb25de446ec0fa02fb77b1fcfcd564f4cead85b29a13",
+    "holdout-boundary-10-805099": "547a2d660c694204c272ea0aca8355548e744d7c2eeea1125e4de805443d5bfe",
+    "holdout-boundary-10-805169": "d02c8eb875d9a14b5050735172eaa3470281096986dd76eb91b34b7e6f4a6d35",
+    "holdout-boundary-14-805019": "e3a095977f1c2aff7364576a22846c47c47b88540e17d2da9025a119ab27cecf",
+    "holdout-boundary-14-805099": "52f82d58bbd6865394861bf63e5eb867aa3b213925919d01dba94ae12f310dcf",
+    "holdout-boundary-14-805169": "379483126557e81b101fee46a20179a4355b09b3750fccb8cfe33ed3d26364ea",
+    "holdout-boundary-4-805019": "3180a3a224e19c49bb9df8a30eae0d9277a7e01bb4815931bae8eebe4e0e799b",
+    "holdout-boundary-4-805099": "728ab348613a3d1e01a8ba8b66742a2d45f3752e438be6ecc433f4d710c53f94",
+    "holdout-boundary-4-805169": "0a6e85788cabd0d0a19d9609715ac515ade660bccd1101a3214511880e0fba8e",
+    "holdout-boundary-7-805019": "880d7e78545ff64aa5f01f86ac5164cc80e9ca051b4a9e3f53531bf5d8927f3c",
+    "holdout-boundary-7-805099": "caa1c4d567bcbbafe59f4926ff7a5d81256f09b82aaa5256b4459a597a172ba6",
+    "holdout-boundary-7-805169": "8895eb1fd14c220a393869fca44785287d97836f9402aaf6850718eb73af6df1",
+    "holdout-evening-10-805019": "d42a7e6bb4831615c7d2b437edd161cccb092785c1a66abf4c3605233ca1468b",
+    "holdout-evening-10-805099": "01a1b9c17aaf071e8760d41c80f0a7ba7ace3aa6e373d86f85632ee94e732569",
+    "holdout-evening-10-805169": "6f5e2228a50129081dc8c3f2ace3b9784ffd9982199cf745e32a1b51d3cca4c2",
+    "holdout-evening-14-805019": "71fa1479ccae2a162ca40f139653ab68e836c200b8bf344b3b8624c97a8a2506",
+    "holdout-evening-14-805099": "2a8d62d083353b20c804e02b9762368f83103463e52d6b3b49837edfdddd2df0",
+    "holdout-evening-14-805169": "249f75abd20df40a639a64e553dd1a2d0468f3a8a80f5bb282aaf3c764baccfc",
+    "holdout-evening-4-805019": "7acc10f2ecfa169772c2ba8871a42658f4b77f1319900413f9d91f26e1a72c21",
+    "holdout-evening-4-805099": "0f52a29fa75494894166e4faf84d4b93de92849f1c4f877a9697d5d0610bdffc",
+    "holdout-evening-4-805169": "a2c1fa6d1ea6946aeeb73d8d5b485dd081cc01d72eb687f971bd5bc390390bc6",
+    "holdout-evening-7-805019": "7e37d8a5e3b0153890000f4bf175d32cd78b088c2893b2503ac80cec6f8120d2",
+    "holdout-evening-7-805099": "c3dff50a974de93c947369077b68cda01937f64e08be22cda7b8098fb457d9f9",
+    "holdout-evening-7-805169": "af900750a7b7661a7d5bc0f898e6f5fc9c1b8b51e5fae8183916927caf035f0c",
+    "holdout-uniform-10-805019": "a4fa3cb4c1216e9940fa52be6fc22ac4d1df902c44b974f1d714d509a3441dfd",
+    "holdout-uniform-10-805099": "f89337df17d60d4fd5151fef98631656656a9f65f739de20233a8da8e4a1e85e",
+    "holdout-uniform-10-805169": "a7dee5a6780c6c1590f8d86f8d5e4f8567e797146f52deaa86cc3dc6b6e2c90a",
+    "holdout-uniform-14-805019": "4f96a7fdafbe8a78aa573de5d312e21203ba0bc37ac8db03e40be154a011359c",
+    "holdout-uniform-14-805099": "83825c393384206790ac9ae1460fc5aacc8692ea8ad8ecbe23e9a973cde1ea2a",
+    "holdout-uniform-14-805169": "8d3b6f02af215d99c149a6ac59178dc1fba3a37be9426ad4146fb40ee957427b",
+    "holdout-uniform-4-805019": "683baf4ecdea94fc2a42790c983b5b8fb6daedfcd5d74c1aeb8940ae6c311961",
+    "holdout-uniform-4-805099": "d19c234b3eb60a4b64fb9db10d16df3a5149de1a9f5c808a0532fc7c137c2df4",
+    "holdout-uniform-4-805169": "e504356b53be32a289ab00150e4cbb8e53b39b0cb6d4921ea486c7d33ba0ce8f",
+    "holdout-uniform-7-805019": "49a39dd2de5437e1ed293828e9e519f79a8fdeea96737289dbfabadb49a95bd4",
+    "holdout-uniform-7-805099": "48abde9acde4f0654926b6c06a65fffa315d5b3b4c38321ff43898f859b47fbb",
+    "holdout-uniform-7-805169": "35296b5b26caf93cfc351e80d9ebdd6b5e38acb9a67f519793f4c61075a5bc6d",
+    "holdout-wave-10-805019": "c793b1ab2b06fc36a3e5da4d8782d40910b2dcdd329c2fc5ce56b9f9eb2c2743",
+    "holdout-wave-10-805099": "65fb5d6a608e5ec4730c09d68f52eafb2d27481a82007c704e824c7bdce2974f",
+    "holdout-wave-10-805169": "1753e490ed1acaafea43e47b53c7f1a283ef796df1600b2e0140a738b01e91b3",
+    "holdout-wave-14-805019": "17e55d60828f70e3c83ec4ea723831a349ffcb35d410f7679c74d53b8e1e6c3c",
+    "holdout-wave-14-805099": "cd9a79eb4ab45d6adc98c67834fc8854f0aa5e191f87760225ab256fb00a957d",
+    "holdout-wave-14-805169": "22c713e1e262da1f47339adbba7a49a079516e7a017ead587e6522d2a1630cf8",
+    "holdout-wave-4-805019": "c2d9e98bca4acd0d0c71d90eac42149e4864bc935eb81396f58c0f315c436cc4",
+    "holdout-wave-4-805099": "e775c895cec6cf2af57f793acbac4be6a9945200e04b23bf3210489e9e73bb4a",
+    "holdout-wave-4-805169": "728214135211353938feb2e9dcf1ae2abcc331f9e98c3aaef03f69e460587fa1",
+    "holdout-wave-7-805019": "5f5087967f5d0c4f798a1aa2cee17cb8ecea56e4b7868c30a2b34caa9cc632f4",
+    "holdout-wave-7-805099": "ec83b956619a050805230b01a34f83298456071740568019cb73a5bbefc0a6d7",
+    "holdout-wave-7-805169": "a1f08420f3cd094cf905c654bf4818cd87519034f336163d62790d35cd6300fb"
+  },
+  "tie_order": [
+    "daytime",
+    "reserve_worker_number"
+  ],
+  "trigger": "first_available_reserved_start_would_be_late"
+}

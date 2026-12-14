@@ -1,33 +1,34 @@
 """Tabbed console workspace and nearby record details, without external assets."""
 import re
 
+from .ai_monitor_dashboard import SETTINGS
+from .console_theme import STYLE as THEME
 from .http_dashboard import SECTION as HTTP_SECTION, DIALOG as HTTP_DIALOG
 from .network_dashboard import SECTION as NETWORK_SECTION, DIALOG as NETWORK_DIALOG
+from .traffic_dashboard import SECTION as TRAFFIC_SECTION
 from .joint_dashboard import SECTION as JOINT_SECTION, DIALOG as JOINT_DIALOG
 
 
 VIEWS = (("incidents", "告警", "incident-section"), ("events", "日志", "event-section"),
+         ("ai-settings", "AI 设置", "ai-settings-section"),
          ("http", "HTTP 检测", "http-section"),
          ("network", "网络检测", "network-section"),
+         ("traffic", "流量地图", "traffic-section"),
          ("joint", "联合案件", "joint-section"),
          ("overview", "来源概览", "overview-section"), ("notifications", "通知与简报", "notification-section"),
          ("collection", "采集记录", "collection-section"), ("ip", "IP 查询", "ip-query-section"),
          ("controls", "响应操作", "control-section"))
 
 STYLE = r"""
-[hidden]{display:none!important}body{margin:0;padding:0;max-width:none;height:100dvh;overflow:hidden}
-.workspace-shell{display:flex;height:100dvh;min-height:0}.workspace-nav{width:174px;flex-shrink:0;background:#0b1523;border-right:1px solid #263a53;padding:26px 14px;display:flex;flex-direction:column;gap:7px}.workspace-brand{font-size:19px;font-weight:700;padding:0 12px 28px;letter-spacing:.04em}.workspace-brand small{display:block;font-size:12px;color:#8ca4c3;font-weight:400;margin-top:7px;letter-spacing:0}.workspace-nav button{text-align:left;border-color:transparent;background:transparent;border-radius:7px;padding:12px;font-size:14px;color:#9cafc7}.workspace-nav button[aria-selected=true]{background:#183456;color:#d8eaff;border-color:#315680}.workspace-nav button:hover{background:#152942}.workspace-nav .nav-note{margin-top:auto;padding:18px 12px 0;font-size:12px;color:#8196b1}
-.workspace-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}.workspace-header{padding:22px 26px 12px}.workspace-header h1{font-size:23px;margin:0 0 6px}.workspace-header>p{color:#9cafc7;font-size:13px;margin:4px 0 16px}.workspace-header .toolbar{margin:12px 0 8px;gap:10px}#error:empty{display:none}.workspace-header .cards{gap:10px;margin-top:14px}.workspace-header .card{padding:12px 16px;margin:0;font-size:12px}.workspace-header .number{font-size:24px;margin:4px 0 0}.workspace-header #refresh-help{font-size:12px;margin:8px 0;color:#8ca4c3}.sync-line{display:flex;align-items:center;gap:10px;font-size:12px;min-height:22px;color:#9bb8da}.sync-dot{width:7px;height:7px;background:#73c6b5;border-radius:50%;flex-shrink:0}.sync-line[data-stale=true] .sync-dot{background:#dfb26a}.workspace-panel{min-height:0;flex:1;overflow:auto;padding:0 26px 24px}.workspace-panel>section{margin:0;min-height:100%;box-sizing:border-box;padding:18px}.workspace-panel h2{font-size:18px;margin-top:0}.workspace-panel p{font-size:13px;line-height:1.6}.workspace-panel .table-wrap{max-height:calc(100dvh - 440px);min-height:120px;overflow:auto;border:1px solid #263a53;border-radius:7px;margin-top:12px}.workspace-panel thead{position:sticky;top:0;z-index:1;background:#17273b}.workspace-panel .pager{position:static;background:#111e30;padding-top:14px}.workspace-panel .help-note{margin:8px 0;color:#a9bacd;font-size:12px}.workspace-panel .help-note>p{margin:8px 0}.workspace-panel .table-wrap table{margin:0}.workspace-panel td{padding-top:10px;padding-bottom:10px}.workspace-panel .list-status:empty{display:none}.local-ip-search{margin:12px 0}.local-ip-search .actions{margin-top:8px}.local-ip-search .ip-form input{min-width:160px}.local-ip-search .search-fields{margin-top:10px;grid-template-columns:repeat(2,minmax(0,1fr))}.search-scope{white-space:pre-line;overflow-wrap:anywhere;margin:8px 0;color:#b4c9e0;font-size:12px}.ip-search-link{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}.ip-search-link button{font-size:12px;padding:4px 7px}@media(max-width:480px){.local-ip-search .search-fields{grid-template-columns:1fr}.local-ip-search select{max-width:100%}}
-.search-options>summary{font-size:13px;cursor:pointer;padding:8px 0;color:#adc4df}
+.soc-pivot,#detail-fields a{display:inline-block;color:#86d7ff;font-size:14px;line-height:1.6;padding:6px 2px;text-underline-offset:4px}.soc-pivot:focus-visible,#detail-fields a:focus-visible{outline:2px solid currentColor}
 .workspace-skeleton{display:grid;gap:12px;padding:18px 0}.skeleton-line{height:14px;max-width:100%;border-radius:4px;background:linear-gradient(90deg,#15263c 20%,#253e5b 50%,#15263c 80%);background-size:200% 100%;animation:workspace-shimmer 1.5s infinite}.skeleton-line:nth-child(2){width:72%}.skeleton-line:nth-child(3){width:88%}@keyframes workspace-shimmer{to{background-position:-200% 0}}@media(prefers-reduced-motion:reduce){.skeleton-line{animation:none}}
 #detail-dialog{position:fixed;inset:0 0 0 auto;margin:0;width:min(820px,100vw);max-width:100vw;height:100dvh;max-height:100dvh;border:0;border-left:1px solid #385475;background:#101d2e;color:#e7edf5;padding:0;box-shadow:-16px 0 55px #0006}#detail-dialog::backdrop{background:#030b17a6}#detail-dialog[open]{display:flex;flex-direction:column}#detail-section{display:flex;flex-direction:column;min-height:0;width:100%;height:100%;margin:0;border:0;border-radius:0;padding:22px}.drawer-heading{display:flex;align-items:center;justify-content:space-between;gap:14px}.drawer-heading h2{font-size:19px;margin:0}.drawer-heading button{flex-shrink:0}.detail-tabs{display:flex;gap:8px;border-bottom:1px solid #30445f;padding:17px 0 10px;margin-bottom:16px}.detail-tabs button[aria-selected=true]{border-color:#568aca;background:#1c3b60}.detail-pane{min-height:0;overflow:auto;flex:1;padding:0 2px 18px}.detail-fields{display:grid;grid-template-columns:120px minmax(0,1fr);font-size:14px;gap:14px 12px;margin:4px 0 22px}.detail-fields dt{color:#95abc6}.detail-fields dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.detail-pane pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:55vh;overflow:auto}.detail-pane #evidence-view .table-wrap{max-width:100%;overflow:auto}.detail-pane #ai-panel{margin:0}.detail-pane details summary{cursor:pointer;font-size:13px;color:#9cb6d5;padding:12px 0}
-@media(max-width:850px){.workspace-shell{flex-direction:column}.workspace-nav{width:auto;padding:10px 12px;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid #263a53;gap:4px}.workspace-brand,.workspace-nav .nav-note{display:none}.workspace-nav button{white-space:nowrap;padding:10px}.workspace-main{min-height:0}.workspace-header{padding:14px 14px 10px}.workspace-header h1{font-size:19px}.workspace-header>p{display:none}.workspace-header .cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.workspace-header .card{padding:9px 11px}.workspace-header .number{font-size:21px}.workspace-header #refresh-help{display:none}.workspace-header .toolbar{gap:6px;font-size:12px}.workspace-header .toolbar button,.workspace-header .toolbar select{padding:6px 8px;font-size:12px}.workspace-header #source-filter{max-width:215px}.workspace-header #refresh-interval{max-width:135px}.workspace-header .card small{font-size:10px}.workspace-header .card{font-size:11px}.workspace-header .number{font-size:20px}.workspace-panel .pager{position:static;gap:8px;font-size:12px}.workspace-panel{padding:0 12px 12px}.workspace-panel>section{padding:13px}.workspace-panel .table-wrap{max-height:48dvh}.detail-fields{grid-template-columns:90px minmax(0,1fr);font-size:13px}#detail-section{padding:16px}.workspace-header #updated{display:none}}
-"""
+""" + THEME
 
 SCRIPT = r"""
 let workspaceView='incidents',bootstrapPacket=null,bootstrapReceivedAt=0,bootstrapPromise=null,bootstrapTimer=null;
 let detailReturnFocus=null,detailTab='overview',bootstrapBlocked=false,bootstrapBlockedGeneration=null,controlsPromise=null;
-const workspaceViews=['incidents','events','http','network','joint','overview','notifications','collection','ip','controls'];
+const workspaceViews=['incidents','events','ai-settings','http','network','traffic','joint','overview','notifications','collection','ip','controls'];
 function searchPrefix(kind){return kind==='event'?'search':'incident-search';}
 function searchFilters(kind){return kind==='event'?eventFilters:incidentFilters;}
 function localInput(value){const date=new Date(value);if(!value||Number.isNaN(date.valueOf()))return '';return new Date(date.valueOf()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);}
@@ -93,6 +94,13 @@ function networkSSHSearchActions(item){
  for(const [kind,label] of [['incident','查 SSH 告警'],['event','查 SSH 日志']]){const button=document.createElement('button');button.type='button';button.textContent=label;button.setAttribute('aria-label',`${label}：${item.src_ip}`);button.title='查询全部 SSH 来源和处置状态，默认网络证据前后各 30 分钟；不代表事件已关联。';button.addEventListener('click',event=>{event.stopPropagation();return searchSSHFromIP(kind,item.src_ip,item.first_seen,item.last_seen);});actions.append(button);}return actions;
 }
 function initializeIPSearch(){
+ for(const [key,input] of [['incidents','incident-search-ip'],['events','search-ip'],['network','network-log-ip'],['http','http-ip']]){
+  const link=$('soc-from-'+key);
+  link.addEventListener('click',()=>{
+   const ip=$(input).value.trim();
+   link.href='/investigate'+(ip?'#ip='+encodeURIComponent(ip):'');
+  });
+ }
  for(const kind of ['event','incident']){
   syncIPInputs(kind);$(kind+'-ip-form').addEventListener('submit',event=>{event.preventDefault();return submitIPSearch(kind);});
   $(kind+'-ip-clear').addEventListener('click',()=>clearIPSearch(kind));
@@ -113,17 +121,45 @@ function openRecordDrawer(){
 function closeRecordDrawer(){const dialog=$('detail-dialog');if(typeof dialog.close==='function'){if(dialog.open)dialog.close();}else{dialog.removeAttribute('open');clearDetails();}}
 function renderRecordOverview(record){
  const box=$('detail-fields');box.replaceChildren();
+ if(record.incident_id&&record.triage_status){
+  const term=document.createElement('dt'),detail=document.createElement('dd'),link=document.createElement('a');
+  term.textContent='统一调查';link.textContent='查看时间线与复核记录';link.target='_blank';link.rel='noopener noreferrer';
+  link.href='/investigate#case='+encodeURIComponent(record.incident_id);detail.append(link);box.append(term,detail);
+ }
  const values=[['标题',record.title],['时间',record.timestamp||record.last_seen],['来源',record.hostnames||record.source_ids||record.hostname||record.source_id],['来源 IP',record.peer_ip||record.src_ip],['管理保护',protectedSource(record)?managementProtectionLabel+'；明确的认证异常仍需核查。':null],['账号',record.usernames||record.username||record.ssh_user],['失败日志',record.failure_count],['成功日志',record.success_count],['关联规则',incidentRules(record).map(rule=>detectionRuleLabels[rule.rule_id]||rule.rule_id||'未知规则')],['类型',record.event_kind||record.event_type],['处置状态',triageLabels[record.triage_status]||record.triage_status],['证据数量',record.evidence_count],['评分',record.assessment?.score],['原始消息',record.message]];
  for(const [label,value] of values){if(value===undefined||value===null||value===''||Array.isArray(value)&&!value.length)continue;const term=document.createElement('dt'),detail=document.createElement('dd');term.textContent=label;detail.textContent=Array.isArray(value)?value.join('、'):String(value);box.append(term,detail);}
 }
+function revealWorkspaceTab(){
+ const active=$('workspace-tab-'+workspaceView);
+ active.scrollIntoView({block:'nearest',inline:'nearest'});
+}
 function setWorkspace(name){
  if(typeof cancelJointStatusPoll==='function')cancelJointStatusPoll();
- if(!workspaceViews.includes(name))name='incidents';workspaceView=name;
+ if(!workspaceViews.includes(name))name='incidents';
+ if(workspaceView==='traffic'&&name!=='traffic')trafficMap.cancel();
+ if(workspaceView==='ai-settings'&&name!=='ai-settings')aiSettings.leave();
+ if(workspaceView!==name)$('workspace-main').scrollTop=0;
+ workspaceView=name;$('workspace-header').hidden=name==='traffic'||name==='ai-settings';
  for(const key of workspaceViews){$('workspace-'+key).hidden=key!==name;$('workspace-tab-'+key).setAttribute('aria-selected',String(key===name));$('workspace-tab-'+key).tabIndex=key===name?0:-1;}
- $('source-filter').disabled=['http','network','joint'].includes(name);
+ $('source-filter').disabled=['http','network','traffic','joint','ai-settings'].includes(name);
+ revealWorkspaceTab();
  try{sessionStorage.setItem('riskops-workspace',name);}catch{}
 }
-async function selectWorkspace(name,load=true){setWorkspace(name);if(load)await loadWorkspaceView();}
+async function selectWorkspace(name,load=true){
+ const previous=workspaceView;
+ setWorkspace(name);
+ if(typeof location!=='undefined'&&typeof history!=='undefined'){
+  if(workspaceView==='ai-settings'&&location.hash!=='#ai-settings')history.replaceState(null,'','#ai-settings');
+  else if(workspaceView!=='ai-settings'&&location.hash==='#ai-settings')history.replaceState(null,'',location.pathname+location.search);
+ }
+ if(!load)return;
+ if(workspaceView==='ai-settings'){
+  if(previous!==workspaceView)await aiSettings.open();
+ }else if(workspaceView==='traffic'){
+  if(previous!==workspaceView)monitorAI.resume();
+  await trafficMap.refresh();
+ }else await loadWorkspaceView();
+}
 function invalidateBootstrap(){bootstrapBlocked=true;bootstrapBlockedGeneration=bootstrapPacket?.generation;}
 function updateLatestLabel(){text('event-latest',bootstrapPacket?.data&&eventSnapshot!==null&&eventSnapshot!==bootstrapPacket.data.events.snapshot?'有新日志，获取最新':'获取最新日志');}
 function showListSkeleton(rows,span){
@@ -214,11 +250,33 @@ function initializeWorkspace(){
  initializeHttp();
  initializeNetwork();
  initializeJoint();
+ trafficMap.initialize();
+ const metricsToggle=$('workspace-metrics-toggle');
+ metricsToggle.addEventListener('click',()=>{
+  const expanded=metricsToggle.getAttribute('aria-expanded')!=='true';
+  metricsToggle.setAttribute('aria-expanded',String(expanded));
+  metricsToggle.textContent=expanded?'收起指标':'显示指标';
+ });
+ if(typeof matchMedia==='function'){
+  const compact=matchMedia('(max-width:850px)');
+  const orient=()=>{
+   $('workspace-nav').setAttribute('aria-orientation',compact.matches?'horizontal':'vertical');
+   revealWorkspaceTab();
+  };
+  compact.addEventListener?.('change',orient);orient();
+ }
  for(const name of workspaceViews){
   const button=$('workspace-tab-'+name);button.addEventListener('click',()=>selectWorkspace(name));
   button.addEventListener('keydown',event=>{const index=workspaceViews.indexOf(name);let next=null;if(['ArrowDown','ArrowRight'].includes(event.key))next=(index+1)%workspaceViews.length;else if(['ArrowUp','ArrowLeft'].includes(event.key))next=(index+workspaceViews.length-1)%workspaceViews.length;else if(event.key==='Home')next=0;else if(event.key==='End')next=workspaceViews.length-1;if(next!==null){event.preventDefault();selectWorkspace(workspaceViews[next]);$('workspace-tab-'+workspaceViews[next]).focus();}});
  }
- let saved;try{saved=sessionStorage.getItem('riskops-workspace');}catch{}setWorkspace(saved||'incidents');
+ let saved;try{saved=sessionStorage.getItem('riskops-workspace');}catch{}
+ const settingsLink=()=>typeof location!=='undefined'&&location.hash==='#ai-settings';
+ setWorkspace(settingsLink()?'ai-settings':saved||'incidents');
+ if(workspaceView==='traffic')trafficMap.refresh();
+ if(workspaceView==='ai-settings')aiSettings.open();
+ if(typeof window!=='undefined')window.addEventListener('hashchange',()=>{
+  if(settingsLink())selectWorkspace('ai-settings');
+ });
  const detailTabs=['overview','evidence','ai'];
  for(const name of detailTabs){
   $('detail-tab-'+name).addEventListener('click',()=>setDetailTab(name));
@@ -238,7 +296,30 @@ function initializeWorkspace(){
 def ip_search_form(kind):
     prefix = "search" if kind == "event" else "incident-search"
     label = "日志" if kind == "event" else "告警"
-    return f'''<form id="{kind}-ip-form" class="local-ip-search"><div class="ip-form"><label for="{prefix}-ip">搜索来源 IP</label><input id="{prefix}-ip" type="text" maxlength="128" placeholder="输入完整 IPv4 / IPv6" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="{kind}-search-scope {kind}-search-coverage"><button type="submit">搜索 SSH {label}</button><button id="{kind}-ip-clear" type="button">清空搜索</button></div><div class="actions"><label for="{kind}-search-window">查询时间</label><select id="{kind}-search-window"><option value="24h">最近 24 小时</option><option value="custom">自定义 / 网络事件时段</option><option value="all">全部保留时间</option></select><button id="{kind}-search-all" type="button">扩展到全部保留时间</button></div><div id="{kind}-search-dates" class="search-fields" hidden><label for="{prefix}-start">开始时间（本地）<input id="{prefix}-start" type="datetime-local" step="1"></label><label for="{prefix}-end">结束时间（本地）<input id="{prefix}-end" type="datetime-local" step="1"></label></div></form><p id="{kind}-search-scope" class="search-scope" role="status" aria-live="polite"></p><p id="{kind}-search-coverage" class="muted search-scope"></p>'''
+    return f'''<form id="{kind}-ip-form" class="local-ip-search"><div class="ip-form"><label for="{prefix}-ip">搜索来源 IP</label><input id="{prefix}-ip" type="text" maxlength="128" placeholder="输入完整 IPv4 / IPv6" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="{kind}-search-scope {kind}-search-coverage"><button type="submit">搜索 SSH {label}</button><button id="{kind}-ip-clear" type="button">清空搜索</button></div><div class="actions"><label for="{kind}-search-window">搜索时段</label><select id="{kind}-search-window"><option value="24h">最近 24 小时</option><option value="custom">自定义 / 网络事件时段</option><option value="all">全部保留时间</option></select><button id="{kind}-search-all" type="button">扩展到全部保留时间</button></div><div id="{kind}-search-dates" class="search-fields" hidden><label for="{prefix}-start">开始时间（本地）<input id="{prefix}-start" type="datetime-local" step="1"></label><label for="{prefix}-end">结束时间（本地）<input id="{prefix}-end" type="datetime-local" step="1"></label></div></form><p id="{kind}-search-scope" class="search-scope" role="status" aria-live="polite"></p><p id="{kind}-search-coverage" class="muted search-scope"></p>'''
+
+
+# Each tab retains its text label and keyboard target. Icons carry no evidence or status.
+_NAV_PATHS = {
+    "incidents": "M12 3 22 20H2Z M12 9v4m0 3v.5",
+    "events": "M5 3h14v18H5z M9 8h6m-6 4h6m-6 4h4",
+    "ai-settings": "M3 7h4m6 0h8M3 17h8m6 0h4M7 7a3 3 0 1 0 6 0 3 3 0 1 0-6 0M11 17a3 3 0 1 0 6 0 3 3 0 1 0-6 0",
+    "http": "M3 5h18v14H3z M3 10h18M7 7.5h.1M10 7.5h.1M8 14h8",
+    "network": "M8 3h8v5H8z M3 16h7v5H3z M14 16h7v5h-7z M12 8v4M6.5 16v-4h11v4",
+    "traffic": "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M3 12h18M12 3q-8 9 0 18 8-9 0-18",
+    "joint": "M11 6 13 4a5 5 0 0 1 7 7l-3 3M13 18l-2 2a5 5 0 0 1-7-7l3-3m1 6 8-8",
+    "overview": "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+    "notifications": "M5 15v-5a7 7 0 0 1 14 0v5l2 2H3zM10 20q2 3 4 0",
+    "collection": "M2 12h5l3-8 4 16 3-8h5",
+    "ip": "M4 10a6 6 0 1 0 12 0 6 6 0 1 0-12 0M15 15l6 6",
+    "controls": "M12 2l9 4v5q0 6-9 11-9-5-9-11V6zM8 12l3 3 5-6",
+}
+
+
+def _nav_icon(key):
+    return ('<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false" '
+            'stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
+            f'<path d="{_NAV_PATHS[key]}"/></svg>')
 
 
 def arrange(html):
@@ -251,6 +332,8 @@ def arrange(html):
     mapped = {re.search(r'id="([^"]+)"', section).group(1): section for section in sections}
     mapped["http-section"] = HTTP_SECTION
     mapped["network-section"] = NETWORK_SECTION
+    mapped["traffic-section"] = TRAFFIC_SECTION
+    mapped["ai-settings-section"] = SETTINGS
     mapped["joint-section"] = JOINT_SECTION
     detail = mapped.pop("detail-section")
     detail = detail.replace('<h2 id="detail-title">记录详情</h2>', '<div class="drawer-heading"><h2 id="detail-title">记录详情</h2><button id="detail-close" type="button" aria-label="关闭详情">关闭 ✕</button></div>', 1)
@@ -261,12 +344,16 @@ def arrange(html):
     detail = detail.replace(original, tabs + '<div id="detail-pane-overview" class="detail-pane" role="tabpanel" aria-labelledby="detail-tab-overview"><dl id="detail-fields" class="detail-fields"></dl><details><summary>完整记录</summary>' + original + '</details></div><div id="detail-pane-ai" class="detail-pane" role="tabpanel" aria-labelledby="detail-tab-ai" hidden>', 1)
     detail = detail.replace('<div id="evidence-view"', '</div><div id="detail-pane-evidence" class="detail-pane" role="tabpanel" aria-labelledby="detail-tab-evidence" hidden><div id="evidence-view"', 1)
     detail = detail.removesuffix('</section>') + '</div></section>'
-    nav = '<nav class="workspace-nav" role="tablist" aria-label="控制台视图" aria-orientation="vertical"><div class="workspace-brand">RiskOps<small>安全运营控制台</small></div>'
+    nav = '<nav id="workspace-nav" class="workspace-nav" role="tablist" aria-label="控制台视图" aria-orientation="vertical"><div class="workspace-brand">RiskOps<small>安全运营控制台</small></div>'
     panels = []
     for key, label, section_id in VIEWS:
         active = key == 'incidents'
-        nav += f'<button id="workspace-tab-{key}" type="button" role="tab" aria-controls="workspace-{key}" aria-selected="{str(active).lower()}" tabindex="{0 if active else -1}">{label}</button>'
+        nav += f'<button id="workspace-tab-{key}" type="button" role="tab" aria-controls="workspace-{key}" aria-selected="{str(active).lower()}" tabindex="{0 if active else -1}">{_nav_icon(key)}{label}</button>'
         section = mapped[section_id]
+        if key in ('incidents','events','network','http'):
+            entry = (f'<a class="soc-pivot" id="soc-from-{key}" href="/investigate" '
+                     'target="_blank" rel="noopener noreferrer">在统一调查台查询 ↗</a>')
+            section = section.replace('</h2>', '</h2>'+entry, 1)
         # Keep explanatory prose together; status elements stay next to controls.
         notes = [p for p in re.findall(r'<p>.*?</p>', section, flags=re.S) if 'id="' not in p]
         for note in notes:
@@ -290,9 +377,21 @@ def arrange(html):
             section = section.replace('<form id="search-form">', '<details id="event-search-options" class="search-options"><summary>高级筛选：账号、事件类型、消息关键字</summary><form id="search-form">', 1)
             section = section.replace('</form><p><small id="event-updated">', '</form></details>' + latest + '<p><small id="event-updated">', 1)
         panels.append(f'<div id="workspace-{key}" class="workspace-panel" role="tabpanel" aria-labelledby="workspace-tab-{key}"' + ('' if active else ' hidden') + '>' + section + '</div>')
-    nav += '<div class="nav-note">证据核对 · 人工处置</div></nav>'
+    nav += '<div class="nav-note">证据核对 · 处置追踪</div></nav>'
     prefix = prefix.replace('SecAgent RiskOps · 实时日志', '安全运营工作区', 1)
     prefix = prefix.replace('默认手动刷新，保留当前来源、筛选、页码与已打开的详情。日志查询固定在本次快照；点击“获取最新日志”重新查询并回到第一页。自动刷新仅在页面可见且没有读取任务时运行。', '后台同步概览与首页告警。日志翻页固定在本次快照；“获取最新日志”重新读取。自定义视图可选择刷新间隔。')
-    prefix = prefix.replace('<div class="card">', '<div class="card"><span class="muted">SSH · </span>')
-    sync = '<div id="console-sync-line" class="sync-line" data-stale="true"><span class="sync-dot" aria-hidden="true"></span><span id="console-sync" role="status">正在读取服务器准备的数据…</span></div>'
-    return head + '<body><div class="workspace-shell">' + nav + '<main class="workspace-main"><header class="workspace-header">' + prefix + sync + '</header>' + ''.join(panels) + '</main></div><dialog id="detail-dialog" aria-labelledby="detail-title">' + detail + '</dialog>' + HTTP_DIALOG + NETWORK_DIALOG + JOINT_DIALOG + '<script>' + script
+    prefix = prefix.replace('>保留期内日志<', '>SSH 保留日志<').replace('>待处理告警<', '>SSH 待处理告警<')
+    prefix = re.sub(r'<div class="card">([^<]+)', r'<div class="card"><span>\1</span>', prefix)
+    # Keep explanatory notes available without pushing current alerts below the fold.
+    guidance = re.findall(r'<p(?: id="refresh-help")?>.*?</p>', prefix, flags=re.S)
+    for note in guidance:
+        prefix = prefix.replace(note, '', 1)
+    help_menu = '<details class="workspace-help"><summary>工作区说明</summary>' + ''.join(guidance) + '</details>'
+    metrics_toggle = ('<button id="workspace-metrics-toggle" type="button" aria-expanded="false" '
+                      'aria-controls="workspace-metrics">显示指标</button>')
+    prefix = prefix.replace('</h1>', '</h1>' + help_menu + metrics_toggle, 1)
+    prefix = prefix.replace('<div class="cards">', '<div class="cards" id="workspace-metrics">', 1)
+    updated = re.search(r'<small id="updated">.*?</small>', prefix)[0]
+    prefix = prefix.replace(updated, '', 1)
+    sync = '<div id="console-sync-line" class="sync-line" data-stale="true"><span class="sync-dot" aria-hidden="true"></span><span id="console-sync" role="status">正在读取服务器准备的数据…</span>' + updated + '</div>'
+    return head + '<body><div class="workspace-shell">' + nav + '<main id="workspace-main" class="workspace-main"><header id="workspace-header" class="workspace-header">' + prefix + sync + '</header>' + ''.join(panels) + '</main></div><dialog id="detail-dialog" aria-labelledby="detail-title">' + detail + '</dialog>' + HTTP_DIALOG + NETWORK_DIALOG + JOINT_DIALOG + '<script>' + script

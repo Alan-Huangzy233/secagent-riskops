@@ -18,6 +18,7 @@ import re
 import sqlite3
 import time
 
+from .network_classify import CLASSIFIER_VERSION, PROTOCOL_FILTERS, classify_event
 from .network_parse import MAX_REALTIME_US
 from .network_protocol import decode, event_from_dict
 from .network_store import APPLICATION_ID, SCHEMA_VERSION, _expected_schema_sql
@@ -97,7 +98,7 @@ def _endpoint(value):
         raise NetworkSearchInvalid() from None
 
 
-def _query(source_id, ip, start, end, limit):
+def _query(source_id, ip, start, end, limit, protocol=None):
     if (type(source_id) is not str or not _ID.fullmatch(source_id)
             or type(ip) is not str or not 1 <= len(ip) <= 45 or "%" in ip
             or type(limit) is not int or not 1 <= limit <= 100):
@@ -111,7 +112,15 @@ def _query(source_id, ip, start, end, limit):
     if not 0 <= last - first <= MAX_WINDOW_US:
         raise NetworkSearchInvalid()
     query = {"source_id": source_id, "ip": ip, "start": start, "end": end}
-    binding = hashlib.sha256(_json([source_id, ip, first, last, limit])).hexdigest()
+    fields = [source_id, ip, first, last, limit]
+    if protocol is not None:
+        if type(protocol) is not str or protocol not in PROTOCOL_FILTERS:
+            raise NetworkSearchInvalid()
+        query["protocol"] = protocol
+        # Preserve existing unfiltered cursors. Re-opening a filtered page
+        # with a different classifier must never silently change its scope.
+        fields.extend((CLASSIFIER_VERSION, protocol))
+    binding = hashlib.sha256(_json(fields)).hexdigest()
     return query, first, last, binding
 
 
@@ -294,6 +303,8 @@ def _page(db, budget, query, first, last, limit, binding, snapshot, boundary):
                 event = _event(row, query["source_id"], budget)
                 if event["src_ip"] != query["ip"]:
                     continue
+                if "protocol" in query and classify_event(event)["transport"] != query["protocol"]:
+                    continue
                 if len(items) == limit:
                     previous = items[-1]
                     token = _cursor(binding, snapshot, [previous["journal_realtime_us"], previous["seq"]])
@@ -304,14 +315,14 @@ def _page(db, budget, query, first, last, limit, binding, snapshot, boundary):
     return items, None
 
 
-def search_events(store, *, source_id, ip, start, end, limit=50, cursor=None):
+def search_events(store, *, source_id, ip, start, end, limit=50, cursor=None, protocol=None):
     """Search exact observed src_ip in an inclusive, at-most-seven-day UTC window.
 
     No counts, retention scans, writes or initialization. The deadline bounds
     cooperative SQLite/Python work; filesystem I/O is not preemptible and a lock
     wait may add up to BUSY_SECONDS. Exhaustion always discards the whole page.
     """
-    query, first, last, binding = _query(source_id, ip, start, end, limit)
+    query, first, last, binding = _query(source_id, ip, start, end, limit, protocol)
     requested = None if cursor is None else _parse_cursor(cursor, binding, first, last)
     budget = _Budget()
     with _snapshot(store, budget) as db:

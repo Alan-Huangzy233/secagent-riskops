@@ -1,0 +1,20 @@
+{
+  "protocol_sha256": "5eea6310a7c81ab4cd380e14ea55251fd061661a227080e24926d5f2fe85fbcd",
+  "splits": {
+    "development": {
+      "cases": 140,
+      "inputs_sha256": "d20bd6e9756461505851583cc3d12ca3181619f134469015e0f61f181901e33d",
+      "labels_sha256": "7d66abd69c101ba9194fecba18b9aea0676885de6285f5b04c16c3219804cc85",
+      "positives": 60,
+      "rows": 1260
+    },
+    "holdout": {
+      "cases": 308,
+      "inputs_sha256": "b905ca9211e25a17a8628b355828f23b920ed5004061df0fd7c535dccc6ac2c9",
+      "labels_sha256": "65bbf4a7788150f184b2a8fc95b4dcf39d96f3e1bc1585ec4ab8047eedf37e74",
+      "positives": 112,
+      "rows": 4582
+    }
+  },
+  "version": "defensive-quality-v1"
+}

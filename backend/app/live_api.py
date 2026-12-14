@@ -42,7 +42,7 @@ class RequestBoundaryMiddleware:
                 headers["X-Frame-Options"] = "DENY"
                 headers["Referrer-Policy"] = "no-referrer"
                 headers["Cache-Control"] = "no-store"
-                headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+                headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
                 headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
             await send(message)
 
@@ -181,7 +181,7 @@ def _joint_ai_service(config, ai, control):
 
 def create_app(config: LiveConfig | None = None, store: Any | None = None,
                control: Any | None = None, ai: Any | None = None,
-               joint_ai: Any | None = None) -> FastAPI:
+               joint_ai: Any | None = None, *, http_timeline: bool = False) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         from .telemetry.store import TelemetryStore
@@ -232,6 +232,8 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
             notification_worker.start()
         from .telemetry.ai_triage import Service as AIService
         application.state.ai = ai if ai is not None else AIService.from_environment(live_store)
+        if isinstance(application.state.ai, AIService):
+            application.state.ai.map_state = application.state
         if ai is None:
             application.state.ai.start()
         application.state.joint_ai = (joint_ai if joint_ai is not None else
@@ -310,6 +312,8 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
     register_routes(application, operator)
     from .telemetry.network_api import register_routes as register_network_routes
     register_network_routes(application, operator)
+    from .telemetry.traffic_map import register_routes as register_traffic_map_routes
+    register_traffic_map_routes(application, operator)
     from .telemetry.joint_api import register_routes as register_joint_routes
     register_joint_routes(application, operator)
 
@@ -468,6 +472,8 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
 
     from .telemetry.joint_api import register_workflow_routes
     register_workflow_routes(application, operator, operator_write)
+    from .investigation.api import register as register_investigation
+    register_investigation(application, operator, operator_write, http_enabled=http_timeline)
 
     def ai_service(request: Request):
         service = request.app.state.ai
@@ -506,6 +512,9 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
     def ai_review(request: Request, job_id: str, body: AnalysisFeedback):
         return ai_result(lambda: ai_service(request).feedback(
             job_id, body.verdict, body.note, request.app.state.config.operator_username))
+
+    from .telemetry.ai_monitor_api import register_routes as register_monitor
+    register_monitor(application, operator, operator_write, ai_service, ai_result)
 
     def control_write(request: Request, _: None = Depends(operator_write)):
         if not request.app.state.control.enabled:

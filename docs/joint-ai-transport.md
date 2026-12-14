@@ -1,5 +1,8 @@
 # Joint AI HTTP transport foundation
 
+> **R2 transport requirement**
+> A network send requires a one-use permit tied to the [approved SSH budget owner](r2-weekly.md), a claimed attempt and the exact request. The direct adapter examples use only in-memory fixtures.
+
 `app.agents.joint_triage_api` adds an independent provider adapter for the typed
 joint dossier in [#148](https://github.com/Alan-Huangzy233/secagent-riskops/issues/148).
 It connects the [evidence contract](joint-ai-contract.md) to the

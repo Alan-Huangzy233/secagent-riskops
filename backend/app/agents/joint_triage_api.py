@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
 
 from . import joint_triage
-from .triage_api import APIConfig, APIError, MAX_RESPONSE_BYTES, normalize
-from .triage_budget import micro_usd
+from .triage_api import (
+    APIConfig, APIError, MAX_RESPONSE_BYTES, _billing, _decode, _reserve, _transport, normalize,
+)
 from ..telemetry.ai_jobs import Ledger
 
 FORMAT = "joint-api-receipt-v1"
@@ -64,6 +64,9 @@ def request(config: APIConfig, case: dict) -> dict:
                                       "schema": json.loads(joint_triage.canonical(joint_triage.SCHEMA))}})
         if config.effort:
             body["reasoning"] = {"effort": config.effort}
+    elif config.api_format == "anthropic-messages":
+        body.update(max_tokens=config.max_output_tokens, system=joint_triage.SYSTEM, service_tier="standard_only",
+                    messages=[{"role": "user", "content": text}])
     else:
         body.update(max_tokens=config.max_output_tokens,
                     messages=[{"role": "system", "content": joint_triage.SYSTEM},
@@ -87,49 +90,6 @@ def fingerprint(config: APIConfig, case: dict) -> str:
     """Bind the complete price/limit profile and exact request protocol."""
     config, case = _config(config), _case(case)
     return _hash(_material(config, _hash(case), _hash(request(config, case)), protocol()))
-
-
-def _billing(config, payload):
-    if type(payload) is not dict:
-        raise APIError("missing_usage")
-    if payload.get("service_tier", "default") != "default":
-        raise APIError("unpriced_service_tier")
-    # Extract known billing independently of malformed/refused advisory output.
-    # These placeholders are never validated or returned as model advice.
-    if config.api_format == "openai-responses":
-        usage_payload = {**payload, "status": "completed", "output": []}
-    else:
-        usage_payload = {**payload, "choices": [{"finish_reason": "stop", "message": {"content": ""}}]}
-    served, _, _, usage = normalize(config, usage_payload)
-    price = config.prices
-    charged = micro_usd((usage["input_tokens"] * price.input + usage["output_tokens"] * price.output
-                         + usage["cache_read_input_tokens"] * price.cache_read
-                         + usage["cache_creation_input_tokens"] * price.cache_write) / 1_000_000)
-    return served, usage, charged
-
-
-def _pairs(items):
-    result = {}
-    for name, value in items:
-        if name in result:
-            raise ValueError("duplicate_json_key")
-        result[name] = value
-    return result
-
-
-def _nonfinite(value):
-    raise ValueError("nonfinite_json_number")
-
-
-def _finite_float(value):
-    result = float(value)
-    if not math.isfinite(result):
-        raise ValueError("nonfinite_json_number")
-    return result
-
-
-def _decode(value):
-    return json.loads(value, object_pairs_hook=_pairs, parse_constant=_nonfinite, parse_float=_finite_float)
 
 
 def _response_json(payload):
@@ -160,9 +120,10 @@ class JointAPITriage:
     def _send(self, body):
         import httpx
 
-        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}
+        transport = _transport(self.ledger, self.transport, self.config, self._api_key, body)
+        headers = self.config.headers(self._api_key)
         try:
-            with httpx.Client(timeout=180, trust_env=False, follow_redirects=False, transport=self.transport) as client:
+            with httpx.Client(timeout=180, trust_env=False, follow_redirects=False, transport=transport) as client:
                 with client.stream("POST", self.config.endpoint, json=body, headers=headers) as response:
                     if response.status_code != 200:
                         raise APIError(f"http_{response.status_code}")
@@ -273,7 +234,7 @@ class JointAPITriage:
         if self._api_key is None:
             raise ValueError("joint_api_key_required")
         call_id = self.ledger.job["call_id"]
-        previous = self.ledger.reserve(call_id, self.config.reservation())
+        previous = _reserve(self.ledger, call_id, self.config, self._api_key, body, self.transport)
         if previous is not None:
             return self._checked(previous, case, recovered=True)
         try:

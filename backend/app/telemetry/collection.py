@@ -96,10 +96,41 @@ def _close(db: sqlite3.Connection, source_id: str, kind: str, now: str) -> None:
                "AND ended_at IS NULL", (now, now, source_id, kind))
 
 
+_TOUCH = """UPDATE source_collection SET last_batch_at=?, caught_up=?,
+    last_delivery_lag_seconds=coalesce(?, last_delivery_lag_seconds), updated_at=? WHERE source_id=?"""
+
+
+def _ordinary(db, source_id, received_at, previous, collected_at):
+    """A report-free on-time delivery for an already tracked source.
+
+    Preserve both interval closings and any previously recorded delivery lag.
+    Missing tracking state, long silence or delivery delay takes the full path.
+    The caller still holds the same BEGIN IMMEDIATE transaction.
+    """
+    if _seconds(previous["last_seen"], received_at) > SILENCE_SECONDS:
+        return False
+    lag = max(0.0, _seconds(collected_at, received_at)) if collected_at else None
+    if lag is not None and lag > DELIVERY_DELAY_SECONDS:
+        return False
+    updated = db.execute(_TOUCH, (received_at, 1, lag, received_at, source_id))
+    if updated.rowcount != 1:
+        if db.execute("SELECT 1 FROM source_collection WHERE source_id=?", (source_id,)).fetchone():
+            raise sqlite3.IntegrityError("missing collection update")
+        return False
+    if previous["has_open"]:
+        db.execute("""UPDATE collection_issues SET ended_at=?, updated_at=?
+                      WHERE source_id=? AND ended_at IS NULL AND kind IN ('source_error','catching_up')""",
+                   (received_at, received_at, source_id))
+    return True
+
+
 def record_batch(db: sqlite3.Connection, *, source_id: str, batch_id: str, received_at: str,
                  previous: sqlite3.Row | None, reports: list[dict[str, Any]], record_times: list[str],
-                 collected_at: str | None) -> None:
+                 collected_at: str | None, batched: bool = False) -> None:
     """Update collection state for one newly committed batch (never for a replayed one)."""
+    if batched and not reports and previous is not None and _ordinary(
+            db, source_id, received_at, previous, collected_at):
+        return
     codes = {str(report.get("code", "")) for report in reports}
     messages = {str(report.get("code", "")): str(report.get("message", "")) for report in reports}
     first_record = min(record_times) if record_times else None
@@ -180,29 +211,43 @@ def record_batch(db: sqlite3.Connection, *, source_id: str, batch_id: str, recei
         _insert(db, source_id, "message_truncated", NOTICE, received_at, received_at,
                 messages["message_truncated"], batch_id, received_at)
 
-    db.execute("""UPDATE source_collection SET last_batch_at=?, caught_up=?,
-        last_delivery_lag_seconds=coalesce(?, last_delivery_lag_seconds), updated_at=? WHERE source_id=?""",
-               (received_at, 0 if behind or failed else 1, lag, received_at, source_id))
+    updated = db.execute(_TOUCH, (received_at, 0 if behind or failed else 1, lag, received_at, source_id))
+    if batched and updated.rowcount != 1:
+        raise sqlite3.IntegrityError("missing collection update")
 
 
 def _issue(row: sqlite3.Row) -> dict[str, Any]:
     return {key: row[key] for key in row.keys()}
 
 
-def summary(db: sqlite3.Connection, source_id: str) -> dict[str, Any] | None:
+def summary(db: sqlite3.Connection, source_id: str, *, single_pass: bool = False) -> dict[str, Any] | None:
     state = db.execute("SELECT * FROM source_collection WHERE source_id=?", (source_id,)).fetchone()
     if state is None:
         return None
-    gaps = db.execute("SELECT count(*) FROM collection_issues WHERE source_id=? AND category=?",
-                      (source_id, GAP)).fetchone()[0]
-    last_gap = db.execute("SELECT * FROM collection_issues WHERE source_id=? AND category=? AND kind!='coverage_start' "
-                          "ORDER BY issue_id DESC LIMIT 1", (source_id, GAP)).fetchone()
+    if single_pass:
+        # One indexed walk, including notices and any still-open kinds. Use
+        # the issue key (not timestamps) for exactly the old latest-gap order.
+        gaps, delays, losses, last, active = db.execute("""
+            SELECT count(CASE WHEN category=? THEN 1 END),
+                   count(CASE WHEN category=? THEN 1 END),
+                   count(CASE WHEN category=? AND kind!='coverage_start' THEN 1 END),
+                   max(CASE WHEN category=? AND kind!='coverage_start' THEN issue_id END),
+                   count(CASE WHEN ended_at IS NULL THEN 1 END)
+            FROM collection_issues WHERE source_id=?""", (GAP, DELAY, GAP, GAP, source_id)).fetchone()
+        last_gap = None if last is None else db.execute(
+            "SELECT * FROM collection_issues WHERE source_id=? AND issue_id=?", (source_id, last)).fetchone()
+    else:
+        active = True
+        gaps = db.execute("SELECT count(*) FROM collection_issues WHERE source_id=? AND category=?",
+                          (source_id, GAP)).fetchone()[0]
+        last_gap = db.execute("SELECT * FROM collection_issues WHERE source_id=? AND category=? AND kind!='coverage_start' "
+                              "ORDER BY issue_id DESC LIMIT 1", (source_id, GAP)).fetchone()
+        delays = db.execute("SELECT count(*) FROM collection_issues WHERE source_id=? AND category=?",
+                            (source_id, DELAY)).fetchone()[0]
+        losses = db.execute("SELECT count(*) FROM collection_issues WHERE source_id=? AND category=? "
+                            "AND kind!='coverage_start'", (source_id, GAP)).fetchone()[0]
     open_rows = db.execute("SELECT kind FROM collection_issues WHERE source_id=? AND ended_at IS NULL "
-                           "ORDER BY issue_id", (source_id,)).fetchall()
-    delays = db.execute("SELECT count(*) FROM collection_issues WHERE source_id=? AND category=?",
-                        (source_id, DELAY)).fetchone()[0]
-    losses = db.execute("SELECT count(*) FROM collection_issues WHERE source_id=? AND category=? "
-                        "AND kind!='coverage_start'", (source_id, GAP)).fetchone()[0]
+                           "ORDER BY issue_id", (source_id,)).fetchall() if active else []
     return {"tracking_since": state["tracking_since"], "coverage_start": state["coverage_start"],
             "coverage_note": state["coverage_note"], "gaps_since_coverage": losses, "gap_records": gaps,
             "last_gap": _issue(last_gap) if last_gap else None, "open": [row[0] for row in open_rows],

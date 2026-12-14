@@ -1,0 +1,605 @@
+{
+  "clock": "UTC",
+  "days": 30,
+  "due_seconds": 28800,
+  "format": "review-capacity-v1",
+  "generator_sha256": "9d97d9fdc13d22065d0b524ea3fe7af71d2ade166d42a03cea4ea868cab87e05",
+  "per_reviewer": 4,
+  "primary": {
+    "after": [
+      2,
+      2
+    ],
+    "before": [
+      1,
+      1
+    ],
+    "daily": 14
+  },
+  "service_seconds": 900,
+  "staff_per_half_day": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "streams": [
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "uniform",
+      "seed": 972041,
+      "sha256": "eced0eb77a5bbfead2d7842ce961e94f891c013e52334f8314e1e1daa6bebe7a",
+      "split": "development"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "uniform",
+      "seed": 972073,
+      "sha256": "134ee44e771e0aef85c60e6bb450f7367449635dbcd78e75cff27e48def32137",
+      "split": "development"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "uniform",
+      "seed": 972101,
+      "sha256": "d354e089878ca29d52e0d5ce78ca544edce9041f69af73ee10369080557aad3c",
+      "split": "development"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "uniform",
+      "seed": 972041,
+      "sha256": "7492294627e04cd1ba5fd9b9115aeea410c432df7ca41d291d03ab8975792b0e",
+      "split": "development"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "uniform",
+      "seed": 972073,
+      "sha256": "d61b7275b1c9007ce4b8383175f2980015c73521c580f152fcc349ce9a3724ec",
+      "split": "development"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "uniform",
+      "seed": 972101,
+      "sha256": "446d77758dfb6a985078add5ad78fd643f54582c4a98c5f0aa11b43e470df223",
+      "split": "development"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "uniform",
+      "seed": 972041,
+      "sha256": "fc849aad15431c464d8e2b7c6d754d185306a098caa3c7c6551814dc31c71996",
+      "split": "development"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "uniform",
+      "seed": 972073,
+      "sha256": "539eef9e21906afcd8c0aab938dd35d07414eabbfeed2d030e41c6822bbe543e",
+      "split": "development"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "uniform",
+      "seed": 972101,
+      "sha256": "f13febab1a8ab3775cf2061d1c0badeda2ac3a022276c7b5d18661139b9f2540",
+      "split": "development"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "uniform",
+      "seed": 972041,
+      "sha256": "c518667031e3e2fd64badfaea06abd1cee87f421c9fb338262f15faf3c524408",
+      "split": "development"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "uniform",
+      "seed": 972073,
+      "sha256": "33890831e3456377ff57dacbc20cfad4d7297fbfd85acd3ee7cc090886864e4c",
+      "split": "development"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "uniform",
+      "seed": 972101,
+      "sha256": "c5245670097dc73b99d4bea035dae4bd3e9eedc5b3c96179f90ce7a0bfe52841",
+      "split": "development"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "handover",
+      "seed": 972041,
+      "sha256": "944c2ac0c132caa559d9a2d50af3d4a4a3e8dadd47b4c8a475a3b384bce4ae0d",
+      "split": "development"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "handover",
+      "seed": 972073,
+      "sha256": "949c573e884e28f011bb026c02245308345efeaeb518fa0a64ed61d7a4312aab",
+      "split": "development"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "handover",
+      "seed": 972101,
+      "sha256": "0da54607148305b0ddf228425bdb5174f57334b473c26c9bdc7af6ade84a834d",
+      "split": "development"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "handover",
+      "seed": 972041,
+      "sha256": "8f40f8d7d557f4224c62eeaf4a50d4d1664dfb4f3881cad4d75dfc6a48fd4f1c",
+      "split": "development"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "handover",
+      "seed": 972073,
+      "sha256": "685e51fea4006907e4c4b6a09b3c93ed615745ff60ff32607170a67d36300278",
+      "split": "development"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "handover",
+      "seed": 972101,
+      "sha256": "a97ffa5d59338d4820249d152eca8568623b6f50b7b64c031ae2f9203071ec6d",
+      "split": "development"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "handover",
+      "seed": 972041,
+      "sha256": "3bf12424000b903c7b95b4326620e2a2776670e7d9c9587783c5ec536bc3b472",
+      "split": "development"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "handover",
+      "seed": 972073,
+      "sha256": "9dc882f40065b78cf42c6e3edb4033feab97f6c97e68b0f8e089e4559a843f58",
+      "split": "development"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "handover",
+      "seed": 972101,
+      "sha256": "c365c391fdfb0cd9ae0f542ffa55bbcd51c1b2c59913ff8f12d1733f7e977118",
+      "split": "development"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "handover",
+      "seed": 972041,
+      "sha256": "5973ef39b6c550e85f0a7aa4d773627b46217719fed8be557f2920efe9135ae6",
+      "split": "development"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "handover",
+      "seed": 972073,
+      "sha256": "ccf7ff89cac62b90bf7c0056364ae16e3ac83ded97e580f5f2fe63fe8b943194",
+      "split": "development"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "handover",
+      "seed": 972101,
+      "sha256": "a78ea64ab9b642a647690f19684317dd912812d2f4b2d9c0b80ed106fca0b843",
+      "split": "development"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "buffered",
+      "seed": 972041,
+      "sha256": "259cc333b654be6c27a8e1fb73456161c21e1a512ebb651f2129cc468298b34e",
+      "split": "development"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "buffered",
+      "seed": 972073,
+      "sha256": "60c77e0529aa40cb00699ff6f3650eb3a0554af07288217e382850443d79b040",
+      "split": "development"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "buffered",
+      "seed": 972101,
+      "sha256": "324b757b3c04759e7d81f303625ae05872234cd90c839929ff0c544591933456",
+      "split": "development"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "buffered",
+      "seed": 972041,
+      "sha256": "bf1b7dca51f7632938e82793e4085cc5b8371cf06e36bebf9f157e2c699a07e5",
+      "split": "development"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "buffered",
+      "seed": 972073,
+      "sha256": "324644a2e7b4ffb7c7c04f09acbf5640c7e17147c8adf6d3601df16838dc8162",
+      "split": "development"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "buffered",
+      "seed": 972101,
+      "sha256": "b768076bc1b5a98c5b260509d501252ab650528f29dda34dc4045310f13fed64",
+      "split": "development"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "buffered",
+      "seed": 972041,
+      "sha256": "47371235d110fb2490810c0afcd56341e44950bb8b10016fc52f4f42b19a0887",
+      "split": "development"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "buffered",
+      "seed": 972073,
+      "sha256": "10bdf5f968c17c631148f9084f71a6490009822fb4f24fb22e593a9c25aa8a95",
+      "split": "development"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "buffered",
+      "seed": 972101,
+      "sha256": "154e36c462a8c9d30d29d03a89e2e52f03af1c8908d8f9e917ceaa5645cb5808",
+      "split": "development"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "buffered",
+      "seed": 972041,
+      "sha256": "e166cd5fe7730fc62119deac54817e8b4cea4112abcd8afccfd36e767a72ce4c",
+      "split": "development"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "buffered",
+      "seed": 972073,
+      "sha256": "de81cbcf9741df641bfb51f5ba544a87d97e45777f5e86b6bc7bca90d537681d",
+      "split": "development"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "buffered",
+      "seed": 972101,
+      "sha256": "c03dcaba0acef36c1735be8a67a3e0785fc78b2a48ecb9f44dd4d34ba7d03a8b",
+      "split": "development"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "uniform",
+      "seed": 973021,
+      "sha256": "e14b20b0cea6cef90aafaa09374dac745a993fdbb14cea311761abd257ea80f6",
+      "split": "holdout"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "uniform",
+      "seed": 973031,
+      "sha256": "3e22c090c1230a17ae191d5d7eb4aa09fffae574004c5c5f4fcdd4c8ca74c423",
+      "split": "holdout"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "uniform",
+      "seed": 973067,
+      "sha256": "9c75b5ed756590c70f641f45405051e84c010edb080b5c452f98a6e4098043f5",
+      "split": "holdout"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "uniform",
+      "seed": 973021,
+      "sha256": "bb7a6cfb74b1c5e51300ab380107182fd1411a8ceda315cd75c63e61bfddfde4",
+      "split": "holdout"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "uniform",
+      "seed": 973031,
+      "sha256": "4505dd292fbaab13d81036360761d0bedd0d07a97327f9d552854943234b4347",
+      "split": "holdout"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "uniform",
+      "seed": 973067,
+      "sha256": "d702a192c221ae8d1a30fe294ca487800f7fdb9191540bee5c94a5672eef1b44",
+      "split": "holdout"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "uniform",
+      "seed": 973021,
+      "sha256": "1a34547153ddce50df59fc4f74c75ba280827a63db762a941a1e5f402dc95945",
+      "split": "holdout"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "uniform",
+      "seed": 973031,
+      "sha256": "b321aa63792bd40752f563f2b870fa62552084af8b0b8c903d6ec3f2bf54fd82",
+      "split": "holdout"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "uniform",
+      "seed": 973067,
+      "sha256": "dba7ee63ce01d1a32881a2fd1dc835e04dd526f40935c6a788f0d54f0a835d3f",
+      "split": "holdout"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "uniform",
+      "seed": 973021,
+      "sha256": "9adfd971d829c0afb68b2eac8a465f8a2ae1f600dcd1865ce88a9c45be40a50d",
+      "split": "holdout"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "uniform",
+      "seed": 973031,
+      "sha256": "7c0894ff7ed6dc7bbe68a0409c04189dfb1f57ddf34fa9ee4b5ea7c2d1000c16",
+      "split": "holdout"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "uniform",
+      "seed": 973067,
+      "sha256": "80983654ba2b063f48d0a33a2e29d70ec3eb92399e5e694f5046e143582267b3",
+      "split": "holdout"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "handover",
+      "seed": 973021,
+      "sha256": "10e6b6a54b4961ee9cd9782f68327794503a218718b46fadebd28a432258bfc8",
+      "split": "holdout"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "handover",
+      "seed": 973031,
+      "sha256": "551fa14c99ef7dcd41d3ca003f7d899c087c0da04b7954fae316b30b4ce8ac23",
+      "split": "holdout"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "handover",
+      "seed": 973067,
+      "sha256": "83caf17c2d65684aa58a86c640cabd160ba3c6327668d77444e0475380ef5e97",
+      "split": "holdout"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "handover",
+      "seed": 973021,
+      "sha256": "84eef7a6a64168a8545d35b29fc63238b904e8cd1812638bebcec4760c4fe649",
+      "split": "holdout"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "handover",
+      "seed": 973031,
+      "sha256": "fce78485e1782a2779b9eaaef19ee7373e1afb497a1cf0a4c8e1fc98f91e1adf",
+      "split": "holdout"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "handover",
+      "seed": 973067,
+      "sha256": "16d428f158ef17de9605340931662cf6bf43d92fe39ed86a66ba07f19e10900f",
+      "split": "holdout"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "handover",
+      "seed": 973021,
+      "sha256": "78d8b9fdc095b66ea6397223d012f6d60b31aed183924739272aa73365cbcbf4",
+      "split": "holdout"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "handover",
+      "seed": 973031,
+      "sha256": "530a9535466e6d0773a8785c9aea6fad80332db7e6e08f86d5cb171dc3275a36",
+      "split": "holdout"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "handover",
+      "seed": 973067,
+      "sha256": "b160b5d47c4e0384ed22bf9974cba26e95bb1c37d88aded6cec5d15832205512",
+      "split": "holdout"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "handover",
+      "seed": 973021,
+      "sha256": "2386d89d6b71725653674d1b71ed09f905c65e8294a4131f8ed0c5bd71a5f88c",
+      "split": "holdout"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "handover",
+      "seed": 973031,
+      "sha256": "82bf0c0d7f49759eb22a5a72d869c45319adf84f78da0d015d2ae74772d85902",
+      "split": "holdout"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "handover",
+      "seed": 973067,
+      "sha256": "906c9ec5369df2396b723952505254b9fcac73f03ed4d2f2c491bbec93fde02d",
+      "split": "holdout"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "buffered",
+      "seed": 973021,
+      "sha256": "0e3a948faf13cc7abaf2339eec30acea0c4b478892edf94146b5f9e6b212d25b",
+      "split": "holdout"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "buffered",
+      "seed": 973031,
+      "sha256": "eaf0d9dca2cc4cb3d9d6a72a50e96eab9d3155e335c6ca09b653b0c5ebdcdfff",
+      "split": "holdout"
+    },
+    {
+      "daily": 3,
+      "jobs": 90,
+      "profile": "buffered",
+      "seed": 973067,
+      "sha256": "b8de445f8474bde46f867b93aa4fade57d9e43f122e5f1e7ca3bdf5b08d4e7e1",
+      "split": "holdout"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "buffered",
+      "seed": 973021,
+      "sha256": "7804c8471396bb4ba39dc3aeeb2d07dd9559d30d284edd22d46c52779def8989",
+      "split": "holdout"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "buffered",
+      "seed": 973031,
+      "sha256": "16fc53cedb5c7e430b1d3501b98d6e9d471a5dc450ae4a931cfb43d7ef08dde3",
+      "split": "holdout"
+    },
+    {
+      "daily": 7,
+      "jobs": 210,
+      "profile": "buffered",
+      "seed": 973067,
+      "sha256": "22037a76585baf346791f4b934c41693626be25402a7af70715617551b27ee2f",
+      "split": "holdout"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "buffered",
+      "seed": 973021,
+      "sha256": "98c8b4949516b8b9e6f79ef03b5015a4afdfd3412428ab853076788ff8a64730",
+      "split": "holdout"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "buffered",
+      "seed": 973031,
+      "sha256": "1e7dc2c986a1f4a6a86fac52eb037f8df963db14283e96a4b0576749c3dd6935",
+      "split": "holdout"
+    },
+    {
+      "daily": 14,
+      "jobs": 420,
+      "profile": "buffered",
+      "seed": 973067,
+      "sha256": "9d27d9d043bddbf85edc54fa121c54795536f694a7d9f85eddb496a537a4ec08",
+      "split": "holdout"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "buffered",
+      "seed": 973021,
+      "sha256": "782a3b0641d721f34e77e6afdd74e3304d552bc4df070b59f02569dd88bdc5eb",
+      "split": "holdout"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "buffered",
+      "seed": 973031,
+      "sha256": "fe3d0d4bbe859cd092a49f2cba847c39310895acdc059a94cb3676c1f0da6b52",
+      "split": "holdout"
+    },
+    {
+      "daily": 24,
+      "jobs": 720,
+      "profile": "buffered",
+      "seed": 973067,
+      "sha256": "999a9b6470761cfd02f3ab8cda6589e9d5fc0b6d3db45903932d3c81898bf018",
+      "split": "holdout"
+    }
+  ],
+  "unit": "independent_review"
+}

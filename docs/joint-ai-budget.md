@@ -1,5 +1,8 @@
 # Shared budget foundation for joint AI jobs
 
+> **R2 accounting update**
+> The same SSH owner now enforces a [weekly policy](r2-weekly.md) alongside the existing daily and monthly or lifetime limits. An upgraded owner rejects older workers. Keep the original ledger and its outstanding reservations during rollback.
+
 The queue layer can bind an independent joint queue to an existing SSH budget
 owner. This supplies accounting for [#148](https://github.com/Alan-Huangzy233/secagent-riskops/issues/148).
 The [manual service](joint-ai-workflow.md) uses this binding only in separately

@@ -103,12 +103,19 @@ class JointCaseQuery:
         self.catalog_min_seq = catalog_min_seq
 
     @contextmanager
-    def _connection(self):
+    def _connection(self, *, until=None):
         db = None
         deadline = time.monotonic()+QUERY_SECONDS
+        if until is not None:
+            deadline = min(deadline, until)
+            if time.monotonic() >= deadline:
+                _error('joint_store_busy')
         try:
             _identity(self.path)
             db = _connect(self.path,write=False)
+            if until is not None:
+                wait_ms = max(0, min(250, int(1000*(deadline-time.monotonic()))))
+                db.execute('PRAGMA busy_timeout='+str(wait_ms))
             db.set_progress_handler(lambda: int(time.monotonic()>=deadline),1000)
             db.execute('BEGIN')
             if (db.execute('PRAGMA application_id').fetchone()[0]!=APPLICATION_ID or
@@ -251,63 +258,83 @@ class JointCaseQuery:
         _int(limit,1,50)
         filters,start,end = normalize_filters(filters)
         with self._connection() as (db,meta,runtime):
-            token,generation = self._snapshot(snapshot,meta,runtime,filters)
-            clauses,params = [],[generation]
-            for key,column in (('ip','peer_ip'),('asset_id','asset_id'),('state','association_state')):
-                if filters[key] is not None:
-                    clauses.append('s.'+column+'=?')
-                    params.append(filters[key])
-            if start is not None:
-                clauses.append('s.temporal_available=1 AND s.window_end_us>=?')
-                params.append(start)
-            if end is not None:
-                clauses.append('s.temporal_available=1 AND s.window_start_us<=?')
-                params.append(end)
-            selected = ('WITH selected AS (SELECT case_id,max(publish_generation) AS g FROM joint_revision_summaries '
-                        'WHERE publish_generation<=? GROUP BY case_id) ')
-            relation = ' FROM selected p JOIN joint_revision_summaries s ON s.case_id=p.case_id AND s.publish_generation=p.g'
-            where = ' WHERE '+' AND '.join(clauses) if clauses else ''
-            total = db.execute(selected+'SELECT count(*)'+relation+where,params).fetchone()[0]
-            if total>self.limits.registration_limit:
+            return self._page(db,meta,runtime,filters,start,end,page,limit,snapshot)
+
+    @contextmanager
+    def investigation(self, filters, *, assets, until, byte_limit):
+        """One read transaction for all pages and revision bodies in a request."""
+        assets = tuple(sorted(set(assets)))
+        enrolled = {m.asset_id for m in self.scope.mappings}
+        if not assets or not set(assets) <= enrolled:
+            _error()
+        _int(byte_limit, 1, 8*1024*1024)
+        selection = normalize_filters(filters)
+        with self._connection(until=until) as (db,meta,runtime):
+            yield InvestigationWindow(self,db,meta,runtime,selection,assets,until,byte_limit)
+
+    def _page(self,db,meta,runtime,filters,start,end,page,limit,snapshot,assets=None):
+        token,generation = self._snapshot(snapshot,meta,runtime,filters)
+        clauses,params = [],[generation]
+        if assets is not None:
+            # Filter before counting and paginating. Never surface global
+            # positions or sizes via the investigation adapter.
+            clauses.append('s.asset_id IN ('+','.join('?' for _ in assets)+')')
+            params.extend(assets)
+        for key,column in (('ip','peer_ip'),('asset_id','asset_id'),('state','association_state')):
+            if filters[key] is not None:
+                clauses.append('s.'+column+'=?')
+                params.append(filters[key])
+        if start is not None:
+            clauses.append('s.temporal_available=1 AND s.window_end_us>=?')
+            params.append(start)
+        if end is not None:
+            clauses.append('s.temporal_available=1 AND s.window_start_us<=?')
+            params.append(end)
+        selected = ('WITH selected AS (SELECT case_id,max(publish_generation) AS g FROM joint_revision_summaries '
+                    'WHERE publish_generation<=? GROUP BY case_id) ')
+        relation = ' FROM selected p JOIN joint_revision_summaries s ON s.case_id=p.case_id AND s.publish_generation=p.g'
+        where = ' WHERE '+' AND '.join(clauses) if clauses else ''
+        total = db.execute(selected+'SELECT count(*)'+relation+where,params).fetchone()[0]
+        if total>self.limits.registration_limit:
+            _error('joint_store_corrupt')
+        columns = ','.join(('CASE WHEN typeof(s.'+name+")='text' AND length(CAST(s."+name+
+                           ' AS BLOB))<=128 THEN s.'+name+' ELSE NULL END AS '+name) if name in _TEXT else
+                          ('CASE WHEN typeof(s.'+name+") IN ('integer','null') THEN s."+name+' ELSE -1 END AS '+name)
+                          for name in _FIELDS)
+        rows = db.execute(selected+'SELECT '+columns+relation+where+
+            ' ORDER BY s.publish_generation DESC,s.case_id LIMIT ? OFFSET ?',params+[limit,(page-1)*limit]).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            if (any(type(item[key]) is not str for key in _TEXT) or not _CASE.fullmatch(item['case_id']) or
+                    item['association_state'] not in _STATES or
+                    any(type(item[key]) is not int or item[key]<0 for key in set(_FIELDS)-_TEXT-{'window_start_us','window_end_us'}) or
+                    item['temporal_available'] not in (0,1) or item['timeline_complete'] not in (0,1)):
                 _error('joint_store_corrupt')
-            columns = ','.join(('CASE WHEN typeof(s.'+name+")='text' AND length(CAST(s."+name+
-                               ' AS BLOB))<=128 THEN s.'+name+' ELSE NULL END AS '+name) if name in _TEXT else
-                              ('CASE WHEN typeof(s.'+name+") IN ('integer','null') THEN s."+name+' ELSE -1 END AS '+name)
-                              for name in _FIELDS)
-            rows = db.execute(selected+'SELECT '+columns+relation+where+
-                ' ORDER BY s.publish_generation DESC,s.case_id LIMIT ? OFFSET ?',params+[limit,(page-1)*limit]).fetchall()
-            items = []
-            for row in rows:
-                item = dict(row)
-                if (any(type(item[key]) is not str for key in _TEXT) or not _CASE.fullmatch(item['case_id']) or
-                        item['association_state'] not in _STATES or
-                        any(type(item[key]) is not int or item[key]<0 for key in set(_FIELDS)-_TEXT-{'window_start_us','window_end_us'}) or
-                        item['temporal_available'] not in (0,1) or item['timeline_complete'] not in (0,1)):
+            try:
+                if '%' in item['peer_ip'] or len(item['peer_ip'])>64 or str(ipaddress.ip_address(item['peer_ip']))!=item['peer_ip']:
                     _error('joint_store_corrupt')
-                try:
-                    if '%' in item['peer_ip'] or len(item['peer_ip'])>64 or str(ipaddress.ip_address(item['peer_ip']))!=item['peer_ip']:
-                        _error('joint_store_corrupt')
-                except ValueError:
+            except ValueError:
+                _error('joint_store_corrupt')
+            if (item['revision']<1 or item['publish_generation']<1 or
+                    item['network_count']>5000 or item['ssh_count']>5000 or item['saved_count']>1000 or item['saved_count']>item['observed_count'] or
+                    item['network_count']+item['ssh_count']!=item['observed_count'] or
+                    bool(item['timeline_complete'])!=(item['saved_count']==item['observed_count'])):
+                _error('joint_store_corrupt')
+            if item['temporal_available']:
+                if any(type(item[key]) is not int or not 0<=item[key]<=MAX_TIME_US
+                       for key in ('window_start_us','window_end_us')) or item['window_start_us']>item['window_end_us']:
                     _error('joint_store_corrupt')
-                if (item['revision']<1 or item['publish_generation']<1 or
-                        item['network_count']>5000 or item['ssh_count']>5000 or item['saved_count']>1000 or item['saved_count']>item['observed_count'] or
-                        item['network_count']+item['ssh_count']!=item['observed_count'] or
-                        bool(item['timeline_complete'])!=(item['saved_count']==item['observed_count'])):
-                    _error('joint_store_corrupt')
-                if item['temporal_available']:
-                    if any(type(item[key]) is not int or not 0<=item[key]<=MAX_TIME_US
-                           for key in ('window_start_us','window_end_us')) or item['window_start_us']>item['window_end_us']:
-                        _error('joint_store_corrupt')
-                elif item['window_start_us'] is not None or item['window_end_us'] is not None:
-                    _error('joint_store_corrupt')
-                item['temporal_available'] = bool(item['temporal_available'])
-                item['timeline_complete'] = bool(item['timeline_complete'])
-                items.append(item)
-            result = {'items':items,'page':page,'total_pages':max(1,math.ceil(total/limit)),
-                      'total':total,'snapshot':token,'current_generation':meta['committed_generation']}
-            if len(_json(result))>LIST_BYTES:
-                _error('joint_capacity_exceeded')
-            return result
+            elif item['window_start_us'] is not None or item['window_end_us'] is not None:
+                _error('joint_store_corrupt')
+            item['temporal_available'] = bool(item['temporal_available'])
+            item['timeline_complete'] = bool(item['timeline_complete'])
+            items.append(item)
+        result = {'items':items,'page':page,'total_pages':max(1,math.ceil(total/limit)),
+                  'total':total,'snapshot':token,'current_generation':meta['committed_generation']}
+        if len(_json(result))>LIST_BYTES:
+            _error('joint_capacity_exceeded')
+        return result
 
     def case_detail(self,case_id,revision):
         if type(case_id) is not str or not _CASE.fullmatch(case_id):
@@ -374,6 +401,50 @@ class JointCaseQuery:
         return {'case_id':case_id,'revision':revision,'items':payload['timeline'][(page-1)*limit:page*limit],
                 'page':page,'total_pages':max(1,math.ceil(total/limit)),'total_saved':total,
                 'observed_count':payload['observed_evidence_count'],'timeline_complete':payload['timeline_complete']}
+
+
+class WindowLimit(Exception):
+    """No additional row has been consumed when this is raised."""
+
+
+class InvestigationWindow:
+    """Bounded reader. Its raw snapshot and offsets never cross the API boundary."""
+
+    def __init__(self, query, db, meta, runtime, selection, assets, until, remaining):
+        self.query, self.db, self.meta, self.runtime = query, db, meta, runtime
+        self.selection, self.assets, self.until = selection, assets, until
+        self.remaining = remaining
+
+    def check(self, size=0):
+        if time.monotonic() >= self.until:
+            _error('joint_store_busy')
+        if size > self.remaining:
+            raise WindowLimit()
+        self.remaining -= size
+
+    def list_cases(self, *, page, limit, snapshot):
+        _int(page,1,1000)
+        _int(limit,1,6)
+        self.check()
+        data = self.query._page(self.db, self.meta, self.runtime, *self.selection,
+                                page, limit, snapshot, self.assets)
+        self.check(len(_json(data)))
+        return data
+
+    def detail(self, row):
+        self.check()
+        key = row['case_id'], row['revision']
+        size = self.db.execute(
+            'SELECT length(CAST(projection_json AS BLOB))+length(CAST(first_read_metadata_json AS BLOB)) '
+            'FROM joint_case_revisions WHERE case_id=? AND revision=?', key).fetchone()
+        if size is None or type(size[0]) is not int or size[0] < 1:
+            _error('joint_store_corrupt')
+        self.check(size[0])
+        saved = self.query._case_detail(self.db,*key)
+        self.check()
+        if saved is None:
+            _error('joint_store_corrupt')
+        return saved[1]
 
 
 def open_query(path,expected_scope,expected_limits,*,catalog_min_seq=1):

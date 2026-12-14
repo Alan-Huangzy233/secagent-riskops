@@ -13,6 +13,20 @@ SSH/auth telemetry pilot. The [production plan](./production-plan.md) tracks
 model comparison and broader detection; planned capabilities are not claims of
 implementation or deployment.
 
+## 隔离候选进展（2026-12-12）
+
+下表只覆盖本次候选的增量。既有试点的历史部署状态按原记录保留。见 [发布清单和工单草稿](release-candidate.md)。
+
+| 增量 | 已编码 | 离线验收 | 已部署 | 真实来源验收 |
+|---|---|---|---|---|
+| [采集诊断、覆盖、AI 恢复与草稿隔离](reliability-review.md) | 是 | 附录、重放、预算与浏览器 | 否 | 未验证 |
+| [统计与预测](collection-performance.md)、[离线恢复](offline-recovery.md) | 是 | 1k / 10k / 50k、恢复与错配拒绝 | 否 | 未验证 |
+| [补充检测与跨来源证据](defensive-quality.md) | 是，默认关闭 | 合成留出集、原周、历史回放 | 否 | 未验证 |
+| [统一调查台](investigation.md) | 是 | 12,037 条稀疏查找、三宽浏览器 | 否 | 未验证 |
+| [协作与审批](team-collaboration.md) | 是，独立工厂默认关闭 | 旧版合成升级、权限、二人审批、模拟回滚、独立审计 | 否 | 未验证 |
+
+单操作员应用新增调查路由。多人应用有单独的 [会话与权限 API](team-api.md) 和 [v1 专库](team-migration.md)，管理员不授予自身业务权限。真实响应、跨机恢复与付费外发没有随此候选放开。
+
 ## Implemented (runnable, tested)
 
 A single end-to-end vertical slice that satisfies the eight *Initial Success
@@ -99,9 +113,9 @@ These are documented in `docs/` but have **no code** yet:
 - Curated knowledge intake (upload/parse/review) — `curated-knowledge-intake.md`
 - Full Rules-of-Engagement UI and natural-language scope parsing — `assessment-authorization-and-rules-of-engagement.md`
 - Knowledge lifecycle (candidate → reviewed → active) — `grc-workflow.md`, product docs
-- Approval requests, approver authentication, a second-approver rule and full product identity/role management — `v0.2.4`, `remediation-workflow.md`; today one operator's approval is recorded and bound to the plan hash, and the isolated telemetry pilot has Basic/source-token authentication only
+- Product-wide identity federation, a second independent approver beyond the requester and first approver, and production approval routing. The separate offline application implements authenticated requests and one independent decision. The single-operator telemetry pilot retains its existing Basic and source-token boundary.
 - Typed executors on real hosts (GitHub/SSH) — `v0.4`, `remediation-workflow.md`; the one typed executor runs on lab copies only, and the pilot's fixed nft block helper is a single-purpose operator control, not the typed executor / verification / rollback chain
-- Full product frontend UI — `v0.2.5`, `frontend/README.md`; today there is the read-only web demo, and the isolated telemetry pilot has a self-contained page with read views, search and single-operator manual blocking
+- Full product frontend integration across all domains. The demo, single-operator pilot and offline collaboration workspace each have separate entry points.
 - Model triage inside the walking-skeleton flow; it runs on the evaluation's surfaced incidents and in the safety demo (replayed), not behind the `AgentContract` seam
 - PostgreSQL + Alembic migrations (SQLite is the current stand-in) — `v0.2.4`
 

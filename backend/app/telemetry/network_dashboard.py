@@ -1,33 +1,58 @@
 """Read-only network findings, source quality and immutable evidence revisions."""
 
-SECTION = """<section id="network-section" aria-busy="false"><h2>网络检测</h2>
+from .network_classify import PROTOCOL_FILTERS
+
+
+_PROTOCOL_OPTIONS = "".join(
+    f'<option value="{name}">{"未识别" if name == "unknown" else name}</option>'
+    for name in PROTOCOL_FILTERS
+)
+
+SECTION = f"""<section id="network-section" aria-busy="false"><h2>网络检测</h2>
 <p id="network-boundary">目前检测已核验本机入站日志中的 TCP 多端口探测模式。命中不代表入侵成功；来源 IP 不等于人员身份，日志条数不等于独立连接数。没有事件也不代表安全或完整覆盖。</p>
 <p id="network-health" role="status" aria-live="polite">切换到此页后读取网络检测状态。</p>
-<details id="network-source-quality"><summary id="network-quality-summary">采集来源与覆盖限制</summary><p>采集问题与检测结果分开显示。采集心跳正常不代表覆盖完整；来源未接入或日志缺失时不能据此判断没有异常。</p><div class="table-wrap"><table><thead><tr><th>来源</th><th>采集状态</th><th>接收 / 拒收</th><th>覆盖限制</th></tr></thead><tbody id="network-sources"></tbody></table></div><p id="network-coverage"></p></details>
+<details id="network-capacity" hidden><summary id="network-capacity-summary">防火墙日志容量</summary>
+<ul id="network-capacity-rows"></ul>
+<p id="network-capacity-prediction"></p>
+<div class="table-wrap"><table aria-label="容量变化和可用天数"><thead><tr><th>统计项</th><th>当前</th><th>每日净变化</th><th>预计剩余天数</th></tr></thead><tbody id="network-growth"></tbody></table></div>
+<p>每 15 分钟采样，至少需要连续一小时。仅估算稳定增长的项目，未知项可能更早耗尽。空心跳指已追平、没有记录或报告的批次。磁盘可用空间也受其他文件影响。</p>
+<p>用量达到 70% 时预警。数据库页和文件总量分别限额。日志过期后仍保留去重凭据与批次回执。达到上限可能中断采集，请核对存储与配额，保留游标和待发批次。</p></details>
+<details id="network-source-quality"><summary id="network-quality-summary">采集来源与覆盖限制</summary><p>采集问题与检测结果分开显示。采集心跳正常不代表覆盖完整；来源未接入或日志缺失时不能据此判断没有异常。</p><div class="table-wrap"><table><thead><tr><th>来源</th><th>最近采集</th><th>累计接收 / 拒收</th><th>历史覆盖限制</th></tr></thead><tbody id="network-sources"></tbody></table></div><p id="network-coverage"></p></details>
 <div class="detail-tabs" role="tablist" aria-label="网络内容"><button id="network-view-findings" type="button" role="tab" aria-controls="network-findings" aria-selected="true">检测事件</button><button id="network-view-logs" type="button" role="tab" aria-controls="network-logs" aria-selected="false" tabindex="-1">原始日志</button></div>
 <div id="network-findings" role="tabpanel" aria-labelledby="network-view-findings"><div class="actions"><label for="network-source">网络来源</label><select id="network-source"><option value="">全部</option></select><label for="network-focus">事件筛选</label><select id="network-focus"><option value="all">全部事件</option><option value="attention">优先核查</option><option value="low">低分事件</option><option value="stale">待重新核验</option><option value="retracted">已撤回</option></select><button id="network-refresh" type="button">刷新网络检测</button></div>
 <div class="table-wrap"><table aria-describedby="network-boundary"><thead><tr><th>最近证据</th><th>来源</th><th>源 IP → 目的 IP</th><th>检测模式</th><th>评分 / 状态</th><th>详情</th></tr></thead><tbody id="network-rows"></tbody></table></div>
 <div class="pager"><button id="network-prev" type="button" disabled>上一页</button><span id="network-page"></span><button id="network-next" type="button" disabled>下一页</button></div><p id="network-status" class="list-status" role="status" aria-live="polite"></p></div>
 <div id="network-logs" role="tabpanel" aria-labelledby="network-view-logs" aria-busy="false" hidden>
-<p id="network-log-boundary">查询已保留的规范化网络日志，按完整源 IP 精确匹配（IPv4 / IPv6）。无匹配不代表没有活动；相同 IP 不代表已确认关联。</p>
+<p id="network-log-boundary">查询已保留的规范化网络日志，按完整源 IP 精确匹配（IPv4 / IPv6）。无匹配不代表没有活动；相同 IP 不代表已确认关联。按日志协议名称或编号识别，端口仅提供服务线索，无法确认实际应用。</p>
 <form id="network-log-form" novalidate><div class="search-fields">
 <label for="network-log-source">网络来源（必选）<select id="network-log-source" required><option value="">请先读取已登记来源</option></select></label>
 <label for="network-log-ip">源 IP（必填）<input id="network-log-ip" type="text" required maxlength="128" autocomplete="off" placeholder="完整 IPv4 / IPv6，不支持网段" aria-describedby="network-log-boundary"></label>
+<label for="network-log-protocol">IP 协议<select id="network-log-protocol"><option value="">全部协议</option>{_PROTOCOL_OPTIONS}</select></label>
 <label for="network-log-window">日志时间范围<select id="network-log-window"><option value="24h">最近 24 小时</option><option value="1h">最近 1 小时</option><option value="7d">最近 7 天</option><option value="custom">自定义（最多 7 天）</option></select></label></div>
 <div id="network-log-dates" class="search-fields" hidden><label for="network-log-start">开始时间（本地，含）<input id="network-log-start" type="datetime-local" step="1"></label><label for="network-log-end">结束时间（本地，含）<input id="network-log-end" type="datetime-local" step="1"></label></div>
 <p id="network-log-timezone" class="muted"></p><div class="actions"><button id="network-log-submit" type="submit" disabled>查询网络日志</button><button id="network-log-refresh" type="button" disabled>刷新此查询</button></div></form>
 <p id="network-log-scope" aria-live="polite">选择来源并输入源 IP 后提交查询。</p><p id="network-log-coverage">仅查询当前保留的日志；采集缺口、日志限速与过期记录可能限制覆盖。</p>
-<div class="table-wrap"><table aria-describedby="network-log-boundary network-log-coverage"><thead><tr><th>日志时间 / 来源</th><th>源 IP / 端口</th><th>目的 IP / 端口</th><th>协议 / 标志</th><th>采集位置 / 限制</th></tr></thead><tbody id="network-log-rows"></tbody></table></div>
+<div class="table-wrap"><table aria-describedby="network-log-boundary network-log-coverage"><thead><tr><th>日志时间 / 来源</th><th>源 IP / 端口</th><th>目的 IP / 端口</th><th>协议 / 服务线索</th><th>采集位置 / 限制</th></tr></thead><tbody id="network-log-rows"></tbody></table></div>
 <div class="pager"><button id="network-log-prev" type="button" disabled>上一页</button><span id="network-log-page"></span><button id="network-log-next" type="button" disabled>下一页</button></div><p id="network-log-status" class="list-status" role="status" aria-live="polite"></p></div></section>"""
 
 DIALOG = """<dialog id="network-dialog" aria-labelledby="network-detail-title"><div class="network-detail-body"><div class="drawer-heading"><h2 id="network-detail-title">网络事件详情</h2><button id="network-close" type="button" aria-label="关闭网络详情">关闭 ✕</button></div>
 <p id="network-detail-status" role="status" aria-live="polite"></p><div class="actions"><button id="network-revision-prev" type="button" disabled>上一版本</button><span id="network-revision"></span><button id="network-revision-next" type="button" disabled>下一版本</button><button id="network-current" type="button" disabled>读取当前版本</button></div>
 <div class="detail-tabs" role="tablist" aria-label="网络详情内容"><button id="network-tab-overview" type="button" role="tab" aria-controls="network-pane-overview" aria-selected="true">概览</button><button id="network-tab-evidence" type="button" role="tab" aria-controls="network-pane-evidence" aria-selected="false" tabindex="-1">证据</button></div>
 <div id="network-pane-overview" class="network-detail-scroll" role="tabpanel" aria-labelledby="network-tab-overview"><div id="network-ssh-search"></div><div id="network-log-search"></div><p>查证入口查询全部 SSH 来源及处置状态，默认网络证据前后各 30 分钟，可在搜索页调整；命中相同 IP 不代表已确认关联。</p><dl id="network-fields" class="detail-fields"></dl><details><summary>版本与关联标识</summary><dl id="network-provenance" class="detail-fields"></dl></details></div>
-<div id="network-pane-evidence" class="network-detail-scroll" role="tabpanel" aria-labelledby="network-tab-evidence" hidden><p>只显示该版本保存的规范化证据。时间来自来源主机日志，可能发生时钟跳变；关联使用同一次启动内的单调时钟。拒绝相关日志标签不证明最终防火墙处置结果。</p><div class="table-wrap"><table><thead><tr><th>日志时间</th><th>源 IP / 端口</th><th>目的 IP / 端口</th><th>协议 / 标志</th><th>采集位置 / 限制</th></tr></thead><tbody id="network-evidence"></tbody></table></div><div class="pager"><button id="network-evidence-prev" type="button" disabled>上一页</button><span id="network-evidence-page"></span><button id="network-evidence-next" type="button" disabled>下一页</button><button id="network-evidence-retry" type="button" disabled>重试证据</button></div><p id="network-evidence-status" role="status" aria-live="polite"></p></div></div></dialog>"""
+<div id="network-pane-evidence" class="network-detail-scroll" role="tabpanel" aria-labelledby="network-tab-evidence" hidden><p>只显示该版本保存的规范化证据。协议按当前规则解读，端口线索无法确认实际应用。时间来自来源主机日志，可能发生时钟跳变；关联使用同一次启动内的单调时钟。拒绝相关日志标签不证明最终防火墙处置结果。</p><div class="table-wrap"><table><thead><tr><th>日志时间</th><th>源 IP / 端口</th><th>目的 IP / 端口</th><th>协议 / 服务线索</th><th>采集位置 / 限制</th></tr></thead><tbody id="network-evidence"></tbody></table></div><div class="pager"><button id="network-evidence-prev" type="button" disabled>上一页</button><span id="network-evidence-page"></span><button id="network-evidence-next" type="button" disabled>下一页</button><button id="network-evidence-retry" type="button" disabled>重试证据</button></div><p id="network-evidence-status" role="status" aria-live="polite"></p></div></div></dialog>"""
 
 STYLE = """
 #network-health,#network-coverage{white-space:pre-line}#network-coverage{max-height:160px;overflow:auto}#network-source-quality{margin:10px 0;color:#a9bacd;font-size:13px}#network-source-quality summary{cursor:pointer;padding:8px 0}#network-findings>.table-wrap table{min-width:820px}#network-source-quality .table-wrap{max-height:220px}#network-source-quality table{min-width:560px}#network-section .actions select{max-width:100%}
+#network-capacity{margin:10px 0;color:#a9bacd;font-size:13px}
+#network-capacity summary{cursor:pointer;padding:8px 0;overflow-wrap:anywhere}
+#network-capacity ul{list-style:none;margin:4px 0;padding:0}
+#network-capacity li{display:grid;grid-template-columns:8em minmax(100px,1fr) minmax(12em,1fr) minmax(9em,.75fr);gap:10px;padding:6px 0;align-items:center;font-variant-numeric:tabular-nums;border-bottom:1px solid #2c3e54}
+#network-capacity li>*{overflow-wrap:anywhere}#network-capacity meter{width:100%;min-width:0}
+#network-capacity [data-level="near"]{color:#f6c66d}#network-capacity [data-level="full"]{color:#ffa9a5}
+@media(max-width:780px){#network-capacity li{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 8px}}
+#network-evidence td:nth-child(4),#network-log-rows td:nth-child(4){white-space:pre-line;min-width:154px}
+#network-sources td:nth-child(2){white-space:pre-line}
+@media(min-width:801px){#network-log-form>.search-fields:first-child{grid-template-columns:repeat(4,minmax(0,1fr))}}
 #network-logs table{min-width:760px}#network-log-dates{margin-top:12px;grid-template-columns:repeat(2,minmax(0,1fr))}#network-log-scope,#network-log-coverage,#network-log-timezone{font-size:13px;overflow-wrap:anywhere}#network-log-scope{white-space:pre-line}#network-logs [hidden],#network-findings[hidden],#network-logs[hidden]{display:none!important}#network-log-rows td{white-space:pre-line}#network-log-search{margin-top:8px}
 #network-dialog{position:fixed;inset:0 0 0 auto;margin:0;width:min(920px,100vw);max-width:100vw;height:100dvh;max-height:100dvh;border:0;border-left:1px solid #385475;background:#101d2e;color:#e7edf5;padding:22px}#network-dialog::backdrop{background:#030b17a6}.network-detail-body{height:100%;display:flex;flex-direction:column;gap:12px;min-width:0}.network-detail-scroll{min-height:0;overflow:auto;flex:1}#network-dialog .actions{margin:0;flex-shrink:0}#network-dialog .detail-tabs{margin:0;padding:0 0 10px;flex-shrink:0}#network-pane-evidence{display:flex;flex-direction:column;overflow:hidden}.network-detail-scroll .table-wrap{overflow:auto;min-height:0;flex:1}.network-detail-scroll .table-wrap table{min-width:720px}.network-detail-scroll .pager{flex-shrink:0}.network-detail-scroll p{font-size:13px}.network-detail-scroll details>summary{cursor:pointer;margin:12px 0}#network-detail-status:empty,#network-evidence-status:empty{display:none}#network-detail-status,#network-evidence-status{font-size:13px;margin:0}#network-provenance{margin-top:16px}
 @media(max-width:480px){#network-log-dates{grid-template-columns:1fr}#network-logs .pager{gap:8px}}
@@ -44,7 +69,7 @@ const networkCoverage={
  dynamic_terminal_filtering:'动态封禁可能提前过滤部分流量',
  logging_rate_limited:'日志有限速，可能缺少记录',logging_limits_unknown:'日志限速范围未知',journal_retention_unknown:'来源日志保留范围未知',
  unverified_local_input:'未核验本机入站路径',incomplete_interfaces:'接口覆盖不完整',missing_transport_ports:'缺少传输层端口',tcp_flags_unavailable:'缺少 TCP 标志',
- truncated_transport_header:'传输层头部不完整',fragmented_packet:'分片报文',unsupported_protocol:'不支持的协议',ipv6_extension_headers:'IPv6 扩展头影响可见范围',
+ truncated_transport_header:'传输层头部不完整',fragmented_packet:'分片报文',unsupported_protocol:'采集端未按 TCP 或 UDP 解析',ipv6_extension_headers:'IPv6 扩展头影响可见范围',
  journal_clock_discontinuity:'来源主机时钟发生跳变',context_limit:'关联上下文超过处理上限',expired_context:'关联上下文已过期',
  coverage_start:'仅从登记的覆盖起点开始',journal_cursor_unavailable:'来源日志游标缺失，历史可能有缺口',profile_drift:'来源规则配置发生变化',
  catching_up:'尚有待采集日志',profile_boundary:'来源配置版本边界',invalid_record:'部分记录未通过校验',rejected_records:'部分记录被拒收',profile_context_unavailable:'无法核验来源配置',
@@ -53,6 +78,35 @@ const networkCoverage={
 };
 function networkQuality(codes){return (codes||[]).map(code=>networkCoverage[code]||networkCollection[code]||`覆盖限制：${code}`).join('；');}
 function networkDate(value){return Number.isSafeInteger(value)?when(value/1000):'时间超出精确显示范围';}
+function networkProtocolLabel(event,page){
+ const value=page.protocols?.[event.event_id];
+ const token=event.observed_protocol??event.protocol;
+ const name=value?.transport??(event.protocol==='OTHER'?'unknown':event.protocol);
+ const parts=[name==='unknown'?'未识别':name];
+ if(token&&token!==name)parts.push('PROTO='+token);
+ if(value?.reason==='family_mismatch')parts.push('与 IP 版本冲突');
+ if(name==='TCP'){
+  const flags=event.tcp_flags;
+  if(value?.tcp_signal==='unavailable'||!Array.isArray(flags))parts.push('标志未知');
+  else parts.push(flags.length?flags.join(' / '):'无标志');
+  if(value?.tcp_signal==='conflicting')parts.push('控制标志冲突');
+ }
+ if(value?.service_hint)parts.push('目的端口推测 '+value.service_hint);
+ return parts.join('\n');
+}
+function networkSourceState(source){
+ const report=source.last_report;
+ const labels=[networkCollection[source.status]||source.status];
+ if(report){
+  const codes=[...new Set(report.reports||[])];
+  if(report.caught_up===false&&!codes.length)codes.push('catching_up');
+  const rejected=(report.results||[]).filter(r=>r.code).length;
+  if(rejected)labels.push('本批拒收 '+rejected+' 条');
+  if(codes.length)labels.push('本批：'+networkQuality(codes));
+  if(source.received_at_us)labels.push('接收 '+networkDate(source.received_at_us));
+ }
+ return labels.join('\n');
+}
 function networkFields(target,values){const fields=$(target);fields.replaceChildren();for(const [label,value] of values){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=String(value??'—');fields.append(dt,dd);}}
 function networkPageValid(data,requested){return data&&Array.isArray(data.items)&&Number.isSafeInteger(data.page)&&data.page>=1&&Number.isSafeInteger(data.total_pages)&&data.total_pages>=1&&Number.isSafeInteger(data.total)&&data.total>=0&&data.page===Math.min(requested,data.total_pages);}
 function networkItemValid(item){return item&&typeof item.incident_id==='string'&&Number.isSafeInteger(item.revision)&&item.revision>=1&&typeof item.source_id==='string'&&typeof item.src_ip==='string'&&typeof item.dst_ip==='string'&&Array.isArray(item.rules)&&Array.isArray(item.coverage)&&item.assessment&&Number.isFinite(item.assessment.score)&&Array.isArray(item.assessment.reasons);}
@@ -60,30 +114,96 @@ function networkPager(){
  $('network-prev').disabled=networkLoading||!networkAvailable||networkPage<=1;$('network-next').disabled=networkLoading||!networkAvailable||networkPage>=networkPages;
  $('network-section').setAttribute('aria-busy',String(networkLoading));
 }
+function networkForecast(status){
+ const list=$('network-growth'),heading=$('network-capacity-prediction');
+ list.replaceChildren();heading.textContent='';
+ if(!status.enabled)return;
+ const view=status.forecast||{},counts=status.counts||{};
+ const fields={events:['保留事件',counts.events],receipts:['持久回执',counts.receipts],batches:['采集批次',counts.batches],
+  empty_heartbeats:['空心跳批次',status.empty_heartbeat_batches],pages:['数据库页',status.page_count],
+  database_bytes:['主库文件',status.database_bytes],wal_bytes:['WAL 文件',status.wal_bytes],
+  storage_bytes:['总文件',status.storage_bytes],disk_free_bytes:['磁盘可用',status.disk_free_bytes]};
+ const reasons={missing:'缺少数据',stale:'样本过期或中断',reset:'计数重置',insufficient:'样本不足',unstable:'增长不稳定',no_stable_growth:'无稳定增长'};
+ const date=n=>Number.isSafeInteger(n)&&n>=0&&n<253402300800?new Date(n*1000).toLocaleString('zh-CN'):'未知';
+ const estimated=fields[view.earliest]?.[0];
+ const days=n=>Number.isFinite(n)&&n>=0?(n===0?'0':n<0.001?'<0.001':String(n)):'未知';
+ const summary=estimated&&Number.isFinite(view.days)?'可估算项中最早耗尽 '+estimated+' · 剩余 '+days(view.days)+' 天':'最早耗尽项未知（'+(reasons[view.state]||'暂无数据')+'）';
+ heading.textContent=summary+' · 采样时间 '+date(view.sampled_at)+' · 数据更新 '+date(view.as_of);
+ for(const [key,[name,value]] of Object.entries(fields)){
+  const m=view.metrics?.[key]||{},row=document.createElement('tr');
+  const fmt=n=>key.endsWith('_bytes')?n.toLocaleString('zh-CN')+' B':n.toLocaleString('zh-CN',{maximumFractionDigits:4});
+  const rate=Number.isFinite(m.per_day)?fmt(m.per_day):'未知（'+(reasons[m.state]||'暂无数据')+'）';
+  for(const content of [name,Number.isSafeInteger(value)&&value>=0?fmt(value):'未知',rate,
+   ['empty_heartbeats','database_bytes','wal_bytes'].includes(key)?'无独立配额':days(m.days)]){
+   const cell=document.createElement('td');cell.textContent=content;row.append(cell);
+  }
+  list.append(row);
+ }
+}
+function networkCapacity(status){
+ networkForecast(status);
+ const panel=$('network-capacity'),summary=$('network-capacity-summary'),list=$('network-capacity-rows');
+ list.replaceChildren();panel.hidden=!status.enabled;
+ if(!status.enabled){panel.open=false;summary.textContent='防火墙日志容量';summary.dataset.level='';return;}
+ const counts=status.counts||{},limits=status.limits||{};
+ const metrics=[
+  ['去重凭据',counts.receipts,limits.receipts,'条'],
+  ['采集批次',counts.batches,limits.batches,'批'],
+  ['保留事件',counts.events,limits.events,'条'],
+  ['数据库页',status.page_count,status.page_limit,'页'],
+  ['存储总量',status.storage_bytes,limits.storage_bytes,'MiB']
+ ];
+ const near=[],full=[],missing=[];
+ const label=value=>{const span=document.createElement('span');span.textContent=value;return span;};
+ for(const [name,used,limit,unit] of metrics){
+  const row=document.createElement('li');row.append(label(name));list.append(row);
+  if(!Number.isSafeInteger(used)||used<0||!Number.isSafeInteger(limit)||limit<1){
+   missing.push(name);row.append(label('暂无数据'));continue;
+  }
+  const ratio=used/limit,remaining=Math.max(0,limit-used);
+  const format=n=>unit==='MiB'?(n>0&&n/1048576<.1?'<0.1':(n/1048576).toFixed(1)):n.toLocaleString('zh-CN');
+  const percent=Math.floor(used*1000/limit)/10;
+  const left='剩余 '+format(remaining)+' '+unit;
+  const meter=document.createElement('meter');meter.min=0;meter.max=limit;meter.high=limit*.7;meter.optimum=0;meter.value=Math.min(used,limit);
+  meter.setAttribute('aria-label',name+'用量');
+  row.append(meter,label(format(used)+' / '+format(limit)+' '+unit+' · '+percent+'%'),label(left));
+  if(ratio>=1){row.dataset.level='full';full.push(name);}
+  else if(ratio>=.7){row.dataset.level='near';near.push(name+' '+percent+'%（'+left+'）');}
+ }
+ const notes=['防火墙日志容量'];
+ if(full.length)notes.push('已达上限 '+full.join('、'));
+ if(near.length)notes.push('接近上限 '+near.join('、'));
+ if(missing.length)notes.push(missing.length+' 项暂无数据');
+ if(!full.length&&!near.length&&!missing.length)notes.push('各项用量均低于 70%');
+ summary.textContent=notes.join(' · ');summary.dataset.level=full.length?'full':near.length?'near':'';
+}
 function networkHealth(status){
+ networkCapacity(status);
  networkLogSources(status);
  if(!status.enabled){text('network-health','网络来源尚未配置，当前没有在线网络检测覆盖。');$('network-sources').replaceChildren();empty($('network-sources'),4,'尚未接入网络来源。');text('network-coverage','');text('network-quality-summary','采集来源与覆盖限制 · 尚未配置');return;}
  const analysis=status.analysis||{},sources=status.sources||[],select=$('network-source'),previous=select.value;
  select.replaceChildren();for(const item of [{source_id:'',hostname:'全部'},...sources]){const option=document.createElement('option');option.value=item.source_id;option.textContent=item.source_id?`${item.hostname||item.source_id} · ${item.source_id}`:'全部';select.append(option);}select.value=sources.some(s=>s.source_id===previous)?previous:'';
  const notes=[status.analysis_enabled===false?'持续检测尚未启用。':`最近检测：${analysis.last_run?when(analysis.last_run):'尚未运行'} · ${analysis.pending?'有待分析记录':'已处理当前收到的记录'} · 累计读取 ${analysis.analyzed_input_records??0} 条`];
  if(status.analysis_enabled!==false&&(!analysis.last_run||Date.now()-Date.parse(analysis.last_run)>120000))notes.push('检测任务尚未更新，请检查后台服务。');
+ const unhealthy=sources.filter(row=>row.status!=='current');
+ if(unhealthy.length)notes.push(`防火墙日志覆盖可能不完整，${unhealthy.length} 个来源需核对最近采集记录。`);
  if(analysis.last_error)notes.push(`检测暂不可用：${analysis.last_error}`);
  if(analysis.missing_raw_records)notes.push(`有 ${analysis.missing_raw_records} 条原始记录在分析前已过期，检测覆盖不完整。`);
  if((status.coverage||[]).length)notes.push(`${networkQuality(status.coverage)}；已过期 ${status.expired_events??0} 条原始事件。`);
  if(Number.isFinite(status.storage_bytes)&&Number.isFinite(status.limits?.storage_bytes))notes.push(`网络存储 ${(status.storage_bytes/1048576).toFixed(1)} / ${(status.limits.storage_bytes/1048576).toFixed(1)} MiB。`);
- if(status.capacity_available===false){const names={events:'原始事件数',receipts:'去重凭据数',batches:'采集批次数',storage:'存储空间'};notes.push('容量已耗尽：'+(status.exhausted||[]).map(key=>names[key]||key).join('、')+'。请处理容量问题后继续接收新数据。');}
+ if(status.capacity_available===false){const names={events:'原始事件数',receipts:'去重凭据数',batches:'采集批次数',storage:'存储空间'};notes.push('容量已耗尽：'+(status.exhausted||[]).map(key=>names[key]||key).join('、')+'。新批次可能无法写入，请核查采集缺口并保留待发数据。');}
  text('network-health',notes.join('\n'));
  const quality=new Map((analysis.source_coverage||[]).map(row=>[row.source_id,row.coverage]));
- const rows=[];for(const source of sources){const tr=document.createElement('tr');cell(tr,`${source.hostname||source.source_id} · ${source.source_id}`);cell(tr,networkCollection[source.status]||source.status);cell(tr,`${source.accepted_total??0} / ${source.rejected_total??0}`);cell(tr,networkQuality(quality.get(source.source_id))||'未记录额外限制；请核对来源登记范围。');rows.push(tr);}
+ const rows=[];for(const source of sources){const tr=document.createElement('tr');cell(tr,`${source.hostname||source.source_id} · ${source.source_id}`);cell(tr,networkSourceState(source));cell(tr,`${source.accepted_total??0} / ${source.rejected_total??0}`);cell(tr,networkQuality(quality.get(source.source_id))||'未记录额外限制；请核对来源登记范围。');rows.push(tr);}
  $('network-sources').replaceChildren(...rows);if(!rows.length)empty($('network-sources'),4,'没有已登记的网络来源。');
  const issues=analysis.coverage_issues||[];
  text('network-coverage',issues.length?`近期 ${issues.length>=50?'至少 ':''}${issues.length} 个关联窗口覆盖不完整，相关结果需要重新核验。\n`+issues.slice(0,5).map(row=>`${row.source_id}：${networkQuality(row.coverage)}`).join('\n')+(issues.length>5?'\n仅展示前 5 个窗口；状态接口最多返回最近 50 个窗口。':''):'当前未记录关联窗口缺口；这不代表完整流量覆盖。');
  text('network-quality-summary',`采集来源与覆盖限制 · ${sources.length} 个来源 · ${sources.filter(row=>row.status!=='current').length} 个采集异常 · ${(analysis.source_coverage||[]).filter(row=>row.coverage?.length).length} 个来源有覆盖限制 · ${issues.length>=50?'至少 ':''}${issues.length} 个不完整窗口`);
 }
 async function loadNetwork(page=networkPage){
- const request=++networkRequest;networkLoading=true;networkPager();text('network-status','正在读取网络检测…');
+ const request=++networkRequest;let statusLoaded=false;networkLoading=true;networkPager();text('network-status','正在读取网络检测…');
  try{
-  const status=await get('/api/network/status');if(request!==networkRequest)return;networkHealth(status);
+  const status=await get('/api/network/status');if(request!==networkRequest)return;networkHealth(status);statusLoaded=true;
   if(!status.enabled){networkPage=networkPages=1;networkAvailable=false;$('network-rows').replaceChildren();empty($('network-rows'),6,'网络来源尚未配置，暂无检测结果。');text('network-page','');text('network-status','');return;}
   const query=new URLSearchParams({page:String(page),limit:'50',focus:$('network-focus').value||'all'});if($('network-source').value)query.set('source_id',$('network-source').value);
   const data=await get('/api/network/incidents?'+query);if(request!==networkRequest)return;
@@ -91,7 +211,12 @@ async function loadNetwork(page=networkPage){
   const rows=[];for(const item of data.items){const tr=document.createElement('tr');cell(tr,when(item.last_seen));cell(tr,item.source_id);const peers=cell(tr,`${item.src_ip} → ${item.dst_ip}`);peers.append(networkSSHSearchActions(item),networkLogAction(item));cell(tr,item.rules.map(rule=>rule.label).join('、')||'模式已撤回');cell(tr,`${item.assessment.score} 分 · ${item.stale?'待重新核验':item.active?(item.assessment.priority||'低分'):'已撤回'}`);const button=document.createElement('button');button.type='button';button.textContent='查看详情';button.addEventListener('click',()=>showNetworkIncident(item.incident_id,item.revision));cell(tr,'').append(button);rows.push(tr);}
   $('network-rows').replaceChildren(...rows);if(!rows.length)empty($('network-rows'),6,'暂无符合条件的事件；没有命中不代表安全或完整覆盖。');
   networkPage=data.page;networkPages=data.total_pages;networkAvailable=data.total>0;text('network-page',`第 ${data.page} / ${data.total_pages} 页 · 共 ${data.total} 个事件`);text('network-status','');
- }catch(error){if(request===networkRequest)text('network-status',error.message+' 已保留上次读取的网络事件与页码；可能不符合新筛选条件。');}
+ }catch(error){
+  if(request===networkRequest&&!statusLoaded){
+   networkCapacity({enabled:false});
+   text('network-health','采集状态和容量读取失败，当前日志覆盖情况未知。');
+  }
+  if(request===networkRequest)text('network-status',error.message+' 已保留上次读取的网络事件与页码；可能不符合新筛选条件。');}
  finally{if(request===networkRequest){networkLoading=false;networkPager();}}
 }
 function renderNetworkDetail(item){
@@ -123,7 +248,7 @@ async function loadNetworkEvidence(page=1){
   if(data.incident_id!==identity||data.revision!==revision||!networkPageValid(data,page))throw new Error('网络证据身份、版本或页码不匹配。');
   const rows=[];for(const item of data.items){
    if(item.source_id!==networkDetail.source_id||item.src_ip!==networkDetail.src_ip||item.dst_ip!==networkDetail.dst_ip||item.boot_id!==networkDetail.boot_id||item.source_profile_revision!==networkDetail.source_profile_revision||!Number.isFinite(item.journal_realtime_us)||!Array.isArray(item.coverage))throw new Error('网络证据与事件来源不匹配。');
-   const tr=document.createElement('tr');cell(tr,networkDate(item.journal_realtime_us));cell(tr,`${item.src_ip} / ${item.src_port??'未知'}`);cell(tr,`${item.dst_ip} / ${item.dst_port??'未知'}`);cell(tr,`${item.protocol} · ${(item.tcp_flags||[]).join(', ')||'未知标志'}`);cell(tr,`${item.direction==='inbound'?'入站':item.direction==='local_input'?'本机入站':item.direction} · ${item.observation_point==='local_input'?'本机入站位置':'采集位置未知'} · ${item.ingress_interface||'未知接口'}\n${networkQuality(item.coverage)||'无额外记录限制'}；最终处置${item.final_outcome==='unknown'?'未知':item.final_outcome}`);rows.push(tr);
+   const tr=document.createElement('tr');cell(tr,networkDate(item.journal_realtime_us));cell(tr,`${item.src_ip} / ${item.src_port??'未知'}`);cell(tr,`${item.dst_ip} / ${item.dst_port??'未知'}`);cell(tr,networkProtocolLabel(item,data));cell(tr,`${item.direction==='inbound'?'入站':item.direction==='local_input'?'本机入站':item.direction} · ${item.observation_point==='local_input'?'本机入站位置':'采集位置未知'} · ${item.ingress_interface||'未知接口'}\n${networkQuality(item.coverage)||'无额外记录限制'}；最终处置${item.final_outcome==='unknown'?'未知':item.final_outcome}`);rows.push(tr);
   }
   $('network-evidence').replaceChildren(...rows);if(!rows.length)empty($('network-evidence'),5,'此版本没有命中证据。');
   networkEvidencePage=data.page;networkEvidencePages=data.total_pages;networkEvidenceAvailable=data.total>0;text('network-evidence-page',`第 ${data.page} / ${data.total_pages} 页 · ${data.total} 条证据`);text('network-evidence-status','');
@@ -187,9 +312,10 @@ function networkLogReadQuery(){
   if(!first||!last||!Number.isFinite(start.valueOf())||!Number.isFinite(end.valueOf())||networkLogLocal(start).slice(0,first.length)!==first||networkLogLocal(end).slice(0,last.length)!==last)throw new Error('请输入有效的本地开始、结束时间；请避开夏令时跳过的时间。');
  }else{if(!hours[mode])throw new Error('请选择有效的时间范围。');end=new Date();start=new Date(end.valueOf()-hours[mode]*3600000);}
  if(start>=end||end-start>604800000)throw new Error('开始时间必须早于结束时间，查询范围最多 7 天。');
- return {source_id,ip,start:start.toISOString(),end:end.toISOString()};
+ const protocol=$('network-log-protocol').value;
+ return {source_id,ip,...(protocol?{protocol}:{}),start:start.toISOString(),end:end.toISOString()};
 }
-function networkLogScope(query){text('network-log-scope',`当前查询：来源 ${query.source_id} · 完整源 IP ${query.ip}\n${when(query.start)} 至 ${when(query.end)}（浏览器本地时间，起止时间均含）。`);}
+function networkLogScope(query){text('network-log-scope',`当前查询：来源 ${query.source_id} · 完整源 IP ${query.ip} · ${query.protocol==='unknown'?'未识别':query.protocol||'全部协议'}\n${when(query.start)} 至 ${when(query.end)}（浏览器本地时间，起止时间均含）。`);}
 async function getNetworkLogs(query,signal){
  const response=await fetch('/api/network/events/search?'+query,{credentials:'same-origin',cache:'no-store',signal});
  if(!response.ok){
@@ -211,7 +337,7 @@ function networkLogIPKey(value){
  return 'v6:'+[...first,...Array(missing).fill('0'),...last].map(part=>parseInt(part,16).toString(16)).join(':');
 }
 function networkLogPageValid(data,query,index){
- return data&&Array.isArray(data.items)&&data.items.length<=50&&typeof data.page_cursor==='string'&&data.page_cursor.length>0&&(data.next_cursor===null||typeof data.next_cursor==='string'&&data.next_cursor.length>0)&&Number.isSafeInteger(data.snapshot)&&data.snapshot>=0&&Array.isArray(data.limitations)&&data.query&&data.query.source_id===query.source_id&&typeof data.query.ip==='string'&&networkLogIPKey(query.ip)!==null&&networkLogIPKey(data.query.ip)===networkLogIPKey(query.ip)&&Date.parse(data.query.start)===Date.parse(query.start)&&Date.parse(data.query.end)===Date.parse(query.end)&&(index===0&&!networkLogPages.length||data.snapshot===networkLogPages[0]?.snapshot)&&data.items.every(item=>item.source_id===data.query.source_id&&item.src_ip===data.query.ip&&typeof item.dst_ip==='string'&&Number.isSafeInteger(item.journal_realtime_us)&&item.journal_realtime_us>=Date.parse(query.start)*1000&&item.journal_realtime_us<=Date.parse(query.end)*1000&&Array.isArray(item.coverage));
+ return data&&Array.isArray(data.items)&&data.items.length<=50&&typeof data.page_cursor==='string'&&data.page_cursor.length>0&&(data.next_cursor===null||typeof data.next_cursor==='string'&&data.next_cursor.length>0)&&Number.isSafeInteger(data.snapshot)&&data.snapshot>=0&&Array.isArray(data.limitations)&&data.query&&data.query.source_id===query.source_id&&data.query.protocol===query.protocol&&typeof data.query.ip==='string'&&networkLogIPKey(query.ip)!==null&&networkLogIPKey(data.query.ip)===networkLogIPKey(query.ip)&&Date.parse(data.query.start)===Date.parse(query.start)&&Date.parse(data.query.end)===Date.parse(query.end)&&(index===0&&!networkLogPages.length||data.snapshot===networkLogPages[0]?.snapshot)&&data.items.every(item=>(!query.protocol||data.protocols?.[item.event_id]?.transport===query.protocol)&&item.source_id===data.query.source_id&&item.src_ip===data.query.ip&&typeof item.dst_ip==='string'&&Number.isSafeInteger(item.journal_realtime_us)&&item.journal_realtime_us>=Date.parse(query.start)*1000&&item.journal_realtime_us<=Date.parse(query.end)*1000&&Array.isArray(item.coverage));
 }
 async function loadNetworkLogPage(index,cursor=null){
  if(!networkLogQuery||!networkLogSourceAvailable())return;
@@ -221,7 +347,7 @@ async function loadNetworkLogPage(index,cursor=null){
   const params=new URLSearchParams({...query,limit:'50'});if(cursor)params.set('cursor',cursor);
   const data=await getNetworkLogs(params,networkLogController.signal);if(request!==networkLogRequest)return;
   if(!networkLogPageValid(data,query,index))throw new Error('网络日志返回异常，请重新提交查询。');
-  const rows=[];for(const item of data.items){const tr=document.createElement('tr');cell(tr,`${networkDate(item.journal_realtime_us)}\n${item.source_id}`);cell(tr,`${item.src_ip} / ${item.src_port??'未知'}`);cell(tr,`${item.dst_ip} / ${item.dst_port??'未知'}`);cell(tr,`${item.protocol} · ${(item.tcp_flags||[]).join(', ')||'未知标志'}`);cell(tr,`${item.direction==='inbound'?'入站':item.direction==='local_input'?'本机入站':item.direction} · ${item.observation_point==='local_input'?'本机入站位置':'采集位置未知'} · ${item.ingress_interface||'未知接口'}\n${networkQuality(item.coverage)||'无额外记录限制'}；最终处置${item.final_outcome==='unknown'?'未知':item.final_outcome}`);rows.push(tr);}
+  const rows=[];for(const item of data.items){const tr=document.createElement('tr');cell(tr,`${networkDate(item.journal_realtime_us)}\n${item.source_id}`);cell(tr,`${item.src_ip} / ${item.src_port??'未知'}`);cell(tr,`${item.dst_ip} / ${item.dst_port??'未知'}`);cell(tr,networkProtocolLabel(item,data));cell(tr,`${item.direction==='inbound'?'入站':item.direction==='local_input'?'本机入站':item.direction} · ${item.observation_point==='local_input'?'本机入站位置':'采集位置未知'} · ${item.ingress_interface||'未知接口'}\n${networkQuality(item.coverage)||'无额外记录限制'}；最终处置${item.final_outcome==='unknown'?'未知':item.final_outcome}`);rows.push(tr);}
   $('network-log-rows').replaceChildren(...rows);if(!rows.length)empty($('network-log-rows'),5,'没有匹配的已保留网络日志；无匹配不代表没有活动或完整覆盖。');
   networkLogQuery={...data.query};networkLogIndex=index;networkLogPages[index]={cursor:data.page_cursor,next:data.next_cursor,snapshot:data.snapshot};networkLogPages.length=index+1;
   networkLogScope(networkLogQuery);text('network-log-page',`第 ${index+1} 页 · 本页 ${data.items.length} 条${data.next_cursor?' · 还有下一页':''}`);
@@ -238,7 +364,7 @@ function networkLogAction(item){
  button.addEventListener('click',async event=>{event.stopPropagation();const dialog=$('network-dialog');if(dialog.open){if(typeof dialog.close==='function')dialog.close();else{dialog.removeAttribute('open');clearNetworkDetail();}}setWorkspace('network');setNetworkView('logs');
   invalidateNetworkLogs('正在准备此来源的网络日志查询…');const request=networkLogRequest;
   if(!networkLogEnabled||!networkLogSourceList.some(source=>source.source_id===item.source_id)){await loadNetwork();if(request!==networkLogRequest)return;}
-  $('network-log-source').value=networkLogSourceList.some(source=>source.source_id===item.source_id)?item.source_id:'';$('network-log-ip').value=item.src_ip;
+  $('network-log-source').value=networkLogSourceList.some(source=>source.source_id===item.source_id)?item.source_id:'';$('network-log-ip').value=item.src_ip;$('network-log-protocol').value='';
   const first=Date.parse(item.first_seen),last=Date.parse(item.last_seen);$('network-log-window').value=Number.isFinite(first)&&Number.isFinite(last)&&first<=last?'custom':'24h';$('network-log-dates').hidden=$('network-log-window').value!=='custom';
   if($('network-log-window').value==='custom'){$('network-log-start').value=networkLogLocal(first-1800000);$('network-log-end').value=networkLogLocal(last+1800000);}
   const pending=submitNetworkLogs();$('network-log-ip').focus?.();return pending;
@@ -248,6 +374,7 @@ function initializeNetworkLogs(){
  setNetworkView('findings');$('network-log-window').value='24h';text('network-log-timezone',`时间按浏览器时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone} 输入并转换为 UTC 查询；夏令时重复时刻使用浏览器的较早偏移。`);
  for(const name of ['findings','logs']){$('network-view-'+name).addEventListener('click',()=>setNetworkView(name));$('network-view-'+name).addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();const next=event.key==='Home'?'findings':event.key==='End'?'logs':name==='findings'?'logs':'findings';setNetworkView(next);$('network-view-'+next).focus?.();}});}
  for(const id of ['network-log-source','network-log-ip','network-log-start','network-log-end'])$(id).addEventListener(id==='network-log-source'?'change':'input',()=>invalidateNetworkLogs());
+ $('network-log-protocol').addEventListener('change',()=>invalidateNetworkLogs());
  $('network-log-window').addEventListener('change',()=>{$('network-log-dates').hidden=$('network-log-window').value!=='custom';invalidateNetworkLogs();});
  $('network-log-form').addEventListener('submit',event=>{event.preventDefault();return submitNetworkLogs();});$('network-log-refresh').addEventListener('click',submitNetworkLogs);
  $('network-log-prev').addEventListener('click',()=>{const index=networkLogIndex-1;if(!networkLogLoading&&index>=0)return loadNetworkLogPage(index,networkLogPages[index].cursor);});

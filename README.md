@@ -6,17 +6,84 @@
 
 **Why:** small security teams drown in duplicate, low-value alerts. Aggressive grouping cuts the noise but can hide an attack, and most tools never say how often that happens.
 
-**Current work:** production AI triage and detection beyond SSH. Further demo
-work is paused; the reproducible baseline below remains available. See the
+## Review load and write latency
+
+Run the combined synthetic exercise from a Python 3.12 development environment.
+
+```bash
+python -IB scripts/r3_demo.py --include-r2
+```
+
+The [personal schedule / 个人复核演练](docs/r3-review.md) follows a case
+across pages, estimates the shortfall before upcoming deadlines and checks
+manual handoff and independent review. Every case stays visible within its
+authorized scope. Compare [queue pressure and coverage](docs/r3-queues.md)
+using the same decisions and arrival times. Added coverage and actual service
+time are measured separately.
+
+The [optional batch writer and recovery guide](docs/r3-writes.md) explains
+the SQLite connection lifetime, safe cutback and how to reproduce the original
+paired comparison and the additional unprobed measurements. The batch writer
+and review planning both default off. These commands use disposable local
+fixtures and require no provider credentials.
+
+## Offline shift exercise
+
+With Python 3.12 and the development dependencies installed, run
+`python -IB scripts/r2_demo.py` from this source tree. The
+[walkthrough / 中文演练](docs/r2-demo.md) uses disposable records, two
+analysts and an independent reviewer. It opens no listener. Add `--briefs`
+to verify [local handoff files](docs/r2-briefs.md) and scoped bookmarks. The
+[shared weekly owner](docs/r2-weekly.md) now blocks new paid requests without
+verified authorization. Historical evaluation commands retain offline replay.
+
+The [mixed-stream protocol and paired navigation exercise](docs/r2-mixed.md)
+uses separate prediction and scoring passes. The [two-person review page](docs/r2-blind-ui.md)
+accepts [versioned, signed packets](docs/r2-blind.md). Both reading groups
+and blind review require explicit opt-in on a prepared, isolated team copy.
+
+For offline durability checks, use the [cross-version recovery drills](docs/r2-recovery.md),
+[detached read-only reconciliation](docs/r2-custody.md),
+[90-minute synthetic load](docs/r2-soak.md) and [paired write comparison](docs/r2-writes.md).
+The batch writer requires explicit opt-in. Run the timing comparison separately.
+
+**Current work:** production AI triage and detection beyond SSH. See the
 [production plan and active issues](./docs/production-plan.md). The
 [configurable model evaluator](./docs/model-triage.md) supports OpenAI, DeepSeek,
 Z.AI and compatible APIs with a shared evaluation budget. The
 [evidence-aware SSH/HTTP benchmark](./docs/triage-evidence.md) checks typed claims
 and noise recommendations on separate synthetic development/holdout scenarios.
 The optional [manual review workflow](./docs/manual-ai-triage.md) adds summary
-previews, durable jobs and human feedback to the telemetry console. A fresh
+previews, durable jobs and human feedback to the telemetry console.
+[Scheduled monitoring and SSH review](./docs/ai-monitoring.md) adds a shared
+monthly and daily budget, key rotation and reversible closure of narrowly
+authorized low-risk incidents. Automation is opt-in. A fresh
 [three-model comparison](./docs/eval/triage-pilot-model-comparison.md) supports
 Luna low as a pilot candidate; the workflow remains disabled by default.
+
+## Offline review candidate
+
+The [release checklist](./docs/release-candidate.md) separates local verification,
+deployment and acceptance with real sources. Reproduce the [collector and AI
+recovery checks](./docs/reliability-review.md), [storage measurements](./docs/collection-performance.md),
+[recovery drill](./docs/offline-recovery.md) and [defensive replay](./docs/defensive-quality.md).
+The published demo figures below use the original inputs and scoring protocol.
+
+The [investigation workspace](./docs/investigation.md) adds grouped SSH, HTTP
+case and network search, evidence, AI history and human review. For a local
+two-person exercise, use the [isolated collaboration guide](./docs/team-collaboration.md),
+[API](./docs/team-api.md) and [upgrade and cutback procedure](./docs/team-migration.md).
+The separate application defaults off. It can only simulate a case label change.
+It has no collector, provider, host or notification transport.
+
+With Python 3.12 in an isolated environment, run the synthetic exercise with
+the following commands. The exercise generates temporary identities and data.
+
+```bash
+python -m pip install -e '.[dev,ai]'
+export PYTHONPATH="$PWD/backend"
+python scripts/rehearse_team.py
+```
 
 <!-- generated:readme-results -->
 **Results:** on a labelled synthetic week (seed 20261115), 32,458 raw alerts become **50 incidents surfaced (99.85 % fewer)**; **41 of 60 attacks are caught, miss rate 31.7 % (95 % CI 21.7 %–43.3 %)**, precision 0.82. Tuple dedup keeps 28,716 incidents and misses 96.7 % at the same bar. On real LANL authentication data the rules see only 4 of 74 red-team episodes. Model triage (`claude-opus-5`) then dismisses 5 of 7 false alarms on the synthetic week and 23 of 29 false alarms on LANL without dismissing a single attack, at about $0.025 per incident. The method, baselines and limits are in [EVALUATION.md](./EVALUATION.md).
@@ -121,6 +188,11 @@ raw logs ─► detection rules ─► alerts ─► dedup ─► correlate ─�
 | Read-only web demo: replay of the synthetic week, incident detail, response on lab copies | |
 | Hash-chained audit log, evidence vault, replay | GRC evidence and risk register (only a fixed control mapping exists) |
 | Field pilot: persistent ingestion, read-only console, manual block/unblock with verification, encrypted off-host recovery packages | Knowledge base, external intelligence ingestion, authorized scanning, PostgreSQL |
+
+The authenticated operator console includes a [traffic map](docs/traffic-map.md)
+and [protocol evidence](docs/soc-protocols.md). The map uses local observations
+and offline geolocation. [FOFA enrichment](docs/fofa-plan.md) is planned and
+disabled. No map request contacts an intelligence provider.
 
 The planned items are described in [ROADMAP.md](./ROADMAP.md) and the design
 documents under `docs/`; they are design only. Exactly what exists in code is

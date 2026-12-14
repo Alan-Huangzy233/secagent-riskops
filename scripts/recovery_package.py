@@ -294,6 +294,10 @@ def stable_copy(source: Path, target: Path) -> dict:
     this. Re-reading the source and comparing digests can: equal digests mean
     the copy holds content that actually existed, whichever inode carried it.
     """
+    # A library caller may not have applied the CLI's private creation mask.
+    # Protect pending bodies before the first byte is copied and never reuse
+    # an existing target inode in a supposed fresh recovery directory.
+    target.touch(mode=0o600, exist_ok=False)
     for _ in range(STABLE_READ_ATTEMPTS):
         if source.stat().st_size > MAX_STATE_FILE_BYTES:
             raise PackageError(f'{source.name} is larger than the state file limit')
@@ -479,6 +483,7 @@ def snapshot_database(spec: dict, contents: Path, census: bool, *, origin=None) 
                 raise PackageError('HTTP databases require an explicit http_recovery cohort')
             if origin.execute("SELECT 1 FROM sqlite_master WHERE name='network_receipts'").fetchone():
                 raise PackageError('Network databases require an explicit network_recovery cohort')
+        target.touch(mode=0o600, exist_ok=False)
         with closing(sqlite3.connect(target)) as copy:
             origin.backup(copy)
             if copy.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
@@ -918,6 +923,8 @@ def inspect_component(component: dict, root: Path) -> dict:
         sha, size = digest_file(path)
         if sha != component['sha256'] or size != component['bytes']:
             result['problems'].append('the snapshot does not match the manifest digest')
+            result['ok'] = False
+            return result  # Do not open a SQLite image that failed its envelope check.
         # immutable=1 keeps the check from creating -wal/-shm sidecars beside a
         # restored snapshot; packages never carry a populated WAL, so the
         # promise the flag makes is one the builder already enforced.

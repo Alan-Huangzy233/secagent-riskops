@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS http_incidents(
 );
 CREATE INDEX IF NOT EXISTS http_incidents_page ON http_incidents(hour DESC,seq DESC);
 CREATE INDEX IF NOT EXISTS http_incidents_peer ON http_incidents(client_ip,hour DESC,seq DESC);
+CREATE INDEX IF NOT EXISTS http_incidents_peer_stream ON http_incidents(client_ip,source_id,service_id,hour DESC,seq DESC);
 CREATE INDEX IF NOT EXISTS http_incidents_stream ON http_incidents(source_id,service_id,hour DESC,seq DESC);
 CREATE TABLE IF NOT EXISTS http_incident_revisions(
     incident_id TEXT NOT NULL,revision INTEGER NOT NULL,payload_json TEXT NOT NULL,
@@ -253,22 +254,41 @@ def process(store, now, *, intake_limit=200, window_limit=5):
     return {"caught_up": caught_up and not pending, "windows_processed": processed}
 
 
-def status(db):
+def status(db, *, enrolled=None):
     high = db.execute("SELECT seq FROM sqlite_sequence WHERE name='http_events'").fetchone()
     cursor = meta(db, "cursor", 0)
     pending = db.execute("SELECT 1 FROM http_windows WHERE dirty=1 LIMIT 1").fetchone() is not None
+    scope, args = enrollment(enrolled)
     issues = [dict(row) for row in db.execute("SELECT source_id,service_id,client_ip,hour,coverage FROM http_windows "
-                                            "WHERE coverage IN ('context_limit','expired_context') ORDER BY updated_at DESC LIMIT 50")]
+                                            "WHERE coverage IN ('context_limit','expired_context') AND " + scope +
+                                            " ORDER BY updated_at DESC LIMIT 50", args)]
     return {"version": VERSION, "correlation_version": CORRELATION_VERSION, "last_run": meta(db, "last_run"),
             "last_error": meta(db, "last_error"), "pending": pending or cursor < (high[0] if high else 0),
             "analyzed_input_records": meta(db, "analyzed_input_records", 0),
             "missing_raw_records": meta(db, "missing_raw_records", 0), "coverage_issues": issues}
 
 
-def list_cases(db, *, source_id=None, service_id=None, focus="all", page=1, limit=50):
+def enrollment(enrolled, alias=""):
+    """Scope a query to pairs, never the Cartesian product of two allowlists.
+
+    Split a large enrollment (up to 200 sources x 32 services) so even the
+    narrow peer reader can keep its existing per-value SQLite length limit.
+    """
+    if enrolled is None:
+        return "1=1", []
+    pairs = list(enrolled.items())
+    args = [canonical(dict(pairs[i:i+24])) for i in range(0, len(pairs), 24)]
+    if not args:
+        return "0", []
+    parts = ["SELECT s.key,v.value FROM json_each(?) s JOIN json_each(s.value) v"] * len(args)
+    return f"({alias}source_id,{alias}service_id) IN (" + " UNION ALL ".join(parts) + ")", args
+
+
+def list_cases(db, *, source_id=None, service_id=None, focus="all", page=1, limit=50, enrolled=None, decode=None):
     if focus not in ("all", "attention", "low", "retracted") or not 1 <= page <= 1000000 or not 1 <= limit <= 200:
         raise ValueError("Invalid HTTP incident page")
-    where, params = ["1=1"], []
+    scope, params = enrollment(enrolled)
+    where = [scope]
     for key, value in (("source_id", source_id), ("service_id", service_id)):
         if value is not None:
             where.append(key + "=?")
@@ -283,9 +303,10 @@ def list_cases(db, *, source_id=None, service_id=None, focus="all", page=1, limi
     total = db.execute("SELECT count(*) FROM http_incidents WHERE " + clause, params).fetchone()[0]
     pages = max(1, (total + limit - 1) // limit)
     page = min(page, pages)
-    rows = db.execute("SELECT payload_json FROM http_incidents WHERE " + clause + " ORDER BY hour DESC,seq DESC LIMIT ? OFFSET ?",
+    rows = db.execute("SELECT * FROM http_incidents WHERE " + clause + " ORDER BY hour DESC,seq DESC LIMIT ? OFFSET ?",
                       (*params, limit, (page - 1) * limit)).fetchall()
-    return {"items": [json.loads(r[0]) for r in rows], "page": page, "total_pages": pages, "total": total}
+    return {"items": [decode(r) if decode else json.loads(r["payload_json"]) for r in rows],
+            "page": page, "total_pages": pages, "total": total}
 
 
 def get_case(db, identity, revision=None):
