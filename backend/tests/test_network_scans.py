@@ -318,6 +318,16 @@ def analyzed(world):
         pass
 
 
+def test_the_state_says_whether_lines_are_waiting_for_the_scan_detection(world):
+    assert not world.store.analysis_status()["scans_pending"]
+    world.deliver([world.line(100 + index, ago=30 - index) for index in range(6)])
+    analyzed(world)
+    state = world.store.analysis_status()
+    assert state["scans_pending"] and not state["pending"]      # The cases are done, the scans are not.
+    world.look()
+    assert not world.store.analysis_status()["scans_pending"]
+
+
 @pytest.mark.parametrize("knocks", [400, 900])
 def test_the_first_start_finds_a_scan_before_many_later_lines(tmp_path, monkeypatch, knocks):
     world = World(tmp_path / "network.sqlite3")

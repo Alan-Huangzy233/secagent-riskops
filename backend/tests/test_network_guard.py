@@ -1,11 +1,16 @@
 """Authored firewall graphs only; no captured source rules or host addresses."""
 from copy import deepcopy
+from pathlib import Path
 import shlex
+import sys
 
 import pytest
 
 from app.telemetry.network_guard import NetworkGuardError, log_rule_snapshot, terminal_set_snapshot
 from app.telemetry.network_protocol import encode, fingerprint
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'scripts'))
+import scan_log_rule  # noqa: E402
 
 IDENTITIES = ('inet/synthetic/denied_sources',)
 
@@ -533,3 +538,27 @@ def test_labels_without_a_claim_need_no_way_to_the_rule():
     assert len(log_rule_snapshot(forward_only, (BLOCK,))) == 3
     for harmless in (change('INPUT', '-j ACCEPT'), hidden('user', verdicts(CALL)), views(after=nft_table('filter', [CALL], family='ip'))):
         assert log_rule_snapshot(harmless, (BLOCK,)) == log_rule_snapshot(views(), (BLOCK,))
+
+
+SCAN = '[SCAN]'
+
+
+def scan_rule(*ports):
+    """The rule of scripts/scan_log_rule.py as iptables lists it."""
+    text = ' '.join(shlex.quote(word) for word in scan_log_rule.rule(ports)).replace("'", '"')
+    return text.replace('--syn', '-m tcp --tcp-flags FIN,SYN,RST,ACK SYN').replace(' --hashlimit-htable-expire 3600000', '')
+
+
+def test_the_optional_scan_rule_is_part_of_the_fingerprint_and_its_senders_are_not():
+    def rows(value):
+        return log_rule_snapshot(value, (BLOCK, SCAN), (BLOCK,))
+    there = change('noise', scan_rule('443', '20000:20100'), at=0)
+    base = rows(there)
+    assert fingerprint(base) != fingerprint(kept(views())) and SCAN in str(base)
+    # What `ufw allow` writes and what comes behind the rule leaves it alone.
+    assert rows(views({**FILTER, 'noise': [scan_rule('443', '20000:20100'), *FILTER['noise']], 'user': [*FILTER['user'], '-p tcp --dport 8080 -j ACCEPT']})) == base
+    for other in (change('noise', scan_rule('443'), at=0), change('noise', scan_rule('443', '20000:20100').replace('2/min', '3/min'), at=0),
+                  change('user', scan_rule('443', '20000:20100'), at=0)):
+        assert rows(other) != base
+    with pytest.raises(NetworkGuardError, match='log_rule_missing'):
+        rows(views())

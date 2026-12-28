@@ -109,7 +109,8 @@ scanner's scripts at SSH and of several wrong logins at the console. The rules a
 [scan detection](scan-detection.md).
 
 An earlier release shows a waiting notice about scans as one about a network case. Delivered
-ones stay in the inbox, but only their titles say something there: address and server.
+ones stay in the inbox, but only their titles say something there: address and server, or how
+many there were.
 
 ## Daily briefings
 

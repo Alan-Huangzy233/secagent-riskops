@@ -209,7 +209,7 @@ function networkHealth(status){
  if(!status.enabled){text('network-health','网络来源尚未配置，当前没有在线网络检测覆盖。');$('network-sources').replaceChildren();empty($('network-sources'),4,'尚未接入网络来源。');text('network-coverage','');text('network-quality-summary','采集来源与覆盖限制 · 尚未配置');return;}
  const analysis=status.analysis||{},sources=status.sources||[],select=$('network-source'),previous=select.value;
  select.replaceChildren();for(const item of [{source_id:'',hostname:'全部'},...sources]){const option=document.createElement('option');option.value=item.source_id;option.textContent=item.source_id?`${item.hostname||item.source_id} · ${item.source_id}`:'全部';select.append(option);}select.value=sources.some(s=>s.source_id===previous)?previous:'';
- const notes=[status.analysis_enabled===false?'持续检测尚未启用。':`最近检测：${analysis.last_run?when(analysis.last_run):'尚未运行'} · ${analysis.pending?'有待分析记录':'已处理当前收到的记录'} · 累计读取 ${analysis.analyzed_input_records??0} 条`];
+ const notes=[status.analysis_enabled===false?'持续检测尚未启用。':`最近检测：${analysis.last_run?when(analysis.last_run):'尚未运行'} · ${analysis.pending?'有待分析记录':analysis.scans_pending?'扫描名单还在补充':'已处理当前收到的记录'} · 累计读取 ${analysis.analyzed_input_records??0} 条`];
  if(status.analysis_enabled!==false&&(!analysis.last_run||Date.now()-Date.parse(analysis.last_run)>120000))notes.push('检测任务尚未更新，请检查后台服务。');
  const unhealthy=sources.filter(row=>row.status!=='current'||row.quiet_since);
  if(unhealthy.length)notes.push(`防火墙日志覆盖可能不完整，${unhealthy.length} 个来源需核对最近采集记录。`);
