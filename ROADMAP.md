@@ -43,17 +43,29 @@ console notifications and UTC daily briefings are implemented. Current position:
   HTTP daily briefings, same-host recovery/history, isolated Nginx HTTPS and
   bounded workload acceptance are also implemented. No business website is
   currently available for real-source acceptance; keep #119 open for that gate.
-- **Network foundation deployed; sustained acceptance remains (#120).**
-  Reviewed passive sources now feed [durable collection](./docs/network-ingestion.md),
+- **Network foundation implemented; sustained acceptance remains (#120).**
+  Reviewed passive sources feed [durable collection](./docs/network-ingestion.md),
   [TCP findings, versioned evidence, scores and console notices](./docs/network-analysis.md).
   Limited UDP observations and empty heartbeats do not imply full traffic coverage.
   [Enrollment guards and paired recovery](./docs/network-enrollment.md) are implemented;
   sustained operation, source-specific coverage and long-term receipt/capacity
   governance remain in #120 and [#152](https://github.com/Alan-Huangzy233/secagent-riskops/issues/152). Repository defaults
-  remain opt-in; that differs from the maintained deployment's activated sources.
+  remain opt-in.
+- **Recognise scans and attempts to get in** ([#151](https://github.com/Alan-Huangzy233/secagent-riskops/issues/151),
+  planned; [facts and stages](./docs/scan-detection.md)). The console shall show scans, for
+  example with nmap, and attempts to get in as such:
+  1. *Console only.* One row and one notice for each scan, however long it goes on, notices
+     about unknown addresses at SSH, and beside every result what the logs behind it cannot
+     show.
+  2. *An optional log rule with a limit for each sender.* It only writes, and the number of
+     lines for one scan stays bounded.
+  3. *More kinds of sources*, for example the logs of offered services.
+  4. *Memory and tuning.* Visitors that come back, known survey scanners folded away, and
+     thresholds that are tested with recorded lines.
+
+  No stage blocks anything by itself, and protected addresses are never proposed.
 - **IP search and investigation pivots delivered** ([#145](https://github.com/Alan-Huangzy233/secagent-riskops/issues/145), PR #172).
-  Visible SSH alert/log filters and network-to-SSH pivots are deployed and checked
-  on desktop/mobile, including protected-address search and exact-IP paging.
+  Visible SSH alert/log filters and network-to-SSH pivots work on desktop and mobile, including protected-address search and exact-IP paging.
   [HTTP incident lookup](./docs/http-search.md) adds exact connection-IP filtering
   with source/service scope. The offline [grouped investigation](docs/investigation.md)
   adds cross-type results. Raw HTTP log search remains open in #146.
