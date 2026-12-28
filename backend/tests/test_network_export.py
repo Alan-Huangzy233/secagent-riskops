@@ -270,8 +270,10 @@ def test_exited_parent_cannot_leave_stdout_holding_child_past_deadline():
         with pytest.raises(exporter.ExportError, match='subprocess_deadline'):
             list(chunks)
         for _ in range(50):
-            proc = Path(f'/proc/{child_pid}/stat')
-            if not proc.exists() or proc.read_text().split()[2] == 'Z':
+            try:
+                if Path(f'/proc/{child_pid}/stat').read_text().split()[2] == 'Z':
+                    break
+            except (FileNotFoundError, ProcessLookupError):     # It can go between opening and reading.
                 break
             time.sleep(.01)
         else:
