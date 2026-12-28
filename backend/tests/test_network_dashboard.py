@@ -317,6 +317,14 @@ assert.match($('network-health').textContent,/当前日志覆盖情况未知/);
 """)
 
 
+def test_the_top_line_does_not_say_done_while_the_list_of_scans_is_being_filled():
+    run_dashboard(FIXTURE + r"""
+for(const [analysis,word] of [[{pending:true,scans_pending:true},'有待分析记录'],[{pending:false,scans_pending:true},'扫描名单还在补充'],[{pending:false,scans_pending:false},'已处理当前收到的记录'],[{pending:false},'已处理当前收到的记录']]){
+ networkHealth({...networkFixture,analysis:{...networkFixture.analysis,...analysis}});assert.ok($('network-health').textContent.includes(word),word);
+}
+""")
+
+
 def test_the_notices_about_visitors_say_what_happened_and_what_to_do():
     run_dashboard(r"""
 const say=payload=>notificationText({kind:'access',payload:{ip:'8.8.8.8',protected:false,seen_at:1767225600,...payload}}),at=when(1767225600000);

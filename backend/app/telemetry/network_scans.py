@@ -362,6 +362,13 @@ def advance(store, now, *, limit=LINES, protected=lambda address: False):
     return len(rows) == limit
 
 
+def pending(db):
+    """Whether lines are waiting that the scan detection has not looked at yet."""
+    state = meta(db, STATE)
+    newest = db.execute("SELECT coalesce(max(receipt_seq),0) FROM network_context").fetchone()[0]
+    return state is None or newest > state["cursor"]
+
+
 def listing(db, *, page=1, limit=50, source_id=None, address=None):
     if type(page) is not int or not 1 <= page <= 1_000_000 or type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("invalid_network_scan_page")
@@ -371,12 +378,10 @@ def listing(db, *, page=1, limit=50, source_id=None, address=None):
         names = [name for name in names if source_id in meta(db, name)["servers"]]
     pages = max(1, (len(names) + limit - 1) // limit)
     page = min(page, pages)
-    state = meta(db, STATE)
-    newest = db.execute("SELECT coalesce(max(receipt_seq),0) FROM network_context").fetchone()[0]
     items = [{**scan, "servers": {source: {**{key: value for key, value in server.items() if key not in ("rule", "beyond")}, "asked": asked(server)}
                                   for source, server in scan["servers"].items()}} for scan in (meta(db, name) for name in names[(page - 1) * limit:page * limit])]
     return {"items": items, "page": page, "total_pages": pages, "total": len(names),
-            "pending": state is None or newest > state["cursor"]}
+            "pending": pending(db)}
 
 
 def oldest_waiting(store):

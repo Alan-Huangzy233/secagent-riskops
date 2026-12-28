@@ -519,7 +519,7 @@ class NetworkStore:
     def analysis_status(self):
         with self.connection() as db:
             db.execute("BEGIN")
-            return network_incidents.status(db)
+            return {**network_incidents.status(db), "scans_pending": network_scans.pending(db)}
 
     def incidents(self, **kwargs):
         with self.connection() as db:
