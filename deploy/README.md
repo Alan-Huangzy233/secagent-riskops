@@ -39,6 +39,9 @@ The API unit binds to loopback. HTTP Basic credentials require an encrypted
 transport when accessed remotely, such as an SSH tunnel or HTTPS reverse proxy.
 The optional socket proxy also defaults to loopback; explicitly adapt its address,
 interface and access controls before using it on a management network.
+Its service only `Wants=` the API. With `Requires=`, systemd gives the socket up when the
+API cannot start for a while and an open console page keeps asking, and the socket then
+stays closed after the API works again.
 
 ## Collector and exporter
 
@@ -116,10 +119,17 @@ release/rollback acceptance procedure.
   AbuseIPDB. Dashboard refresh and offline lookup do not make that request.
 - Refresh is manual by default, with optional 1/5/15-minute intervals. Pagination
   includes total pages and direct page navigation.
-- `scripts/backup_telemetry.py` creates verified SQLite copies and keeps the
+- `scripts/backup_telemetry.py` creates verified SQLite copies (the directory needs
+  a file system with hard links, so not FAT or exFAT) and keeps the
   newest seven; `--keep <n>` or `RISKOPS_BACKUP_KEEP=<n>` (one drop-in covers
   every ExecStart line of the unit) changes that. Store backups securely and
   separately from published source code.
+- `scripts/verified_daily.py daily` makes the same copy, compresses it, reads it back
+  and compares it, and keeps three such archives. The optional drop-in
+  `deploy/systemd/verified-daily-backup.conf.example` uses it; see
+  [small, verified daily copies](../docs/backup-serialization.md#small-verified-daily-copies).
+  `scripts/sqlite_snapshot.py` is the space-saving way of copying that this program and
+  the recovery package share.
 - `scripts/recovery_package.py build --config <file> --output-dir <directory>`
   bundles what a restore actually needs: consistent snapshots of every
   configured database, the collector cursors that match them, and a manifest
@@ -143,10 +153,11 @@ release/rollback acceptance procedure.
   `root:<account group> 0750` and build with `--share-group <account group>` so
   each published package is group-readable and only its `confirmations/`
   directory is group-writable. The peer name comes from the key, never from the
-  client; the client may only `list`, `fetch <backup-id> <file>` for a file that
-  package's own manifest lists, and `ack <backup-id> <sha256>` once it holds the
-  published object. It cannot supply a path, open a shell or forward a port, and
-  its only write is its own confirmation record.
+  client; the client may only `list`, `fetch <backup-id> <file> [<offset> [<length>]]`
+  for a file that package's own manifest lists (whole, or the part it still lacks),
+  and `ack <backup-id> <sha256>` once it holds the published object. It cannot supply
+  a path, open a shell or forward a port, and its only write is its own confirmation
+  record.
 - `deploy/systemd/secagent-riskops-recovery-package.service` and `.timer` build
   one package a day and then prune. Both backup services use the same local
   lock, so overlapping scheduled or boot catch-up runs queue during normal
@@ -157,17 +168,30 @@ release/rollback acceptance procedure.
   `/etc/secagent-riskops/recovery-package.json`, encrypts with a public-only
   keyring in `/var/lib/secagent-riskops-recovery/gnupg`, and publishes to
   `/var/backups/secagent-riskops-packages` for the `riskops-backup` group.
+- `deploy/systemd/secagent-riskops-offsite-status.service` and `.timer` run
+  `scripts/offsite_status.py` every hour as `riskops-backup`. It reads the packages
+  and their confirmations and leaves the console a small file with ages and sizes, so
+  that a missing package, a node that stopped pulling or too little space for the next
+  package raises an alarm. The units are optional; see
+  [off-site copies](../docs/console-notifications.md#off-site-copies).
+- `deploy/systemd/recovery-package-prune-first.conf.example` is an optional drop-in that
+  removes confirmed packages before the build as well, so that one failed build does not
+  make every later one fail. See
+  [prune before the build](../docs/offline-recovery.md#prune-before-the-build).
 - `scripts/pull_recovery_packages.py --target <ssh-destination> --destination
-  <directory>` runs on the backup node. It pulls, checks every file against the
-  package's `SHA256SUMS`, publishes the copy only once it verifies, and then
+  <directory>` runs on the backup node. It pulls in parts over several connections,
+  goes on where it was after a broken line or a restart, checks every file against
+  the package's `SHA256SUMS`, publishes the copy only once it verifies, and then
   confirms it. The control node holds no credential for the backup node, so a
-  compromised control node cannot delete what the node already pulled.
+  compromised control node cannot delete what the node already pulled. See
+  [download on the backup node](../docs/offline-recovery.md#download-on-the-backup-node).
 - `scripts/recovery_package.py prune <store> --keep <n> --require-confirmations
   <n>` reports which local packages an independent confirmed copy protects, and
   deletes them with `--apply`. It never goes below the retained generations,
   never touches a package whose manifest it cannot read, and refuses any package
   directory holding files it did not publish. Without confirmations it deletes
-  nothing, which is why a package timer is only safe once a node is pulling.
+  no package, which is why a package timer is only safe once a node is pulling. It
+  also removes what a killed build has left behind.
 - `scripts/reparse_ssh_telemetry.py --database <absolute-path>` defaults to dry-run.
   Applying requires `--apply --backup <new-absolute-path>` and a maintenance pause
   for writers. Raw record identity and existing incident links are protected.

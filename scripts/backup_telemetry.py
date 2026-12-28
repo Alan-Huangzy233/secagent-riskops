@@ -4,7 +4,10 @@ import argparse
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import re
+import runpy
 import sqlite3
+import tempfile
 
 DEFAULT_KEEP = 7
 
@@ -29,32 +32,42 @@ def main():
     # Keep incomplete copies out of the retention set.  A power loss or a
     # failed SQLite backup can otherwise leave a file named like a verified
     # snapshot, which makes recovery selection ambiguous.
-    temporary = args.directory / f'.{name}.tmp'
-    source = destination = None
-    try:
-        source = sqlite3.connect(args.database.as_uri() + '?mode=ro', uri=True)
+    with tempfile.TemporaryDirectory(prefix='.incoming-', dir=args.directory) as holder:
+        temporary = Path(holder).absolute() / f'{name}.tmp'
+        destination = None
+        source = sqlite3.connect(args.database.absolute().as_uri() + '?mode=ro', uri=True)
         try:
-            destination = sqlite3.connect(temporary)
-            source.backup(destination)
-            if destination.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+            if os.environ.get('RISKOPS_SPARSE_SNAPSHOT') == '1':
+                helper = runpy.run_path(str(Path(__file__).resolve().with_name('sqlite_snapshot.py')))
+                helper['new_sparse_backup'](source, temporary)
+                destination = sqlite3.connect(temporary.as_uri() + '?mode=rw', uri=True)
+            else:
+                destination = sqlite3.connect(temporary)
+                source.backup(destination)
+            try:
+                answer = destination.execute('PRAGMA quick_check').fetchone()[0]
+            except sqlite3.DatabaseError:  # Some damage ends the check itself.
+                answer = None
+            if answer != 'ok':
                 raise RuntimeError('backup integrity check failed')
         finally:
             # sqlite3.Connection.__exit__ commits but does not close the
-            # handle.  Close both explicitly before the atomic rename; this
+            # handle.  Close both explicitly before publication; this
             # matters on Windows and also releases WAL sidecars.
             if destination is not None:
                 destination.close()
             if source is not None:
                 source.close()
-        os.replace(temporary, target)
-    except Exception:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
-        raise
+        for suffix in ('-wal', '-shm', '-journal'):
+            sidecar = temporary.with_name(temporary.name + suffix)
+            if sidecar.exists() and sidecar.stat().st_size:
+                raise RuntimeError('backup has pending sidecars')
+        # Publish only a complete copy, and never replace a colliding path.
+        os.link(temporary, target)
+        temporary.unlink()
     # Only remove files created by this helper within the explicitly named directory.
-    for old in sorted(args.directory.glob('live-*.sqlite'), reverse=True)[args.keep:]:
+    own = (path for path in args.directory.glob('live-*.sqlite') if re.fullmatch(r'live-[0-9]{8}T[0-9]{12}\.sqlite', path.name))
+    for old in sorted(own, reverse=True)[args.keep:]:
         if old.is_file() and not old.is_symlink():
             old.unlink()
     # A reader of a backup leaves SQLite's -shm/-wal sidecars behind.  Rotation

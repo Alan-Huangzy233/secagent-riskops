@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -36,7 +37,7 @@ def store(tmp_path, monkeypatch) -> Path:
         database.execute("CREATE TABLE events (message TEXT)")
         database.execute("INSERT INTO events VALUES ('one')")
         database.commit()
-    (state / "bwh.state.json").write_text(json.dumps({"cursor": "c1"}), encoding="utf-8")
+    (state / "source.state.json").write_text(json.dumps({"cursor": "c1"}), encoding="utf-8")
     config = tmp_path / "package.json"
     config.write_text(json.dumps({"host_id": "test-host", "components": [
         {"name": "collector", "kind": "state_dir", "path": str(state), "patterns": ["*.state.json"]},
@@ -85,6 +86,39 @@ def test_fetch_returns_exactly_the_published_bytes(store, capfdbinary):
     assert stored.startswith(b"\x28\xb5\x2f\xfd") and len(stored) == entry["stored_bytes"]
 
 
+def test_a_node_can_fetch_only_the_part_it_still_lacks(store, capfdbinary):
+    entry = package_of(store, capfdbinary)
+    backup_id, name = entry["backup_id"], entry["stored_object"]
+    whole = (store / backup_id / name).read_bytes()
+    size = len(whole)
+    assert size == entry["stored_bytes"] > 100
+
+    def part(*numbers):
+        assert run(store, " ".join(["fetch", backup_id, name, *map(str, numbers)])) == 0
+        return capfdbinary.readouterr().out
+    assert part() == part(0) == part(0, size) == part(0, 10 ** 17) == whole
+    assert part(0, 37) + part(37) == whole and part(37, 5) == whole[37:42]
+    assert part(size - 1) == whole[-1:] and part(size) == part(3, 0) == part(size, 9) == b""
+    assert b"".join(part(start, 1000) for start in range(0, size, 1000)) == whole
+
+
+@pytest.mark.parametrize("numbers", ["-1", "+1", "1.0", "1e3", "0x10", "01", "\u0663", "9" * 19, "{more}", "0 -1", "0 01", "0 x", "0 1 2"])
+def test_a_part_needs_plain_numbers_inside_the_file(store, capfdbinary, numbers):
+    entry = package_of(store, capfdbinary)
+    request = f"fetch {entry['backup_id']} {entry['stored_object']} " + numbers.format(more=entry["stored_bytes"] + 1)
+    assert run(store, request) == 2
+    out, err = capfdbinary.readouterr()
+    assert out == b"" and err.startswith(b"backup_export: ") and err.count(b"\n") == 1
+
+
+def test_a_part_larger_than_one_chunk_ends_exactly(store, capfdbinary, monkeypatch):
+    entry = package_of(store, capfdbinary)
+    whole = (store / entry["backup_id"] / entry["stored_object"]).read_bytes()
+    monkeypatch.setattr(export, "SEND_CHUNK", 64)
+    assert run(store, f"fetch {entry['backup_id']} {entry['stored_object']} 10 100") == 0
+    assert capfdbinary.readouterr().out == whole[10:110]
+
+
 @pytest.mark.parametrize("request_text", [
     "fetch {id} ../../../etc/passwd",
     "fetch {id} /etc/passwd",
@@ -103,6 +137,17 @@ def test_requests_outside_the_contract_are_refused(store, capfdbinary, request_t
     assert run(store, request_text.format(id=entry["backup_id"])) == 2
     output = capfdbinary.readouterr()
     assert output.err.startswith(b"backup_export:") and output.out == b""
+
+
+def test_a_peer_that_hangs_up_during_a_download_is_no_crash(store, capfdbinary, monkeypatch):
+    entry = package_of(store, capfdbinary)
+
+    def hung_up(*_data):
+        raise BrokenPipeError(32, "Broken pipe")
+    gone = SimpleNamespace(write=hung_up, flush=hung_up)
+    monkeypatch.setattr(export, "sys", SimpleNamespace(stdout=SimpleNamespace(buffer=gone), stderr=gone))
+    # An uncaught error would be filed as the crash of a system program, once per broken connection.
+    assert run(store, f"fetch {entry['backup_id']} {entry['stored_object']}") == 2
 
 
 def test_a_key_without_a_command_gets_no_shell(store, capfdbinary, monkeypatch):
@@ -216,3 +261,16 @@ def test_the_store_check_refuses_directories_anyone_could_swap(tmp_path):
     nested.mkdir(mode=0o700)
     with pytest.raises(export.ExportError, match="unsafe"):
         export.secure_directory(nested)
+
+
+@pytest.mark.parametrize("name", ["manifest.json", "confirmations/nas.json"])
+def test_a_file_that_is_no_text_does_not_hide_the_other_packages(tmp_path, capsys, name):
+    good, bad = "rp-20260102T000000Z-bbbbbbbb", "rp-20260101T000000Z-aaaaaaaa"
+    for backup_id in (good, bad):
+        (tmp_path / backup_id / "confirmations").mkdir(parents=True)
+        (tmp_path / backup_id / "manifest.json").write_text(json.dumps({"stored_object": "x", "archive": {"sha256": "0" * 64}}))
+        (tmp_path / backup_id / "x").write_bytes(b"x")
+    (tmp_path / bad / name).write_bytes(b"\xff\xfe")
+    assert export.main(["--store", str(tmp_path), "--peer", "nas", "--request", "list"]) == 0
+    listed = {item["backup_id"]: item["confirmed_by_you"] for item in json.loads(capsys.readouterr().out)["packages"]}
+    assert listed == ({good: False} if name == "manifest.json" else {good: False, bad: False})

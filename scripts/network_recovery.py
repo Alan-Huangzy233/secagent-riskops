@@ -14,10 +14,14 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import time
 
 from app.telemetry.network_protocol import fingerprint, profile_from_dict, validate_ack
 from app.telemetry.network_store import NetworkStore
 import network_collector as collector
+
+
+LOCK_WAIT_SECONDS = 60  # A collection holds its lock while it runs; systemd ends every run after 35 s.
 
 
 class RecoveryError(ValueError):
@@ -113,6 +117,7 @@ def mapping_identity(config, uid):
 @contextmanager
 def locked_collectors(specs):
     """Use service-owned locks even when root packages an unused new source."""
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
     with ExitStack() as stack:
         try:
             for spec in sorted(specs, key=lambda item: item['path']):
@@ -138,7 +143,14 @@ def locked_collectors(specs):
                 if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
                         or info.st_mode & 0o077 or info.st_nlink != 1):
                     raise ValueError
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.1)
         except (OSError, ValueError):
             raise RecoveryError('Network collector is busy or its protected lock is unavailable') from None
         yield

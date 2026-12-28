@@ -121,7 +121,8 @@ for a root operator, with the repository checkout as the current directory.
    `/run/secagent-riskops-backup/maintenance.lock` path and bounded wait. Ensure
    `ReadWritePaths` includes that exact file, `KillMode=control-group`, and the
    original service accounts and backup parameters remain intact. No command
-   should prefix `-` to ignore failure or list `75` as a success exit status.
+   should prefix `-` to ignore failure or list `75` as a success exit status. The
+   one exception is the optional [prune before the build](offline-recovery.md#prune-before-the-build).
 
    Restore only the timers that were previously active/enabled. Starting a
    persistent timer can immediately queue missed work; do so after validation
@@ -170,12 +171,14 @@ released. A service already active is not started as a second instance.
 
 Retention is unchanged: plain copies are verified and atomically published
 before their existing generation limit rotates old copies. Recovery packages
-are built and published before the separate prune command; pruning still
+are built and published before the separate prune command (an optional drop-in runs
+the same command before the build as well); pruning still
 requires matching independent-copy confirmations and retains its minimum local
 generations. Lock contention or backup failure must not delete older verified
 copies to make room. Interrupted temporary files are not promoted to verified
-backups; investigate leftover temporary files separately without widening the
-retention deletion rules.
+backups. `verified_daily.py daily` and `recovery_package.py prune --apply` delete those of
+killed runs after six hours; look into others separately without widening the retention
+deletion rules.
 
 During normal command execution, the lock removes the **overlapping** working
 sets of cooperating commands. A single job can still exhaust space, and normal
@@ -186,6 +189,78 @@ arbitrary commands that bypass the wrapper. A direct invocation of
 `backup_telemetry.py` or `recovery_package.py` does not acquire the service lock:
 prefer the service entry points, or use the identical `flock` wrapper and
 pre-existing protected lock for an explicitly planned manual command.
+
+## Small, verified daily copies
+
+`backup_telemetry.py` keeps plain copies, each as large as the database. The optional
+drop-in `deploy/systemd/verified-daily-backup.conf.example` runs `scripts/verified_daily.py
+daily` instead, which needs far less room and proves every copy. It needs Linux, `zstd`
+and `fallocate` (util-linux), and the maintenance lock in its own process, so keep the
+`flock --no-fork` wrapper. The example starts it through the link `current`. Every release that
+this link may point to, also after a rollback, must have `scripts/verified_daily.py`; otherwise
+every night fails at this command, and the commands after it do not run either. Before going
+back to an older release, put the folder of a release that has the program into both paths.
+
+One night goes like this:
+
+1. Remove what an earlier, killed run has left behind (`.incoming-…`, `.compress-…`,
+   `.manifest-…`), once nothing has changed in it for six hours.
+2. Decode and check all archives that exist. Any trouble stops the night before
+   something is written or deleted.
+3. Check that there is room: used pages of the database, its WAL, and the larger of
+   2 GiB and 1 GiB plus one and a quarter of the largest archive.
+4. Make a plain copy with `backup_telemetry.py`. The drop-in sets `RISKOPS_SPARSE_SNAPSHOT=1`;
+   without it the program stops with `missing_companion`. The copy is made in steps of 64 MiB,
+   and ranges that hold only zeros become holes in the file. The bytes stay the same: each
+   step is compared before and after.
+5. Compress it to `live-….sqlite.zst`, decode that again, compare it with the copy, and
+   write `live-….sqlite.zst.manifest.json` with sizes and SHA-256 digests.
+6. Only now delete the plain copy, and then everything beyond the newest three days, also plain
+   copies from before. `RISKOPS_BACKUP_KEEP` does not count here; to keep more days, raise
+   `--keep` in the drop-in. A copy that is more than ten times as large as the newest one
+   stays: the database was emptied or begun anew, and a person has to decide.
+
+When a step fails, everything that existed before stays, and so does a complete plain
+copy. Later nights do not compress it: it counts as one of the three days and keeps its size
+until it is the oldest. `migrate` (below) archives it at once. The last output line is JSON:
+`{"ok": true, …}`, or `"ok": false` with the kind of error and a fixed code, never a path. An
+archive that cannot be verified must be looked at by a person; the program does not delete it.
+
+A run that was killed in its last steps (`kill -9`, power cut) can leave one of two states that
+stop every later night until a person has cleaned up:
+
+- `duplicate_logical_snapshot`: a day is there as `live-….sqlite` and as `live-….sqlite.zst`. If
+  there is no manifest yet, or `sha256sum` of the plain copy gives the `sha256` in it, the plain
+  copy is complete: delete the archive and the manifest, and keep the plain copy. If the digest
+  is another one, the plain file does not come from this program: move it elsewhere.
+- `orphan_manifest`: an old archive has been deleted, its manifest has not. Delete the manifest.
+
+Do not open a snapshot in this directory with SQLite. A reader can leave `-wal` or `-shm`
+files beside it, and the next night stops with `snapshot_sidecar_exists`. Once they are six
+hours old and the `-wal` file is empty, the next night deletes both itself. To look into an
+archive, bring it back to another directory (add the same `flock` wrapper):
+
+```sh
+python3 scripts/verified_daily.py restore --database /var/lib/secagent-riskops/live.sqlite \
+  --directory /var/backups/secagent-riskops --lock-file /run/secagent-riskops-backup/maintenance.lock \
+  --archive /var/backups/secagent-riskops/live-….sqlite.zst --target /some/private/directory/copy.sqlite
+```
+
+The copy comes back without holes: it takes as much room as the database is long, and the next
+night needs that room, so delete it afterwards. `--database` has to exist. If the live database
+itself is lost, unpack by hand (`zstd -d live-….sqlite.zst -o <new file>`) and compare
+`sha256sum <new file>` with `sha256` in the `.manifest.json`.
+
+`migrate` with the same options (without `--archive` and `--target`) turns the plain copies
+that exist already into archives and deletes none of the days. Run `migrate` and `daily` as the
+account that owns the directory (`runuser -u riskops -- /usr/bin/flock …`). Every other account,
+also root, gets `directory_ownership_required`, because the service could not read its files. For
+the same reason never run `backup_telemetry.py` as root into this directory.
+
+The recovery package can use the same way of copying: set
+`Environment=RISKOPS_SPARSE_SNAPSHOT=1` in a drop-in of its service. Then it also
+compresses with one thread, stops when less than 1.1 GiB is free while the archive
+grows, and compares the archive with the copies before it deletes them.
 
 ## Rollback
 

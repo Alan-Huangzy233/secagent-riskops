@@ -63,11 +63,12 @@ file permissions; unrelated UIDs remain rejected.
 
 ## Capture and validation
 
-The builder obtains every collector lock in sorted path order, loads and hashes
-the mappings, then copies the state and pending files. Busy collectors fail the
-package without publishing a partial replacement. It briefly reserves both
-SQLite writers, pins both WAL read snapshots, and releases the writers before
-copying either database. Before releasing the collector locks it verifies:
+The builder obtains every collector lock in sorted path order, waiting up to 60
+seconds for collections that are running, loads and hashes the mappings, then
+copies the state and pending files. A collector that stays busy fails the package
+without publishing a partial replacement. It briefly reserves both SQLite writers,
+pins both WAL read snapshots, and releases the writers before copying either
+database. Before releasing the collector locks it verifies:
 
 - Each state refers to a retained durable ACK with the same cursor, batch,
   payload digest and receipt timestamp.
@@ -99,7 +100,9 @@ with the appropriate private decryption key in the restore environment. This
 performs component hash/integrity checks and checks the network cohort again
 against the extracted files. It does not start services or write live stores.
 Shallow ciphertext verification alone does not establish decryptability or
-paired restore acceptance.
+paired restore acceptance. Use the tool of the release that built the package, or
+of a later one: an older tool does not know firewall checks that came later, such
+as `netfilter-log-rules-v4`, and calls a good package invalid.
 
 Before starting any restored collector, API or worker:
 

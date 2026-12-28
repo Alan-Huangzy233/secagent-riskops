@@ -15,6 +15,7 @@ import sqlite3
 import stat
 import subprocess
 import tarfile
+import time
 
 import pytest
 
@@ -49,7 +50,7 @@ def deployment(tmp_path: Path) -> dict:
     state.mkdir()
     write_database(live / "live.sqlite", 5)
     write_database(live / "control.sqlite", 1)
-    (state / "bwh.state.json").write_text(json.dumps({"cursor": "cursor-1"}), encoding="utf-8")
+    (state / "source.state.json").write_text(json.dumps({"cursor": "cursor-1"}), encoding="utf-8")
     (state / "collector.lock").write_text("", encoding="utf-8")
     config = tmp_path / "package.json"
     config.write_text(json.dumps({
@@ -86,7 +87,7 @@ def test_package_round_trip_restores_every_captured_component(deployment, tmp_pa
     assert {item["name"] for item in report["components"]} == {"telemetry", "control", "collector", "release"}
     with closing(sqlite3.connect(restored / "telemetry.sqlite")) as database:
         assert database.execute("SELECT count(*) FROM events").fetchone()[0] == 5
-    assert json.loads((restored / "collector" / "bwh.state.json").read_text(encoding="utf-8")) == {"cursor": "cursor-1"}
+    assert json.loads((restored / "collector" / "source.state.json").read_text(encoding="utf-8")) == {"cursor": "cursor-1"}
     # The lock file is the running collector's own state, not a cursor to restore.
     assert not (restored / "collector" / "collector.lock").exists()
     names = {component["name"]: component for component in result["manifest"]["components"]}
@@ -187,7 +188,7 @@ def test_cursors_are_captured_before_the_snapshots_they_belong_to(deployment, mo
             with closing(sqlite3.connect(deployment["live"] / "live.sqlite")) as database:
                 database.execute("INSERT INTO events (message) VALUES ('arrived after the cursor')")
                 database.commit()
-            (deployment["state"] / "bwh.state.json").write_text(json.dumps({"cursor": "cursor-2"}), encoding="utf-8")
+            (deployment["state"] / "source.state.json").write_text(json.dumps({"cursor": "cursor-2"}), encoding="utf-8")
         return original(spec, contents, census)
 
     monkeypatch.setattr(recovery, "snapshot_database", ingest_then_snapshot)
@@ -196,7 +197,7 @@ def test_cursors_are_captured_before_the_snapshots_they_belong_to(deployment, mo
     verify(result["package"], "--into", str(restored))
     with closing(sqlite3.connect(restored / "telemetry.sqlite")) as database:
         assert database.execute("SELECT count(*) FROM events").fetchone()[0] == 6
-    assert json.loads((restored / "collector" / "bwh.state.json").read_text(encoding="utf-8")) == {"cursor": "cursor-1"}
+    assert json.loads((restored / "collector" / "source.state.json").read_text(encoding="utf-8")) == {"cursor": "cursor-1"}
     consistency = result["manifest"]["consistency"]
     assert consistency["state_captured_at"] <= consistency["snapshots_started_at"]
     assert consistency["collection_paused"] is False
@@ -249,7 +250,7 @@ def test_a_cursor_that_settles_after_a_retry_is_captured_with_its_final_content(
 
     def rewrite_once(source, target, **kwargs):
         result = copyfile(source, target, **kwargs)
-        if str(source).endswith("bwh.state.json") and not rewritten:
+        if str(source).endswith("source.state.json") and not rewritten:
             rewritten.append(True)
             Path(source).write_text(json.dumps({"cursor": "cursor-2"}), encoding="utf-8")
         return result
@@ -258,11 +259,11 @@ def test_a_cursor_that_settles_after_a_retry_is_captured_with_its_final_content(
     result = build(deployment, "--allow-unencrypted")
     restored = deployment["store"] / "unpacked"
     verify(result["package"], "--into", str(restored))
-    assert json.loads((restored / "collector" / "bwh.state.json").read_text(encoding="utf-8")) == {"cursor": "cursor-2"}
+    assert json.loads((restored / "collector" / "source.state.json").read_text(encoding="utf-8")) == {"cursor": "cursor-2"}
 
 
 def test_state_directories_refuse_entries_that_are_not_regular_files(deployment):
-    (deployment["state"] / "dmit1.state.json").symlink_to(deployment["live"] / "live.sqlite")
+    (deployment["state"] / "other.state.json").symlink_to(deployment["live"] / "live.sqlite")
     assert recovery.main(["build", "--config", str(deployment["config"]),
                           "--output-dir", str(deployment["store"]), "--allow-unencrypted"]) == 2
     assert list(deployment["store"].iterdir()) == []
@@ -273,7 +274,7 @@ def test_a_cursor_that_never_settles_fails_instead_of_being_packaged(deployment,
 
     def rewrite_after_copy(source, target, **kwargs):
         result = copyfile(source, target, **kwargs)
-        if str(source).endswith("bwh.state.json"):
+        if str(source).endswith("source.state.json"):
             Path(source).write_text(json.dumps({"cursor": f"cursor-{next(writes)}"}), encoding="utf-8")
         return result
 
@@ -474,6 +475,32 @@ def test_prune_reports_before_it_is_allowed_to_delete(deployment, capsys):
     assert report["removed"][0]["removed"] is False and oldest.exists()
 
 
+def test_prune_removes_what_a_killed_build_has_left_behind(deployment, capsys, tmp_path):
+    package, = build_many(deployment, 1)
+    capsys.readouterr()
+    store, elsewhere = deployment["store"], tmp_path / "elsewhere"
+    names = {name: store / f".incoming-rp-20260101T000000Z-{name * 8}" for name in "abc"}
+    others = [store / ".incoming-notes", store / ".incoming-rp-20260101T000000Z-dddddddd-x", elsewhere]
+    for folder in [*names.values(), *others]:
+        (folder / "contents").mkdir(parents=True)
+        (folder / "contents" / "live.sqlite").write_bytes(b"x" * 5000)
+    link, plain = store / ".incoming-rp-20260101T000000Z-eeeeeeee", store / ".incoming-rp-20260101T000000Z-ffffffff"
+    link.symlink_to(elsewhere)
+    plain.write_text("no folder")
+    for path in sorted([*store.rglob(".incoming-*/**/*"), *store.glob(".incoming-*"), *elsewhere.rglob("*"), elsewhere], reverse=True):
+        os.utime(path, (1, 1), follow_symlinks=False)
+    os.utime(names["b"] / "contents" / "live.sqlite")  # A build that is still writing its first file.
+    os.utime(names["c"])  # One that has only just begun.
+    report = prune(deployment, "--keep", "1", capsys=capsys)
+    assert [(row["name"], row["removed"]) for row in report["leftovers"]] == [(names["a"].name, False)] and names["a"].is_dir()
+    report = prune(deployment, "--keep", "1", "--apply", capsys=capsys)
+    assert [(row["name"], row["removed"]) for row in report["leftovers"]] == [(names["a"].name, True)]
+    assert report["leftovers"][0]["bytes"] >= 5000 and report["removed"] == [] and report["reclaimed_bytes"] == 0
+    assert not names["a"].exists() and package.is_dir() and link.is_symlink() and plain.is_file()
+    assert all((folder / "contents" / "live.sqlite").is_file() for folder in [names["b"], names["c"], *others])
+    assert prune(deployment, "--keep", "1", "--apply", capsys=capsys)["leftovers"] == []
+
+
 def test_prune_refuses_to_leave_nothing_behind(deployment, capsys):
     build_many(deployment, 2)
     capsys.readouterr()
@@ -592,3 +619,41 @@ def test_prune_retires_a_shared_package_together_with_its_confirmations(deployme
     report = prune(deployment, "--keep", "1", "--apply", capsys=capsys)
     assert [item["backup_id"] for item in report["removed"]] == [oldest.name]
     assert not oldest.exists() and (newest / "confirmations").is_dir()
+
+
+@pytest.mark.parametrize("content", [b"\xff\xfe", b"[" * 100_000], ids=["bytes", "brackets"])
+def test_a_confirmation_that_is_no_text_protects_nothing_and_stops_nothing(deployment, capsys, content):
+    oldest, middle, _ = build_many(deployment, 3)
+    confirm(oldest, "nas")
+    (middle / "confirmations").mkdir()
+    (middle / "confirmations" / "nas.json").write_bytes(content)
+    capsys.readouterr()
+    report = prune(deployment, "--keep", "1", "--apply", capsys=capsys)
+    assert [item["backup_id"] for item in report["removed"]] == [oldest.name] and middle.exists()
+
+
+def test_a_build_that_was_killed_leaves_a_folder_that_prune_looks_for(deployment, monkeypatch):
+    """With the name that a build really gives it, and only after six hours."""
+    def killed(*_arguments, **_options):
+        raise recovery.PackageError("killed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recovery, "compress", killed)
+        patch.setattr(recovery.shutil, "rmtree", lambda *_arguments, **_options: None)  # Nobody is left to clean up.
+        assert recovery.main(["build", "--config", str(deployment["config"]), "--output-dir", str(deployment["store"]), "--allow-unencrypted"]) == 2
+    folder, = deployment["store"].iterdir()
+    for hours, found in ((5, []), (7, [folder.name])):
+        for path in (*folder.rglob("*"), folder):
+            os.utime(path, (time.time() - hours * 3600,) * 2)
+        assert [row["name"] for row in recovery.remove_leftovers(deployment["store"], False)] == found
+
+
+def test_a_damaged_database_gives_no_package(deployment, capsys):
+    path = deployment["live"] / "live.sqlite"
+    with closing(sqlite3.connect(path)) as database:
+        size, root = (database.execute(sql).fetchone()[0] for sql in ("PRAGMA page_size", "SELECT rootpage FROM sqlite_master WHERE name='events'"))
+    with open(path, "r+b") as file:
+        file.seek((root - 1) * size + 8)
+        file.write(b"\xff" * 40)
+    assert recovery.main(["build", "--config", str(deployment["config"]), "--output-dir", str(deployment["store"]), "--allow-unencrypted"]) == 2
+    assert "telemetry: snapshot failed its integrity check" in capsys.readouterr().err and list(deployment["store"].iterdir()) == []

@@ -1,6 +1,7 @@
 [Unit]
 Description=Forward optional management access to the loopback-only RiskOps API
-Requires=secagent-riskops.service
+# Not Requires=: an API that cannot start for a while would make systemd close the socket for good.
+Wants=secagent-riskops.service
 After=secagent-riskops.service
 
 [Service]

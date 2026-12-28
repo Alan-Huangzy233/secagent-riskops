@@ -1,0 +1,11 @@
+# Remove confirmed packages before the build as well, not only after a successful one.
+# Packages pile up while the backup node is away. Once a build fails for lack of space,
+# the prune after it never runs again, and every later build fails too.
+# See docs/offline-recovery.md. Install as
+# /etc/systemd/system/secagent-riskops-recovery-package.service.d/10-prune-first.conf:
+# the low number places it before any other added step that needs space.
+# Same command, lock and options as the prune in the unit. If the installed unit runs
+# recovery_package.py from another directory than "current", use that directory here too.
+[Service]
+# The leading "-" lets the build start even if this step fails.
+ExecStartPre=-/usr/bin/flock --exclusive --timeout 10800 --conflict-exit-code 75 --no-fork /run/secagent-riskops-backup/maintenance.lock /usr/bin/python3 /opt/secagent-riskops/current/scripts/recovery_package.py prune /var/backups/secagent-riskops-packages --keep 2 --require-confirmations 1 --apply
