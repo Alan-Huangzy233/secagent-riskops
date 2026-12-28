@@ -1,7 +1,10 @@
 """Pure forecast, durable samples, worker and shipped UI on authored inputs."""
+import json
+
 import pytest
 
 from app.telemetry import capacity, network_store
+from app.telemetry.dashboard import DASHBOARD_HTML
 from app.telemetry.network_store import NetworkStore, NetworkStoreError
 from app.telemetry.network_worker import NetworkWorker
 from app.telemetry.store import TelemetryStore
@@ -46,22 +49,61 @@ def test_continuous_quiet_polling_exhausts_batch_storage():
     assert view["metrics"]["receipts"]["days"] is None
 
 
-def test_forecast_does_not_extrapolate_spike_jump_stale_reset_or_short_history():
+def test_forecast_does_not_extrapolate_spike_jump_stale_or_short_history():
     rows = history()
-    for subset, now, reason in [(rows[:3], 1800, "insufficient"), (rows, 5410, "stale"),
-                                 (rows, 3599, "stale"), (rows, 3600, "reset")]:
-        data = usage(3 if reason == "reset" else 4)
-        result = capacity.forecast(data, subset, now)
+    for subset, now, reason in [(rows[:3], 1800, "insufficient"), (rows, 5410, "stale"), (rows, 3599, "stale")]:
+        result = capacity.forecast(usage(4), subset, now)
         assert (result["state"], result["days"]) == (reason, None)
     rows[-1]["receipts"] = 400
     data = usage(4)
     data["counts"]["receipts"] = 400
     for samples in [history(), rows]:
-        view = capacity.forecast(data, samples, 3601)
-        assert view["state"] == "unstable"
-        assert view["days"] is view["earliest"] is None
+        for limit, state in ((700, "unstable"), (1500, "estimated")):
+            data["limits"]["receipts"] = limit
+            view = capacity.forecast(data, samples, 3601)
+            assert view["state"] == state and view["earliest"] != "receipts"
+            assert view["metrics"]["receipts"]["state"] == "unstable"
+        assert view["earliest"] == "events"
     empty = [capacity.point(usage(), i * 900) for i in range(5)]
     assert capacity.forecast(usage(), empty, 3600)["state"] == "no_stable_growth"
+
+
+def test_arrivals_and_cleanup_in_balance_have_no_end_date():
+    points = [capacity.point(dict(usage(10 + i % 2), storage_bytes=1, database_bytes=1), i * 900) for i in range(97)]
+    view = capacity.forecast(dict(usage(10), storage_bytes=1, database_bytes=1), points, 96 * 900)
+    assert view["state"] == "no_stable_growth" and view["days"] is None and view["sample_count"] == 97
+    assert view["metrics"]["receipts"]["state"] == view["metrics"]["batches"]["state"] == "unstable"
+
+
+@pytest.mark.parametrize("name", ["events", "receipts", "batches"])
+def test_any_unstable_count_above_half_of_its_limit_withholds_the_date(name):
+    points, data = history(), usage(4)
+    points[2][name] += 25
+    for limit, state in ((2 * data["counts"][name] - 1, "unstable"), (2 * data["counts"][name], "estimated")):
+        data["limits"][name] = limit
+        assert capacity.forecast(data, points, 3600)["state"] == state
+
+
+def test_a_long_cleanup_is_a_rate_like_any_other(tmp_path):
+    console = TelemetryStore(tmp_path / "console.sqlite")
+    for i in range(5):
+        capacity.sample(console, usage(50 - i), i * 900)
+    view = capacity.overview(console, usage(46), 3600)
+    assert view["state"] == "no_stable_growth" and view["days"] is None and view["sample_count"] == 5
+    assert view["metrics"]["receipts"] == {"per_day": -1440, "state": "stable", "days": None}
+    assert "计数重置" not in DASHBOARD_HTML
+
+
+def test_samples_of_the_previous_release_are_read_and_continued(tmp_path):
+    console = TelemetryStore(tmp_path / "console.sqlite")
+    points = history()
+    points[0]["reset"] = True   # That release marked the first sample after a fall.
+    with console._connection(write=True) as db:
+        db.execute("INSERT INTO maintenance(name,value) VALUES(?,?)", (capacity.KEY, json.dumps(points)))
+    assert capacity.overview(console, usage(4), 3600) == capacity.forecast(usage(4), history(), 3600)
+    capacity.sample(console, usage(5), 4500)
+    view = capacity.overview(console, usage(5), 4500)
+    assert (view["state"], view["earliest"], view["sample_count"]) == ("estimated", "receipts", 6)
 
 
 def test_exhaustion_is_observed_even_without_history():
@@ -78,9 +120,8 @@ def test_ring_survives_restart_without_duplicate_samples_and_resets(tmp_path):
     restarted = TelemetryStore(console.path)
     view = capacity.overview(restarted, usage(99, quiet=True), 900 * 99)
     assert view["sample_count"] == capacity.MAX_POINTS and view["state"] == "estimated"
-    capacity.sample(restarted, usage(), 900*100)
-    view = capacity.overview(console, usage(), 900*100)
-    assert view["sample_count"] == 1 and view["state"] == "reset"
+    capacity.sample(restarted, usage(), 900*100)   # a cleanup made the counts fall
+    assert capacity.overview(console, usage(), 900*100)["sample_count"] == capacity.MAX_POINTS
     capacity.sample(restarted, usage(1), 900*105)
     assert capacity.overview(console, usage(1), 900*105)["sample_count"] == 1
     capacity.sample(restarted, usage(2), 1)

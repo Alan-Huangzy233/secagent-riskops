@@ -202,7 +202,9 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
         http_config = application.state.config.http_ingest
         application.state.http_store = (HttpStore(http_config.database_path, http_config.retention_days)
                                         if http_config else None)
+        from .telemetry.network_failures import SourceFailures
         from .telemetry.network_store import NetworkStore
+        application.state.network_failures = SourceFailures()
         network_config = application.state.config.network_ingest
         application.state.network_store = (NetworkStore(network_config.database_path,
             retention_days=network_config.retention_days, max_receipts=network_config.max_receipts,
@@ -225,6 +227,9 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
             application.state.control.block_listener = resolve_blocked
         if control is None:
             application.state.control.start()
+        from .telemetry.source_totals import FillWorker
+        totals_worker = FillWorker(live_store)
+        totals_worker.start()
         from .telemetry.notifications import NotificationWorker
         notification_worker = None
         if application.state.config.notifications_enabled:
@@ -262,7 +267,8 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
             network_worker = NetworkWorker(application.state.network_store, live_store,
                 sources=network_config.sources,
                 heartbeat_timeout=application.state.config.heartbeat_timeout_seconds,
-                notify=application.state.config.notifications_enabled)
+                notify=application.state.config.notifications_enabled,
+                failures=application.state.network_failures)
             network_worker.start()
         application.state.network_worker = network_worker
         application.state.console_cache = ConsoleCache(
@@ -283,6 +289,7 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
                 await run_in_threadpool(application.state.ai.close)
             if notification_worker:
                 await run_in_threadpool(notification_worker.close)
+            await run_in_threadpool(totals_worker.close)
             if control is None:
                 await run_in_threadpool(application.state.control.close)
             if store is None and hasattr(application.state.store, "close"):

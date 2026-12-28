@@ -1,6 +1,6 @@
 """Network source authentication, opt-in isolation and durable read boundaries."""
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 from pathlib import Path
 import secrets
@@ -133,6 +133,27 @@ def test_configuration_rejects_shared_credentials_paths_and_profiles(config, bad
         network['max_batches'] = True
     with pytest.raises(ValidationError):
         LiveConfig.model_validate(values)
+
+
+def test_a_source_with_the_log_rule_guard_names_its_latest_log(config):
+    enrolled = replace(profile(), guard_version='netfilter-log-rules-v4', profile_valid_from_us=time.time_ns() // 1000 - 60_000_000)
+    values = config.model_dump()
+    source = values['network_ingest']['sources'][0]
+    values['network_ingest']['sources'] = [
+        {**source, 'profiles': [asdict(profile()), asdict(enrolled)]},
+        {**source, 'id': 'net-b', 'profiles': [asdict(profile('net-b'))],
+         'token_sha256': hashlib.sha256(b'another-synthetic-token').hexdigest()}]
+    with TestClient(app(LiveConfig.model_validate(values))) as client:
+        body = payload(selected=enrolled)
+        assert post(client, body).status_code == 200
+        quiet = payload(1, before=body['cursor_after'], selected=enrolled) | {
+            'cursor_after': body['cursor_after'], 'entries': [], 'reports': ['profile_drift'], 'caught_up': False}
+        assert post(client, quiet).status_code == 200
+        for rows in (read(client, 'sources').json()['items'], read(client, 'status').json()['sources']):
+            delivered, never = rows
+            assert delivered['status'] == 'degraded' and delivered['last_report']['reports'] == ['profile_drift']
+            assert delivered['last_event_at_us'] == body['entries'][0]['event']['journal_realtime_us']
+            assert never['status'] == 'never_seen' and 'last_event_at_us' not in never
 
 
 def test_replay_restart_and_operator_pagination_return_committed_evidence(config):

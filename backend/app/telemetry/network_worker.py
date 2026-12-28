@@ -1,9 +1,14 @@
 """Bounded network analysis and crash-safe delivery to the local console."""
 import json
+import logging
 import threading
 import time
 
-from . import capacity, network_incidents, notifications
+from . import capacity, network_incidents, network_trim, notifications
+
+logger = logging.getLogger(__name__)
+CAPACITY_STEPS = (70, 80, 90, 95, 100)  # Percent.
+CAPACITY_END = 65  # An open problem ends below this: usage may settle around the first step.
 
 
 def publish(store, console, now, *, limit=50, after_import=None):
@@ -34,7 +39,15 @@ def publish(store, console, now, *, limit=50, after_import=None):
     return len(rows)
 
 
-def source_health(store, console, sources, heartbeat_timeout, now):
+def lasting_reason(before, failure):
+    """The word in the notice about a silent source. Another word would be another notice, so it has to hold for an hour."""
+    known = before.get("reason")  # The notice that a problem is over never has one.
+    if failure and (known is None or failure["last"] - failure["since"] >= 3600):
+        return failure["detail"] or failure["code"]
+    return known
+
+
+def source_health(store, console, sources, heartbeat_timeout, now, failures=None):
     """Current source health is separate from attack candidates and scores."""
     rows = {row["source_id"]: row for row in store.sources()}
     conditions = []
@@ -45,10 +58,12 @@ def source_health(store, console, sources, heartbeat_timeout, now):
             codes.append("never_seen")
         else:
             last = row["last_report"]
-            if now * 1_000_000 - row["received_at_us"] > heartbeat_timeout * 1_000_000:
-                codes.append("stale")
             if now * 1_000_000 - last["collected_at_us"] > heartbeat_timeout * 1_000_000:
                 codes.append("delayed")
+            # A page is collected some seconds before it is received. Without the 30 seconds a source that falls silent
+            # could first be "delayed", without a reason, and "stale" only in a second notice an hour later.
+            if now * 1_000_000 - row["received_at_us"] > (heartbeat_timeout - (30 if codes else 0)) * 1_000_000:
+                codes.append("stale")
             if not last["caught_up"]:
                 codes.append("catching_up")
             codes.extend(code for code in last["reports"] if code != "coverage_start")
@@ -57,39 +72,72 @@ def source_health(store, console, sources, heartbeat_timeout, now):
         conditions.append((source.id, sorted(set(codes))))
     with console._connection(write=True) as db:
         for source_id, codes in conditions:
-            notifications._condition(db, "network-source:" + source_id,
-                "network_collection", bool(codes),
-                {"title": "网络采集异常" if codes else "网络采集已恢复",
-                 "source_id": source_id, "conditions": codes,
-                 "note": "采集状态与安全事件分别展示；历史缺口仍保留在网络检测状态中。"}, now)
+            topic, newest = "network-source:" + source_id, None
+            if source_id in rows:
+                row = rows[source_id]
+                newest = (row["last_event_at_us"] or row["first_received_at_us"]) / 1_000_000
+                if row["last_event_at_us"] is None and row["accepted_total"]:  # Its last line has expired.
+                    newest = max(newest, now - store.retention_days * 86400)
+                if notifications.is_quiet(db, topic, newest, codes, now):
+                    codes.insert(0, "no_recent_records")  # First, for the reason of a lost connection stands behind the last.
+            payload = {"title": "网络采集异常" if codes else "网络采集已恢复",
+                       "source_id": source_id, "conditions": codes,
+                       "note": "采集状态与安全事件分别展示；历史缺口仍保留在网络检测状态中。"}
+            if {"stale", "never_seen"} & set(codes):
+                failure = failures.get(source_id) if failures else None
+                # An old failure: its collector does not run any more, and the old reason says nothing about that.
+                if not failure or now - failure["last"] <= heartbeat_timeout:
+                    reason = lasting_reason(notifications.last_payload(db, topic), failure)
+                    if reason:
+                        payload["reason"] = reason
+                        if source_id in rows:  # "since" can belong to another problem that began earlier.
+                            payload["received_at"] = rows[source_id]["received_at_us"] // 1_000_000
+            notifications._condition(db, topic, "network_collection", bool(codes), payload, now,
+                                     seen=newest if codes == ["no_recent_records"] else None)
 
 
 def capacity_health(store, console, now):
-    """Warn before permanent receipt history fills; never prune replay evidence."""
+    """Warn before the store fills. Only network_trim decides which records may go."""
     status = store.status()
     ratios = {name: status["counts"][name] / status["limits"][name]
               for name in ("events", "receipts", "batches")}
     ratios["storage"] = status["storage_bytes"] / status["limits"]["storage_bytes"]
-    # The database's write budget reserves room for its WAL and SHM files.
-    ratios["database_pages"] = status["page_count"] / status["page_limit"]
-    nearing = sorted(name for name, ratio in ratios.items() if ratio >= .7)
+    # The database's write budget reserves room for its WAL and SHM files. Rounded: with less than
+    # 0.05% left a full batch and its analysis no longer fit.
+    ratios["database_pages"] = round(status["page_count"] / status["page_limit"], 3)
+    usage = max(ratios.values())
     with console._connection(write=True) as db:
-        notifications._condition(db, "network-capacity", "network_collection", bool(nearing),
-            {"title": "网络采集容量接近上限" if nearing else "网络采集容量已恢复",
-             "conditions": ["capacity_" + name for name in nearing],
-             "usage_percent": {name: round(value * 100, 1) for name, value in ratios.items()},
-             "exhausted": status["exhausted"],
-             "note": "达到配额后会保留待发送数据并停止新增写入；请先处理容量，勿删除采集游标或去重记录。"}, now)
+        before = notifications.last_payload(db, "network-capacity")
+        start, step = CAPACITY_STEPS[0], 0
+        if before.get("active") and usage < start / 100:
+            start = CAPACITY_END
+        nearing = {"capacity_" + name for name, ratio in ratios.items() if ratio >= start / 100}
+        if nearing:
+            step = max((step for step in CAPACITY_STEPS if usage >= step / 100), default=CAPACITY_STEPS[0])
+            # Exact figures, or a limit or step that goes away at once, would send a notice each time usage
+            # moves. Both are kept until usage is ten points lower; then the notice shows the present state.
+            if usage > (before.get("step", 0) - 10) / 100:
+                step = max(step, before.get("step", 0))
+                nearing.update(name for name in before.get("conditions", ())
+                               if ratios.get(name.removeprefix("capacity_"), 0) > .6)
+            else:   # The nearest step: usage may go on moving around it.
+                step = min(CAPACITY_STEPS, key=lambda step: abs(step / 100 - usage))
+        payload = {"title": "网络采集容量已达上限" if step == 100 else "网络采集容量接近上限" if nearing else "网络采集容量已恢复",
+                   "conditions": sorted(nearing), "step": step}
+        if nearing:
+            payload["note"] = "达到配额后会保留待发送数据并停止新增写入；请先处理容量，勿删除采集游标或去重记录。"
+        notifications._condition(db, "network-capacity", "network_collection", bool(nearing), payload, now)
     return status
 
 
 class NetworkWorker:
     def __init__(self, store, console, *, sources=(), heartbeat_timeout=180,
-                 notify=True, interval=5):
-        self.store, self.console = store, console
+                 notify=True, interval=5, failures=None):
+        self.store, self.console, self.failures = store, console, failures
         self.sources, self.heartbeat_timeout = sources, heartbeat_timeout
         self.notify, self.interval = notify, interval
-        self.last_sample = None
+        self.last_sample = self.last_trim = None
+        self.logged = {}
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self._run, name="network-analysis", daemon=True)
@@ -102,6 +150,15 @@ class NetworkWorker:
         if self.thread.ident is not None:
             self.thread.join(timeout=15)
 
+    def _log(self, step, error):
+        """The page only says that a step is tried again. The journal gets the reason, the same one once an hour."""
+        sqlite = getattr(error, "sqlite_errorname", None) or getattr(error.__context__, "sqlite_errorname", None)
+        reason = step, getattr(error, "code", type(error).__name__), sqlite
+        now = time.monotonic()
+        if now - self.logged.get(reason, -3600) >= 3600:
+            self.logged[reason] = now
+            logger.warning("network_worker step=%s error=%s sqlite=%s", *reason)
+
     def tick(self, now=None):
         with self.lock:
             moment = time.time() if now is None else now
@@ -112,19 +169,33 @@ class NetworkWorker:
                 # A broken notice destination must not prevent local analysis.
                 try:
                     status = capacity_health(self.store, self.console, moment)
-                except Exception:
+                except Exception as error:
+                    self._log("capacity_notice", error)
                     capacity_error = "网络容量通知暂时失败，将自动重试"
             if self.console is not None and (self.last_sample is None or moment < self.last_sample
                                              or moment - self.last_sample >= capacity.INTERVAL):
                 try:
                     capacity.sample(self.console, status or self.store.status(), moment)
                     self.last_sample = moment
-                except Exception:
+                except Exception as error:
+                    self._log("capacity_sample", error)
                     capacity_error = capacity_error or "网络容量采样暂时失败，将自动重试"
+            if self.last_trim is None or not 0 <= moment - self.last_trim < network_trim.INTERVAL:
+                # A transaction of its own, before analysis: a full file needs the room first.
+                try:
+                    network_trim.trim(self.store, moment)
+                    self.last_trim = moment
+                except Exception as error:
+                    self._log("trim", error)
+                    capacity_error = capacity_error or "过期投递记录清理暂时失败，将自动重试"
             result = network_incidents.process(self.store, moment)
             if self.notify:
-                publish(self.store, self.console, moment)
-                source_health(self.store, self.console, self.sources, self.heartbeat_timeout, moment)
+                try:
+                    publish(self.store, self.console, moment)
+                    source_health(self.store, self.console, self.sources, self.heartbeat_timeout, moment, self.failures)
+                except Exception as error:   # Detection itself is done.
+                    self._log("notices", error)
+                    capacity_error = capacity_error or "网络通知暂时失败，将自动重试"
             if capacity_error:
                 with self.store.write_connection() as db:
                     network_incidents.set_meta(db, "last_error", capacity_error)
@@ -136,7 +207,8 @@ class NetworkWorker:
             try:
                 if not self.tick()["caught_up"]:
                     delay = 1
-            except Exception:
+            except Exception as error:
+                self._log("detection", error)
                 # A full database may also reject this metadata write. The
                 # unchanged last_run and receipt backlog remain observable.
                 try:

@@ -17,6 +17,7 @@ import time
 
 from fastapi import Depends, HTTPException, Query, Request
 
+from . import notifications
 from .collection import DELIVERY_DELAY_SECONDS
 from .geoip import _address_type
 from .network_coverage import window_gap
@@ -25,6 +26,7 @@ from .network_protocol import decode, event_from_dict
 
 WINDOWS = (15, 60, 360, 1440)
 CHANNEL_LIMITS = {"ssh": 4096, "network": 2048}
+NOTICE_TOPICS = {"ssh": "source:", "network": "network-source:"}
 MAX_EVENT_BYTES = 16 * 1024
 MAX_NETWORK_BYTES = 4 * 1024 * 1024
 MAX_LOCATIONS = 512
@@ -73,7 +75,7 @@ def _nodes(config, *, geography=True):
         identifier = key if key != "all" else channel + ":all"
         if identifier not in nodes:
             nodes[identifier] = dict(id=identifier, ssh=None, network=None)
-        nodes[identifier][channel] = dict(id=source, status="unavailable", last_us=None, reason=None)
+        nodes[identifier][channel] = dict(id=source, status="unavailable", last_us=None, reason=None, quiet_since_us=None)
 
     claimed = {"ssh": set(), "network": set()}
     for destination in getattr(config, "traffic_destinations", ()):
@@ -149,6 +151,17 @@ def _heartbeat(db, channel, source, cutoff, start, end, *, verify):
     if verify and source.get("recent_gap") is not None:
         source["coverage"] = "gap" if source["recent_gap"] else "checked"
     source.update(status="stale" if last < cutoff else status, reason=reason, last_us=last)
+
+
+def _silence(state, nodes, warnings):
+    """A server that answers but sends nothing new has a current heartbeat. Only its notice tells."""
+    sources = {topic + node[channel]["id"]: node[channel]
+               for node in nodes for channel, topic in NOTICE_TOPICS.items() if node[channel]}
+    try:
+        for topic, since in notifications.quiet_since(state.store, state.config, sources).items():
+            sources[topic]["quiet_since_us"] = round(since * 1_000_000)
+    except sqlite3.Error:
+        warnings.add("database_unavailable")
 
 
 def _read(state, channel, nodes, selected, start, end, warnings, *, verify):
@@ -320,6 +333,7 @@ def build_map(state, *, minutes=60, source_id="all", protocol="all", now_us=None
                 peers[ip] += 1
                 records.append((key, channel, name, ip, stamp))
 
+    _silence(state, nodes, warnings)
     for node in nodes:
         if source_id in ("all", node["id"]):
             for source in (node[channel] for channel in channels):
@@ -329,6 +343,8 @@ def build_map(state, *, minutes=60, source_id="all", protocol="all", now_us=None
                     warnings.add("coverage_unknown")
                 if source and source.get("recent_gap"):
                     warnings.add("coverage_gap")
+                if source and source["quiet_since_us"] is not None:
+                    warnings.add("source_quiet")
     if geography:
         locations, release, unknown_reasons = _locate(state.geoip, peers, warnings)
     else:

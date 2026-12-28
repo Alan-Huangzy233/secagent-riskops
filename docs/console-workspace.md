@@ -27,6 +27,11 @@ pending-incident page (score order) and the newest 50 logs. It starts before any
 browser connects and refreshes about every 15 seconds. Successful ingestion,
 disposition changes and completed block dispositions wake it, coalescing bursts
 with at least two seconds between starts. A slow build never overlaps another.
+If no browser has asked for a minute, nothing but the clock starts a rebuild, every
+45 seconds: each one reads every retained case, and without a reader that is not needed
+as often.
+The first request after such a pause gets the snapshot of that moment, usually marked
+stale, and starts a new one at once; the page asks again after four seconds.
 Unfiltered global and source counts use the existing compact covering index;
 long cursor IDs remain in the separate pagination indexes. No index is added.
 The process publishes all three sections together; their database reads can
@@ -41,9 +46,10 @@ plans or AI submissions. Original write APIs still recheck their own inputs.
 | State | HTTP | Browser behavior |
 | --- | --- | --- |
 | Disabled | 200 | Read the active view on demand |
-| Warming | 202 | Display loading state; poll again in two seconds |
+| Warming | 202 | Display loading state; poll again in two seconds. Views that do not need the overview are read directly |
 | Ready | 200 | Display prepared overview/default pages and preparation time |
 | Refresh failed, last good data no older than 120 seconds | 200, stale | Show freshness warning; retain visible data, avoid replacing lists with stale snapshots |
+| Refresh still running and the one before it good, last good data no older than 300 seconds | 200, stale | The same. With an empty file cache of the host a refresh takes much longer |
 | Refresh failed with no usable snapshot | 503 | Keep displayed rows with a warning; explicit Refresh reads non-overview views directly while the overview waits for a new generation |
 
 The cache is server memory, not a public HTTP cache; authenticated responses stay
@@ -75,10 +81,11 @@ invalidation signals; shared caching is later work.
 ## Verification and rollout
 
 Regression coverage includes authenticated warm reads without database work,
-concurrent rebuild coalescing, invalidation during a build, failure/expiry/size
-limits, inactive-view request avoidance, filter/snapshot preservation, manual
-mutation freshness and keyboard/dialog behavior. Run the existing dashboard,
-manual-AI, notification and live-API suites as well.
+concurrent rebuild coalescing, invalidation during a build, the longer interval
+without a reader and its end, failure/expiry/size limits, inactive-view request
+avoidance, filter/snapshot preservation, manual mutation freshness and
+keyboard/dialog behavior. Run the existing dashboard, manual-AI, notification
+and live-API suites as well.
 
 For release acceptance, measure first visible rows and a second device's first
 visit, then source/filter changes, log pagination and mobile details. Verify

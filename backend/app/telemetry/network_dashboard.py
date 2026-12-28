@@ -16,7 +16,7 @@ SECTION = f"""<section id="network-section" aria-busy="false"><h2>网络检测</
 <p id="network-capacity-prediction"></p>
 <div class="table-wrap"><table aria-label="容量变化和可用天数"><thead><tr><th>统计项</th><th>当前</th><th>每日净变化</th><th>预计剩余天数</th></tr></thead><tbody id="network-growth"></tbody></table></div>
 <p>每 15 分钟采样，至少需要连续一小时。仅估算稳定增长的项目，未知项可能更早耗尽。空心跳指已追平、没有记录或报告的批次。磁盘可用空间也受其他文件影响。</p>
-<p>用量达到 70% 时预警。数据库页和文件总量分别限额。日志过期后仍保留去重凭据与批次回执。达到上限可能中断采集，请核对存储与配额，保留游标和待发批次。</p></details>
+<p>用量达到 70% 时预警，各项均低于 65% 后解除。数据库页和文件总量分别限额，数据库页不含可重复使用的空页。日志过期一天后，对应的去重凭据与批次回执分批清理，累计数不变。达到上限可能中断采集，请核对存储与配额，保留游标和待发批次。</p></details>
 <details id="network-source-quality"><summary id="network-quality-summary">采集来源与覆盖限制</summary><p>采集问题与检测结果分开显示。采集心跳正常不代表覆盖完整；来源未接入或日志缺失时不能据此判断没有异常。</p><div class="table-wrap"><table><thead><tr><th>来源</th><th>最近采集</th><th>累计接收 / 拒收</th><th>历史覆盖限制</th></tr></thead><tbody id="network-sources"></tbody></table></div><p id="network-coverage"></p></details>
 <div class="detail-tabs" role="tablist" aria-label="网络内容"><button id="network-view-findings" type="button" role="tab" aria-controls="network-findings" aria-selected="true">检测事件</button><button id="network-view-logs" type="button" role="tab" aria-controls="network-logs" aria-selected="false" tabindex="-1">原始日志</button></div>
 <div id="network-findings" role="tabpanel" aria-labelledby="network-view-findings"><div class="actions"><label for="network-source">网络来源</label><select id="network-source"><option value="">全部</option></select><label for="network-focus">事件筛选</label><select id="network-focus"><option value="all">全部事件</option><option value="attention">优先核查</option><option value="low">低分事件</option><option value="stale">待重新核验</option><option value="retracted">已撤回</option></select><button id="network-refresh" type="button">刷新网络检测</button></div>
@@ -42,7 +42,7 @@ DIALOG = """<dialog id="network-dialog" aria-labelledby="network-detail-title"><
 <div id="network-pane-evidence" class="network-detail-scroll" role="tabpanel" aria-labelledby="network-tab-evidence" hidden><p>只显示该版本保存的规范化证据。协议按当前规则解读，端口线索无法确认实际应用。时间来自来源主机日志，可能发生时钟跳变；关联使用同一次启动内的单调时钟。拒绝相关日志标签不证明最终防火墙处置结果。</p><div class="table-wrap"><table><thead><tr><th>日志时间</th><th>源 IP / 端口</th><th>目的 IP / 端口</th><th>协议 / 服务线索</th><th>采集位置 / 限制</th></tr></thead><tbody id="network-evidence"></tbody></table></div><div class="pager"><button id="network-evidence-prev" type="button" disabled>上一页</button><span id="network-evidence-page"></span><button id="network-evidence-next" type="button" disabled>下一页</button><button id="network-evidence-retry" type="button" disabled>重试证据</button></div><p id="network-evidence-status" role="status" aria-live="polite"></p></div></div></dialog>"""
 
 STYLE = """
-#network-health,#network-coverage{white-space:pre-line}#network-coverage{max-height:160px;overflow:auto}#network-source-quality{margin:10px 0;color:#a9bacd;font-size:13px}#network-source-quality summary{cursor:pointer;padding:8px 0}#network-findings>.table-wrap table{min-width:820px}#network-source-quality .table-wrap{max-height:220px}#network-source-quality table{min-width:560px}#network-section .actions select{max-width:100%}
+#network-health,#network-coverage{white-space:pre-line}#network-coverage{max-height:160px;overflow:auto}#network-source-quality{margin:10px 0;color:#a9bacd;font-size:13px}#network-source-quality summary{cursor:pointer;padding:8px 0}#network-findings>.table-wrap table{min-width:820px}#network-source-quality .table-wrap{max-height:300px}#network-source-quality table{min-width:560px}#network-section .actions select{max-width:100%}
 #network-capacity{margin:10px 0;color:#a9bacd;font-size:13px}
 #network-capacity summary{cursor:pointer;padding:8px 0;overflow-wrap:anywhere}
 #network-capacity ul{list-style:none;margin:4px 0;padding:0}
@@ -66,16 +66,33 @@ let networkEvidencePage=1,networkEvidencePages=1,networkEvidenceLoading=false,ne
 const networkCollection={never_seen:'尚未收到日志',stale:'采集心跳过期',delayed:'采集延迟',degraded:'采集有缺口、拒收或尚未追平',current:'近期采集正常'};
 const networkCoverage={
  offline_context_only:'仅依据已保存的日志上下文',observations_are_lower_bounds:'记录仅为可见流量的下限',apparent_source_not_identity:'来源地址不能确认人员身份',
- dynamic_terminal_filtering:'动态封禁可能提前过滤部分流量',
+ dynamic_terminal_filtering:'前置规则或动态封禁可能提前过滤部分流量',
  logging_rate_limited:'日志有限速，可能缺少记录',logging_limits_unknown:'日志限速范围未知',journal_retention_unknown:'来源日志保留范围未知',
  unverified_local_input:'未核验本机入站路径',incomplete_interfaces:'接口覆盖不完整',missing_transport_ports:'缺少传输层端口',tcp_flags_unavailable:'缺少 TCP 标志',
  truncated_transport_header:'传输层头部不完整',fragmented_packet:'分片报文',unsupported_protocol:'采集端未按 TCP 或 UDP 解析',ipv6_extension_headers:'IPv6 扩展头影响可见范围',
  journal_clock_discontinuity:'来源主机时钟发生跳变',context_limit:'关联上下文超过处理上限',expired_context:'关联上下文已过期',
  coverage_start:'仅从登记的覆盖起点开始',journal_cursor_unavailable:'来源日志游标缺失，历史可能有缺口',profile_drift:'来源规则配置发生变化',
+ no_recent_records:'超过 6 小时没有新的防火墙日志（请核对服务器的日志规则和日志服务）',
  catching_up:'尚有待采集日志',profile_boundary:'来源配置版本边界',invalid_record:'部分记录未通过校验',rejected_records:'部分记录被拒收',profile_context_unavailable:'无法核验来源配置',
  event_history_expired:'历史原始事件已按保留策略过期',event_retention_incomplete:'保留范围不完整',missing_raw_records:'部分记录在分析前已过期',
  raw_history_expired_before_analysis:'原始记录在分析前已过期',collection_backlog_observed:'曾观测到采集积压',monotonic_hour_review_bucket:'按同次启动的单调时钟小时归并核查'
 };
+const networkFailures={
+ firewall_guard_snapshot_failed:'服务器上读取防火墙规则失败',firewall_guard_tool_unavailable:'服务器上缺少读取防火墙规则的程序',
+ invalid_nft_rules_snapshot:'服务器上的防火墙规则无法识别',invalid_rules_snapshot:'服务器上的防火墙规则无法识别',
+ unsafe_dynamic_terminal_set:'服务器上的动态封禁集合或其他核对过的规则缺失，或与登记不符',unsupported_profile_guard:'服务器上的采集程序不支持登记的防火墙核对方式',
+ profile_not_yet_valid:'登记的来源配置尚未生效',invalid_export_request:'服务器上登记的来源与请求的不一致',
+ invalid_export_config:'服务器上的采集配置缺失、无效或权限不安全',
+ run_deadline:'采集超过限定时间',subprocess_deadline:'服务器上的命令超过限定时间',subprocess_failed:'服务器上的命令执行失败',
+ ssh_host_key_unknown:'服务器的主机密钥未登记，或与登记的不同',ssh_key_unusable:'控制台主机上采集用的 SSH 密钥文件无法使用',ssh_key_refused:'服务器拒绝了采集用的 SSH 密钥',ssh_name_unknown:'无法解析服务器名称',
+ ssh_port_refused:'服务器的 SSH 端口拒绝连接',ssh_unreachable:'连接不到服务器',ssh_broken:'SSH 连接中断',
+ ssh_timeout:'服务器没有在限定时间内回答',ssh_output_limit:'服务器返回的数据过大',ssh_export_failed:'从服务器读取日志失败',
+ invalid_network_export:'服务器返回的数据未通过校验',http_rejected:'控制台没有接收这批日志，下次运行会重发',invalid_ack:'控制台的回执无效',invalid_network_ack:'控制台的回执无效',
+ unsafe_network_ssh_config:'控制台主机上的采集 SSH 配置无效或权限不安全',network_ssh_mapping_changed:'控制台主机上的采集 SSH 配置在采集期间改变',
+ invalid_network_spool:'控制台主机上的待发文件无效',network_spool_capacity:'控制台主机上的待发目录已满',invalid_network_state:'控制台主机上的采集状态文件无效',
+ network_state_identity_mismatch:'控制台主机上的采集状态与登记不符',local_network_storage_failed:'控制台主机上的采集目录无法读写'
+};
+function networkFailure(word){return `${networkFailures[word]||'采集程序报错'}（${word}）`;}
 function networkQuality(codes){return (codes||[]).map(code=>networkCoverage[code]||networkCollection[code]||`覆盖限制：${code}`).join('；');}
 function networkDate(value){return Number.isSafeInteger(value)?when(value/1000):'时间超出精确显示范围';}
 function networkProtocolLabel(event,page){
@@ -95,8 +112,10 @@ function networkProtocolLabel(event,page){
  return parts.join('\n');
 }
 function networkSourceState(source){
- const report=source.last_report;
- const labels=[networkCollection[source.status]||source.status];
+ const report=source.last_report,failure=source.last_failure;
+ const labels=[...(source.quiet_since?[networkCoverage.no_recent_records]:[]),networkCollection[source.status]||source.status];
+ // One failed run of a source that delivers otherwise is over with the next one, so it is left out.
+ if(failure&&(source.status!=='current'||failure.last>failure.since))labels.push('最近一次采集失败 '+when(failure.last*1000)+'：'+networkFailure(failure.detail||failure.code));
  if(report){
   const codes=[...new Set(report.reports||[])];
   if(report.caught_up===false&&!codes.length)codes.push('catching_up');
@@ -104,6 +123,7 @@ function networkSourceState(source){
   if(rejected)labels.push('本批拒收 '+rejected+' 条');
   if(codes.length)labels.push('本批：'+networkQuality(codes));
   if(source.received_at_us)labels.push('接收 '+networkDate(source.received_at_us));
+  if('last_event_at_us' in source)labels.push('最近一条日志 '+(source.last_event_at_us?networkDate(source.last_event_at_us):'（保留期内没有）'));
  }
  return labels.join('\n');
 }
@@ -123,7 +143,7 @@ function networkForecast(status){
   empty_heartbeats:['空心跳批次',status.empty_heartbeat_batches],pages:['数据库页',status.page_count],
   database_bytes:['主库文件',status.database_bytes],wal_bytes:['WAL 文件',status.wal_bytes],
   storage_bytes:['总文件',status.storage_bytes],disk_free_bytes:['磁盘可用',status.disk_free_bytes]};
- const reasons={missing:'缺少数据',stale:'样本过期或中断',reset:'计数重置',insufficient:'样本不足',unstable:'增长不稳定',no_stable_growth:'无稳定增长'};
+ const reasons={missing:'缺少数据',stale:'样本过期或中断',insufficient:'样本不足',unstable:'增长不稳定',no_stable_growth:'无稳定增长'};
  const date=n=>Number.isSafeInteger(n)&&n>=0&&n<253402300800?new Date(n*1000).toLocaleString('zh-CN'):'未知';
  const estimated=fields[view.earliest]?.[0];
  const days=n=>Number.isFinite(n)&&n>=0?(n===0?'0':n<0.001?'<0.001':String(n)):'未知';
@@ -185,9 +205,9 @@ function networkHealth(status){
  select.replaceChildren();for(const item of [{source_id:'',hostname:'全部'},...sources]){const option=document.createElement('option');option.value=item.source_id;option.textContent=item.source_id?`${item.hostname||item.source_id} · ${item.source_id}`:'全部';select.append(option);}select.value=sources.some(s=>s.source_id===previous)?previous:'';
  const notes=[status.analysis_enabled===false?'持续检测尚未启用。':`最近检测：${analysis.last_run?when(analysis.last_run):'尚未运行'} · ${analysis.pending?'有待分析记录':'已处理当前收到的记录'} · 累计读取 ${analysis.analyzed_input_records??0} 条`];
  if(status.analysis_enabled!==false&&(!analysis.last_run||Date.now()-Date.parse(analysis.last_run)>120000))notes.push('检测任务尚未更新，请检查后台服务。');
- const unhealthy=sources.filter(row=>row.status!=='current');
+ const unhealthy=sources.filter(row=>row.status!=='current'||row.quiet_since);
  if(unhealthy.length)notes.push(`防火墙日志覆盖可能不完整，${unhealthy.length} 个来源需核对最近采集记录。`);
- if(analysis.last_error)notes.push(`检测暂不可用：${analysis.last_error}`);
+ if(analysis.last_error)notes.push((analysis.last_error.startsWith('网络检测')?'检测暂不可用：':'')+analysis.last_error);
  if(analysis.missing_raw_records)notes.push(`有 ${analysis.missing_raw_records} 条原始记录在分析前已过期，检测覆盖不完整。`);
  if((status.coverage||[]).length)notes.push(`${networkQuality(status.coverage)}；已过期 ${status.expired_events??0} 条原始事件。`);
  if(Number.isFinite(status.storage_bytes)&&Number.isFinite(status.limits?.storage_bytes))notes.push(`网络存储 ${(status.storage_bytes/1048576).toFixed(1)} / ${(status.limits.storage_bytes/1048576).toFixed(1)} MiB。`);
@@ -198,7 +218,7 @@ function networkHealth(status){
  $('network-sources').replaceChildren(...rows);if(!rows.length)empty($('network-sources'),4,'没有已登记的网络来源。');
  const issues=analysis.coverage_issues||[];
  text('network-coverage',issues.length?`近期 ${issues.length>=50?'至少 ':''}${issues.length} 个关联窗口覆盖不完整，相关结果需要重新核验。\n`+issues.slice(0,5).map(row=>`${row.source_id}：${networkQuality(row.coverage)}`).join('\n')+(issues.length>5?'\n仅展示前 5 个窗口；状态接口最多返回最近 50 个窗口。':''):'当前未记录关联窗口缺口；这不代表完整流量覆盖。');
- text('network-quality-summary',`采集来源与覆盖限制 · ${sources.length} 个来源 · ${sources.filter(row=>row.status!=='current').length} 个采集异常 · ${(analysis.source_coverage||[]).filter(row=>row.coverage?.length).length} 个来源有覆盖限制 · ${issues.length>=50?'至少 ':''}${issues.length} 个不完整窗口`);
+ text('network-quality-summary',`采集来源与覆盖限制 · ${sources.length} 个来源 · ${unhealthy.length} 个采集异常 · ${(analysis.source_coverage||[]).filter(row=>row.coverage?.length).length} 个来源有覆盖限制 · ${issues.length>=50?'至少 ':''}${issues.length} 个不完整窗口`);
 }
 async function loadNetwork(page=networkPage){
  const request=++networkRequest;let statusLoaded=false;networkLoading=true;networkPager();text('network-status','正在读取网络检测…');

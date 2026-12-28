@@ -8,11 +8,13 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
 
-from . import capacity
+from . import capacity, network_failures, notifications
 from .network_classify import with_protocols
 from .network_protocol import MAX_BATCH_BYTES, decode, validate_batch
 from .network_store import NetworkStoreError
 from .network_search import NetworkSearchInvalid, NetworkSearchUnavailable, search_events
+
+MAX_REPORT_BYTES = 1024
 
 
 def register_routes(application, operator):
@@ -24,8 +26,8 @@ def register_routes(application, operator):
             raise HTTPException(404, "Network ingestion is not configured")
         return config
 
-    @application.post("/api/network/batches")
-    async def ingest(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    def sender(request, credentials):
+        """The source whose collector sends this JSON."""
         config = enabled(request)
         if credentials is None or not 24 <= len(credentials.credentials) <= 512:
             raise HTTPException(401, "Invalid network source credentials", headers={"WWW-Authenticate": "Bearer"})
@@ -38,6 +40,11 @@ def register_routes(application, operator):
             raise HTTPException(401, "Invalid network source credentials", headers={"WWW-Authenticate": "Bearer"})
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
             raise HTTPException(415, "Expected application/json")
+        return source
+
+    @application.post("/api/network/batches")
+    async def ingest(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+        source = sender(request, credentials)
         # The shared ASGI middleware also bounds the body before buffering it.
         raw = await request.body()
         if len(raw) > MAX_BATCH_BYTES:
@@ -53,7 +60,9 @@ def register_routes(application, operator):
         except ValueError:
             raise HTTPException(422, "Invalid network batch or unenrolled profile") from None
         try:
-            return await run_in_threadpool(request.app.state.network_store.ingest, batch, profile)
+            receipt = await run_in_threadpool(request.app.state.network_store.ingest, batch, profile)
+            request.app.state.network_failures.clear(source.id)
+            return receipt
         except NetworkStoreError as exc:
             status = (409 if exc.code in {"network_batch_conflict", "network_event_conflict",
                                           "network_cursor_conflict"}
@@ -63,6 +72,21 @@ def register_routes(application, operator):
             raise HTTPException(422, "Invalid network batch") from None
         except Exception:
             raise HTTPException(503, "Network storage unavailable; retain and retry this batch") from None
+
+    @application.post("/api/network/failures")
+    async def failure(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+        source = sender(request, credentials)
+        raw = await request.body()
+        if len(raw) > MAX_REPORT_BYTES:
+            raise HTTPException(413, "Failure report exceeds its byte limit")
+        try:
+            report = network_failures.validate(decode(raw))
+        except ValueError:
+            raise HTTPException(422, "Invalid failure report") from None
+        if report["source_id"] != source.id:
+            raise HTTPException(403, "Network source does not match credentials")
+        request.app.state.network_failures.record(source.id, report["code"], report["detail"], time.time())
+        return {"recorded": True}
 
     @application.get("/api/network/events", dependencies=[Depends(operator)])
     @application.get("/api/network/batches", dependencies=[Depends(operator)])
@@ -105,11 +129,15 @@ def register_routes(application, operator):
     def source_status(request):
         config = enabled(request)
         rows = {row["source_id"]: row for row in request.app.state.network_store.sources()}
+        quiet = notifications.quiet_since(request.app.state.store, request.app.state.config,
+                                          ["network-source:" + source.id for source in config.sources])
         result = []
         now_us = time.time_ns() // 1000
         for source in config.sources:
             row = rows.get(source.id)
-            item = {"source_id": source.id, "hostname": source.hostname, "status": "never_seen"}
+            item = {"source_id": source.id, "hostname": source.hostname, "status": "never_seen",
+                    "last_failure": request.app.state.network_failures.get(source.id),
+                    "quiet_since": quiet.get("network-source:" + source.id)}
             if row:
                 last = row["last_report"]
                 timeout = request.app.state.config.heartbeat_timeout_seconds * 1_000_000

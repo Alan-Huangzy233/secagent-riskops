@@ -148,4 +148,21 @@ assert.match(networkProtocolLabel({...networkEvent,tcp_flags:[]},{}),/无标志/
 assert.match(networkProtocolLabel({...networkEvent,tcp_flags:null},{}),/标志未知/);
 assert.match(networkSourceState({status:'degraded',last_report:{reports:['profile_drift'],caught_up:false}}),/本批：来源规则配置发生变化/);
 assert.doesNotMatch(networkSourceState({status:'current',last_report:{reports:[],caught_up:true}}),/本批|变化/);
+const heard=1798000000000000,quiet='超过 6 小时没有新的防火墙日志（请核对服务器的日志规则和日志服务）\n';
+const usual=['近期采集正常','接收 '+networkDate(heard),'最近一条日志 '+networkDate(heard-9e9)].join('\n');
+const source={...networkFixture.sources[0],received_at_us:heard,last_event_at_us:heard-9e9,last_report:{reports:[],caught_up:true},quiet_since:null};
+assert.equal(networkSourceState(source),usual,'only the hub decides whether that is too long');
+assert.equal(networkSourceState({...source,quiet_since:1797990000}),quiet+usual,'the most important sentence comes first');
+assert.ok(networkSourceState({...source,quiet_since:1797990000,status:'stale'}).startsWith(quiet+'采集心跳过期\n'),'as in the notice, also together with another problem');
+// It counts as a problem above the closed panel and in its headline.
+for(const [quiet_since,count] of [[1797990000,1],[null,0]]){
+ networkHealth({...networkFixture,sources:[{...source,quiet_since},{...source,source_id:'net-b'}]});
+ assert.match($('network-quality-summary').textContent,new RegExp(`^采集来源与覆盖限制 · 2 个来源 · ${count} 个采集异常`));
+ assert.equal(/1 个来源需核对最近采集记录/.test($('network-health').textContent),count===1);
+}
+assert.match(networkSourceState({status:'current',last_event_at_us:null,last_report:{reports:[],caught_up:true}}),/最近一条日志 （保留期内没有）$/);
+// A hub without this field does not know the latest log, which is not the same as none.
+assert.equal(networkSourceState({status:'current',last_report:{reports:[],caught_up:true}}),'近期采集正常');
+assert.equal(networkSourceState({status:'never_seen'}),'尚未收到日志');
+assert.equal(networkQuality(['dynamic_terminal_filtering']),'前置规则或动态封禁可能提前过滤部分流量');
 """)

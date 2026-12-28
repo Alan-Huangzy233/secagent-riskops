@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import collection, notifications, scoring, source_totals
+from . import collection, evidence_base, notifications, scoring, source_totals
 from .detection import MAX_WINDOW_SECONDS, RuleMatch, detect_matches
 from .event_batch import EventBatch
 from .sshd_parse import FAILURE_KINDS, parse_sshd
@@ -320,6 +320,7 @@ class TelemetryStore:
             """)
             db.executescript(collection.SCHEMA)
             db.executescript(scoring.SCHEMA)
+            db.executescript(evidence_base.SCHEMA)
             db.executescript(notifications.SCHEMA)
         # Additive migration: old IDs, receipts and raw evidence remain intact.
         with self._connection(write=True) as db:
@@ -689,34 +690,25 @@ class TelemetryStore:
         return True
 
     def _refresh_incident(self, db: sqlite3.Connection, incident_id: str) -> None:
-        # Counts cover retained evidence, including after raw-event expiry. Read
-        # JSON inside SQLite rather than materialising an unbounded preview.
-        stats = db.execute(f"""SELECT count(*), min(event_ts), max(event_ts),
-            coalesce(sum(json_extract(snapshot_json,'$.event_type') IN ({_FAILURE_SQL})),0),
-            coalesce(sum(json_extract(snapshot_json,'$.event_type') IN (?,?)),0),
-            count(DISTINCT nullif(json_extract(snapshot_json,'$.ssh_user'),''))
-            FROM incident_evidence WHERE incident_id=?""", (*_FAILURE_TYPES, *_SUCCESS_TYPES, incident_id)).fetchone()
-        if not stats[0]:
+        # Counts cover retained evidence, including after raw-event expiry.
+        case = evidence_base.read(db, incident_id, keep=True)
+        if case is None:
             row = db.execute("SELECT source_id,hostname FROM incidents WHERE incident_id=?", (incident_id,)).fetchone()
             db.execute("INSERT OR IGNORE INTO incident_sources VALUES(?,?,?)", (incident_id, row[0], row[1]))
             return
-        usernames = [row[0] for row in db.execute("""SELECT DISTINCT json_extract(snapshot_json,'$.ssh_user') AS username
-            FROM incident_evidence WHERE incident_id=? AND username IS NOT NULL AND username!=''
-            ORDER BY username LIMIT 100""", (incident_id,))]
         db.execute("INSERT OR REPLACE INTO incident_details VALUES(?,?,?,?,?)",
-                   (incident_id, stats[4], stats[0], stats[5], _json(usernames)))
+                   (incident_id, case.successes, case.lines, len(case.users), _json(sorted(case.users)[:100])))
         db.execute("DELETE FROM incident_sources WHERE incident_id=?", (incident_id,))
-        db.execute("""INSERT INTO incident_sources SELECT ?,source_id,
-            coalesce(max(json_extract(snapshot_json,'$.hostname')),source_id)
-            FROM incident_evidence WHERE incident_id=? GROUP BY source_id""", (incident_id, incident_id))
+        db.executemany("INSERT INTO incident_sources VALUES(?,?,?)",
+                       [(incident_id, source, host) for source, host in case.hosts.items()])
         db.execute("""UPDATE incidents SET failure_count=?,first_ts=?,last_ts=?,first_seen=?,last_seen=?
-            WHERE incident_id=?""", (stats[3], stats[1], stats[2],
-            _iso(datetime.fromtimestamp(stats[1], timezone.utc)), _iso(datetime.fromtimestamp(stats[2], timezone.utc)), incident_id))
-        self._refresh_score(db, incident_id)
+            WHERE incident_id=?""", (case.failures, case.first, case.last,
+            _iso(datetime.fromtimestamp(case.first, timezone.utc)), _iso(datetime.fromtimestamp(case.last, timezone.utc)), incident_id))
+        self._refresh_score(db, incident_id, case)
 
     @staticmethod
-    def _refresh_score(db: sqlite3.Connection, incident_id: str) -> None:
-        if scoring.refresh(db, incident_id) == 0:
+    def _refresh_score(db: sqlite3.Connection, incident_id: str, case=None) -> None:
+        if scoring.refresh(db, incident_id, case) == 0:
             # This is a derived rule projection, not evidence or an operator
             # decision. An old preauth-only match must not keep severity=high
             # after its success weight has been corrected.
@@ -743,12 +735,17 @@ class TelemetryStore:
     def _apply_match(self, db: sqlite3.Connection, match: RuleMatch, now: str) -> str:
         evidence = match.evidence
         first = min(evidence, key=lambda row: (row["event_ts"], row["source_id"], row["event_id"]))
-        linked = set()
+        new, linked = [], set()
         for row in evidence:
             prior = db.execute("SELECT incident_id FROM incident_evidence WHERE source_id=? AND event_id=?",
                                (row["source_id"], row["event_id"])).fetchone()
             if prior:
-                linked.add(self._canonical_incident(db, prior[0]))
+                linked.add(prior[0])
+            # In a long attack nearly all lines are linked already. Writing them
+            # again would rewrite two hours of raw events at every delivery.
+            if not prior or row["incident_id"] != prior[0]:
+                new.append(row)
+        linked = {self._canonical_incident(db, item) for item in linked}
         if linked:
             # Preserve the oldest existing identity. Old batch acknowledgments
             # continue resolving through merged_into, even after restart.
@@ -766,7 +763,7 @@ class TelemetryStore:
                  f"SSH authentication activity from {first['src_ip']}", timestamp, timestamp,
                  first["event_ts"], first["event_ts"], now, now))
         newest = None
-        for row in evidence:
+        for row in new:
             added = db.execute("INSERT OR IGNORE INTO incident_evidence VALUES(?,?,?,?,?)",
                                (row["source_id"], row["event_id"], incident_id, row["event_ts"], row["record_json"])).rowcount
             db.execute("UPDATE events SET incident_id=? WHERE source_id=? AND event_id=?",
@@ -947,10 +944,11 @@ class TelemetryStore:
         """
         self._page_number(limit, page)
         where, params = self._event_filter(source_id, **filters)
-        # Journal cursor IDs can dominate the paging indexes' size. A plain
-        # global or source-only count can use the covering index without those
-        # IDs. SQLite may otherwise choose the two-column cursor primary key,
-        # which is expensive to read cold despite having fewer indexed columns.
+        # The running totals know a plain global or source-only count. Until they
+        # are filled, use the covering index without journal cursor IDs, which can
+        # dominate the paging indexes' size. SQLite may otherwise choose the
+        # two-column cursor primary key, which is expensive to read cold despite
+        # having fewer indexed columns.
         plain_count = all(value is None for name, value in filters.items() if name != "snapshot")
         count_table = "events INDEXED BY events_detection" if plain_count else "events"
         with self._connection(operation="event_page", search=self._has_search(filters)) as db:
@@ -958,6 +956,7 @@ class TelemetryStore:
             # Receipts outlive raw retention and append monotonically, including
             # arrivals whose event timestamps are older than this view.
             head = db.execute("SELECT coalesce(max(rowid),0) FROM event_receipts").fetchone()[0]
+            stored = source_totals.total(db, source_id) if plain_count else None
             snapshot = filters.get("snapshot")
             if snapshot is None:
                 snapshot = "r1:" + str(head)
@@ -973,13 +972,15 @@ class TelemetryStore:
                 where, params = self._event_filter(source_id, **filters)
                 # A bare COUNT(*) uses SQLite's own index shortcut even with
                 # INDEXED BY. WHERE 1 retains the chosen compact scan instead.
-                total = db.execute(f"SELECT count(*) FROM {count_table} {where or 'WHERE 1'}", params).fetchone()[0]
+                total = stored if stored is not None else db.execute(
+                    f"SELECT count(*) FROM {count_table} {where or 'WHERE 1'}", params).fetchone()[0]
             elif head - bound <= _SNAPSHOT_COUNT_TAIL_LIMIT:
                 # Count all matching retained rows, then subtract only matching
                 # arrivals after the boundary. Both counts see the same read
                 # transaction; expired rows and other sources subtract nothing.
                 base_where, base_params = self._event_filter(source_id, **{**filters, "snapshot": None})
-                retained = db.execute(f"SELECT count(*) FROM {count_table} {base_where or 'WHERE 1'}", base_params).fetchone()[0]
+                retained = stored if stored is not None else db.execute(
+                    f"SELECT count(*) FROM {count_table} {base_where or 'WHERE 1'}", base_params).fetchone()[0]
                 extra = " AND " + base_where.removeprefix("WHERE ") if base_where else ""
                 # Force the rowid range and loop order: a source equality must
                 # not switch this to scanning that source's entire receipt index.

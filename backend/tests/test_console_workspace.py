@@ -66,7 +66,7 @@ def test_local_disposition_blocks_old_bootstrap_until_a_new_clean_generation():
     run_dashboard(FIXTURE + r"""
 await readBootstrap();invalidateBootstrap();
 await readBootstrap();assert.equal(cachedListAvailable('incident'),false);
-fixture.generation=2;fixture.stale=true;await readBootstrap();assert.equal(cachedListAvailable('incident'),false);
+fixture.generation=2;fixture.stale=true;await readBootstrap();assert.equal(cachedListAvailable('incident'),false);assert.equal(bootstrapBlocked,true);
 fixture.stale=false;await readBootstrap();assert.equal(cachedListAvailable('incident'),true);
 """)
 
@@ -79,6 +79,43 @@ scheduleBootstrap();await timers[timers.length-1].fn();
 assert.equal(eventSnapshot,'r1:40');assert.match($('events').textContent,/cached log/);
 assert.match($('event-latest').textContent,/有新日志/);
 assert.equal(calls.filter(c=>c.path.startsWith('/api/events')).length,0);
+""")
+
+
+def test_the_first_look_after_a_pause_asks_again_soon_and_offers_no_old_logs_as_new():
+    run_dashboard(FIXTURE + r"""
+const next=()=>timers[timers.length-1],direct=route;
+route=path=>path.startsWith('/api/events?')?response(page([{event_id:'direct',message:'direct log'}],{snapshot:'r1:44'})):direct(path);
+setWorkspace('events');fixture.stale=true;await refreshWorkspace();
+// The list was read directly, so it is newer than the overview.
+assert.match($('events').textContent,/direct log/);assert.equal($('event-latest').textContent,'获取最新日志');
+assert.equal($('console-sync-line').dataset.stale,'true');assert.match($('console-sync').textContent,/正在同步最新数据/);
+assert.equal(next().ms,4000);await next().fn();assert.equal(next().ms,15000,'only once');
+bootstrapReceivedAt=-15000+100;await next().fn();assert.equal(next().ms,15000,'a page that asks every 15 seconds');
+fixture.stale=false;fixture.generation=2;fixture.data.events.snapshot='r1:45';await next().fn();
+assert.match($('event-latest').textContent,/有新日志/);assert.equal(next().ms,15000);
+fixture.stale=true;await next().fn();assert.match($('event-latest').textContent,/有新日志/,'an older overview takes nothing back');
+bootstrapReceivedAt=-60001+100;await next().fn();assert.equal(next().ms,4000,'a tab that was hidden for more than a minute');
+fixture.stale=false;await refreshWorkspace();assert.equal(next().ms,15000);
+""")
+
+
+def test_views_that_do_not_need_the_overview_do_not_wait_for_it():
+    run_dashboard(FIXTURE + r"""
+fixture.state='warming';fixture.data=null;const direct=route;
+route=path=>path.startsWith('/api/notifications')?response({items:[],page:1,total_pages:1,total:0,unread:0,health:[]}):path==='/api/network/status'?response({enabled:false}):direct(path);
+for(const event of [undefined,{manual:true}])for(const [view,reads] of [['notifications',1],['network',1],['events',0],['incidents',0],['overview',0]]){
+ setWorkspace(view);calls.length=0;await refreshWorkspace(event);
+ assert.equal(calls.filter(call=>call.path!=='/api/console/bootstrap').length,reads,view);
+ assert.equal(timers[timers.length-1].ms,2000);assert.match($('console-sync').textContent,/正在准备数据/);
+ await timers[timers.length-1].fn();assert.equal(timers[timers.length-1].ms,2000);
+}
+// Nor do they when it cannot be prepared at all.
+const others=route;route=path=>path==='/api/console/bootstrap'?{ok:false,status:503,json:async()=>({detail:'unavailable'})}:others(path);
+for(const [view,reads] of [['notifications',1],['network',1],['events',0],['incidents',0],['overview',0]]){
+ setWorkspace(view);calls.length=0;await refreshWorkspace();
+ assert.equal(calls.filter(call=>call.path!=='/api/console/bootstrap').length,reads,view);assert.equal(timers[timers.length-1].ms,15000);
+}
 """)
 
 
@@ -130,4 +167,80 @@ assert.equal(calls.filter(c=>c.path==='/api/summary').length,0);
 assert.equal($('console-sync-line').dataset.stale,'true');
 setWorkspace('overview');calls.length=0;await refreshWorkspace({manual:true});
 assert.equal(calls.length,1);assert.match($('console-sync').textContent,/后台会继续重试/);
+""")
+
+
+def test_a_list_does_not_stay_empty_and_the_open_cases_do_not_go_back():
+    run_dashboard(FIXTURE + r"""
+const data=fixture.data,direct=route;fixture.state='warming';fixture.data=null;
+route=path=>path.startsWith('/api/incidents?')?response(page([{incident_id:'direct',src_ip:'192.0.2.9'}],{triage_counts:{pending:9,acknowledged:0,resolved:0,total:9}})):path==='/api/console/bootstrap'?response({...fixture}):direct(path);
+data.summary.triage_counts={pending:4,acknowledged:0,resolved:0,total:4};
+setWorkspace('incidents');await refreshWorkspace();assert.doesNotMatch($('incidents').textContent,/192.0.2.9/);
+fixture.state='ready';fixture.data=data;fixture.stale=true;await timers[timers.length-1].fn();
+assert.match($('incidents').textContent,/192.0.2.9/,'the first overview was stale');assert.equal($('incident-total').textContent,'9');
+await timers[timers.length-1].fn();assert.equal($('incident-total').textContent,'9','the same older overview once more');
+fixture.generated_at='2026-01-01T00:01:00Z';await timers[timers.length-1].fn();assert.equal($('incident-total').textContent,'4','after a restart of the server its numbers begin again');
+""")
+
+
+def test_every_view_that_does_not_need_the_overview_is_read_at_once():
+    run_dashboard(FIXTURE + r"""
+const direct=route;
+for(const answer of [()=>response({state:'warming',data:null}),()=>({ok:false,status:503,json:async()=>({detail:'unavailable'})})]){
+ route=path=>path==='/api/console/bootstrap'?answer():direct(path);
+ for(const view of ['collection','controls','joint','http']){
+  setWorkspace(view);calls.length=0;await refreshWorkspace();
+  assert.ok(calls.some(call=>call.path!=='/api/console/bootstrap'),view);
+ }
+}
+""")
+
+
+def test_an_older_overview_does_not_bring_back_the_number_before_a_disposition():
+    run_dashboard(FIXTURE + r"""
+route=path=>response({...fixture});
+fixture.data.summary.triage_counts={pending:5,acknowledged:0,resolved:0,total:5};
+await readBootstrap();assert.equal($('incident-total').textContent,'5');
+invalidateBootstrap();renderTriageCounts({pending:4,acknowledged:0,resolved:1,total:5},'summary');
+fixture.generation=2;fixture.stale=true;await readBootstrap();assert.equal($('incident-total').textContent,'4');
+fixture.generation=3;fixture.stale=false;fixture.data.summary.triage_counts={pending:4,acknowledged:0,resolved:1,total:5};await readBootstrap();
+assert.equal(bootstrapBlocked,false);assert.equal($('incident-total').textContent,'4');
+""")
+
+
+def test_a_list_follows_a_restarted_server_that_has_the_same_number_by_chance():
+    run_dashboard(FIXTURE + r"""
+const direct=route;route=path=>path==='/api/console/bootstrap'?response(JSON.parse(JSON.stringify(fixture))):direct(path);
+setWorkspace('incidents');await refreshWorkspace();assert.match($('incidents').textContent,/192.0.2.1/);
+fixture.generated_at='2026-01-01T00:01:00Z';fixture.data.incidents.items=[{incident_id:'new-incident',src_ip:'192.0.2.7'}];
+await timers[timers.length-1].fn();assert.match($('incidents').textContent,/192.0.2.7/);
+""")
+
+
+def test_the_error_of_the_opening_goes_when_the_overview_is_back():
+    run_dashboard(FIXTURE + r"""
+const direct=route;let down=true;route=path=>path==='/api/console/bootstrap'&&down?{ok:false,status:503,json:async()=>({detail:'unavailable'})}:direct(path);
+setWorkspace('incidents');await refreshWorkspace();assert.notEqual($('error').textContent,'');
+down=false;await timers[timers.length-1].fn();assert.match($('incidents').textContent,/192.0.2.1/);assert.equal($('error').textContent,'');
+down=true;await refreshWorkspace();assert.notEqual($('error').textContent,'');text('error','something else');
+down=false;await timers[timers.length-1].fn();assert.equal($('error').textContent,'something else','only its own message goes');
+""")
+
+
+def test_a_list_waits_while_a_record_is_open_or_lines_are_chosen():
+    run_dashboard(FIXTURE + r"""
+const direct=route;route=path=>path==='/api/console/bootstrap'?response(JSON.parse(JSON.stringify(fixture))):direct(path);
+setWorkspace('incidents');await refreshWorkspace();assert.match($('incidents').textContent,/192.0.2.1/);
+const poll=async()=>{fixture.generation=(fixture.generation||0)+1;fixture.data.incidents.items=[{incident_id:'new-incident',src_ip:'192.0.2.7'}];await timers[timers.length-1].fn();};
+$('detail-dialog').open=true;await poll();assert.match($('incidents').textContent,/192.0.2.1/);
+$('detail-dialog').open=false;selectedTargets.set('x',{source_id:'a',ip:'192.0.2.1'});await poll();assert.match($('incidents').textContent,/192.0.2.1/);
+selectedTargets.clear();await poll();assert.match($('incidents').textContent,/192.0.2.7/);
+""")
+
+
+def test_the_error_of_the_opening_goes_although_the_overview_was_opened_meanwhile():
+    run_dashboard(FIXTURE + r"""
+const direct=route;let down=true;route=path=>down?{ok:false,status:503,json:async()=>({detail:'unavailable'})}:direct(path);
+setWorkspace('incidents');await refreshWorkspace();await selectWorkspace('overview');assert.notEqual($('error').textContent,'');
+down=false;await timers[timers.length-1].fn();assert.equal($('error').textContent,'');
 """)

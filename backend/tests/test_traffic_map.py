@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 import pytest
 from pydantic import ValidationError
 
-from app.telemetry import traffic_map as tm
+from app.telemetry import notifications, traffic_map as tm, traffic_review
+from app.telemetry.ai_summary import Aliases, canonical
 from app.telemetry.config import LiveConfig, TrafficDestination
 from app.telemetry.geoip import GeoIPLookup
 from app.telemetry.joint_config import compile_joint_config
@@ -38,7 +39,7 @@ class LocalGeo:
 @pytest.fixture
 def state(tmp_path):
     cfg = config_for(tmp_path)
-    cfg.heartbeat_timeout_seconds = 300
+    cfg.heartbeat_timeout_seconds, cfg.notifications_enabled = 300, True
     return SimpleNamespace(config=cfg, store=TelemetryStore(cfg.database_path),
                            network_store=NetworkStore(cfg.network_ingest.database_path), geoip=LocalGeo())
 
@@ -168,6 +169,50 @@ def test_gap_not_erased_by_current_heartbeat_and_errors_distinguished_from_backl
     assert node["ssh"]["reason"] == "collector_error"
     assert "coverage_gap" in data["warnings"] and "untrusted diagnostic" not in json.dumps(data)
     assert "coverage_gap" not in tm.build_map(state, minutes=15, now_us=now + 901_000_000)["warnings"]
+
+
+def test_a_silent_server_is_marked_although_its_heartbeat_is_current(state):
+    state.config.joint_cases = None     # Two nodes: auth-a with its logins, sensor-a with its firewall log.
+    now = time.time_ns() // 1000
+    ssh(state, now, ["8.8.8.8"])
+    network(state, now, dict(src_ip="1.1.1.1"))
+
+    def look(**kw):
+        data = tm.build_map(state, now_us=now, **kw)
+        (auth, sensor), codes = data["sources"], data["warnings"]
+        assert auth["ssh"]["status"] == sensor["network"]["status"] == "current" and auth["ssh"]["quiet_since_us"] is None
+        assert data["total"] and not data["truncated"] and data["partial"] == bool(codes)
+        case = traffic_review.build_summary(tm.build_map(state, now_us=now, geography=False, **kw), Aliases(b"synthetic key for this test only!!"))
+        assert case["warnings"] == ["incomplete_map"] * bool(codes) and case["evidence_status"] == ("partial" if codes else "complete")
+        assert "quiet" not in canonical(case)
+        return sensor["network"]["quiet_since_us"], codes
+
+    assert look() == (None, [])
+    for conditions, since in (["no_recent_records"], 1750000000.25), (["no_recent_records", "offline"], 1750000000.25), (["offline"], None), ([], None):
+        with state.store._connection(write=True) as db:
+            notifications.enqueue(db, "network-source:sensor-a", "network_collection",
+                                  {"active": bool(conditions), "conditions": conditions, "since": 1750000000.25}, now / 1e6)
+        since, codes = since and 1750000000250000, ["source_quiet"] * bool(since)
+        assert look() == look(protocol="TCP") == look(source_id="sensor-a") == (since, codes)
+        assert look(protocol="SSH") == look(source_id="auth-a") == (since, [])      # Said in the table, but no gap in this selection.
+        state.config.notifications_enabled = False      # Then nobody looks, and an old notice says nothing about today.
+        assert look() == (None, [])
+        state.config.notifications_enabled = True
+    with closing(sqlite3.connect(state.store.path)) as db:
+        db.execute("DROP TABLE notification_outbox")
+    assert tm.build_map(state, now_us=now, protocol="TCP")["warnings"] == ["database_unavailable"]
+
+
+@pytest.mark.parametrize("paired", ["joint_cases", "traffic_destinations"])
+def test_a_silent_log_of_a_paired_server_is_found_by_its_own_name(state, paired):
+    if paired == "traffic_destinations":
+        state.config.joint_cases = None
+        state.config.traffic_destinations = (TrafficDestination(id="single-host", ssh="auth-a", network="sensor-a", **CITY),)
+    for since, (topic, kind) in enumerate({"source:auth-a": "collection", "network-source:sensor-a": "network_collection"}.items(), 5):
+        with state.store._connection(write=True) as db:
+            notifications.enqueue(db, topic, kind, {"active": True, "conditions": ["no_recent_records"], "since": since}, 9.0)
+    server, = tm.build_map(state)["sources"]
+    assert (server["ssh"]["quiet_since_us"], server["network"]["quiet_since_us"]) == (5_000_000, 6_000_000)
 
 
 def test_stale_dataset_and_dataset_swaps_preserve_unlocated_counts(state, monkeypatch):

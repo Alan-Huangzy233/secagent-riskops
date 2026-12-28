@@ -11,20 +11,26 @@ import json
 import threading
 import time
 
+from . import notifications
+
 
 REFRESH_SECONDS = 15
+IDLE_SECONDS = 45  # A rebuild reads every case. Without a reader it is not needed as often.
+READER_SECONDS = 60  # A visible page asks every 15 seconds.
 MAX_AGE_SECONDS = 120
+SLOW_SECONDS = 300  # As long as a rebuild is running. With an empty file cache it has to read everything from the disk.
 MAX_BYTES = 4 * 1024 * 1024
 
 
 def build_summary(store, config):
     reported = {item["source_id"]: item for item in store.list_sources(limit=200, offset=0)}
+    quiet = notifications.quiet_since(store, config, ["source:" + source.id for source in config.sources])
     now = datetime.now(timezone.utc)
     sources = []
     totals = {"events": 0, "incidents": 0, "ssh_failures": 0, "ssh_successes": 0}
     for source in config.sources:
         row = dict(reported.get(source.id, {}))
-        row.update({"source_id": source.id, "hostname": source.hostname})
+        row.update({"source_id": source.id, "hostname": source.hostname, "quiet_since": quiet.get("source:" + source.id)})
         last_seen = row.get("last_seen")
         connection_status = "never_seen"
         if last_seen:
@@ -70,7 +76,7 @@ class ConsoleCache:
         self.lock, self.build_lock = threading.Lock(), threading.Lock()
         self.stop, self.wake = threading.Event(), threading.Event()
         self.thread = None
-        self.data = self.built_at = self.generated_at = None
+        self.data = self.built_at = self.generated_at = self.last_read = None
         self.revision = self.published_revision = 0
         self.generation = 0
         self.refreshing = self.failed = False
@@ -86,11 +92,17 @@ class ConsoleCache:
         if self.thread is not None:
             self.thread.join(timeout=3)
 
+    def _watched(self):
+        """Whether somebody looks at the console. Call it with the lock held."""
+        return self.last_read is not None and self.clock() - self.last_read <= READER_SECONDS
+
     def invalidate(self):
         if self.enabled:
             with self.lock:
                 self.revision += 1
-            self.wake.set()
+                watched = self._watched()
+            if watched:
+                self.wake.set()
 
     def refresh_once(self):
         if not self.enabled or self.stop.is_set() or not self.build_lock.acquire(blocking=False):
@@ -127,14 +139,19 @@ class ConsoleCache:
         if not self.enabled:
             return {"state": "disabled", "data": None}
         with self.lock:
+            watched, self.last_read = self._watched(), self.clock()
             age = max(0.0, self.clock() - self.built_at) if self.built_at is not None else None
-            data = self.data if age is not None and age <= MAX_AGE_SECONDS else None
+            # The last snapshot is better than none until the next one is ready, unless rebuilds fail.
+            limit = SLOW_SECONDS if self.refreshing and not self.failed else MAX_AGE_SECONDS
+            data = self.data if age is not None and age <= limit else None
             state = "ready" if data is not None else ("unavailable" if self.failed else "warming")
             result = {"state": state, "generated_at": self.generated_at, "age_seconds": age,
                       "generation": self.generation, "refreshing": self.refreshing,
                       "stale": self.failed or self.revision != self.published_revision or age is None or age > REFRESH_SECONDS,
                       "refresh_seconds": REFRESH_SECONDS, "max_age_seconds": MAX_AGE_SECONDS,
                       "error": "refresh_failed" if self.failed else None}
+        if not watched:
+            self.wake.set()  # Somebody looks again.
         # Deserialize outside the lock. Each reader owns its returned data and
         # cannot modify the shared snapshot or hold up the background publisher.
         result["data"] = json.loads(data) if data is not None else None
@@ -146,7 +163,10 @@ class ConsoleCache:
             started = self.clock()
             self.refresh_once()
             # Bursts of ingestion share one rebuild, with at least two seconds
-            # between starts. Readers never trigger their own database queries.
+            # between starts. Readers never run their own database queries; the
+            # first one after a pause only ends the longer interval.
             if self.stop.wait(max(0, 2 - (self.clock() - started))):
                 break
-            self.wake.wait(max(0, REFRESH_SECONDS - (self.clock() - started)))
+            with self.lock:
+                interval = REFRESH_SECONDS if self._watched() else IDLE_SECONDS
+            self.wake.wait(max(0, interval - (self.clock() - started)))

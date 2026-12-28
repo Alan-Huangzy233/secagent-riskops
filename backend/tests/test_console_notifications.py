@@ -1,18 +1,22 @@
 """Durable console delivery, recovery, authenticated reading and daily totals."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+import io
 import json
+import os
+from pathlib import Path
 import time
 from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
-from app.telemetry import notifications
+from app.telemetry import joint_book, network_worker, notifications
 from app.telemetry import store as module
 from app.telemetry.notifications import NotificationWorker
 from app.telemetry.store import TelemetryStore
 from test_dashboard_control import run_dashboard
+from test_joint_book import origin as origin, world as world
 from test_live_api import PASSWORD, TOKEN_A, client as client, config as config, password_hash as password_hash
 from test_live_scoring import NOW, activity, store as store
 
@@ -179,13 +183,301 @@ def test_health_monitor_uses_published_snapshots_and_flags_unknown(tmp_path):
     (snapshots / ".live-20990101T010101000000.sqlite.tmp").write_bytes(b"partial")
     def usage(_):
         return SimpleNamespace(total=100 * 1024**3, free=20 * 1024**3)
-    checks = notifications.monitor_health(tmp_path / "database", [snapshots], NOW.timestamp(), disk_usage=usage)
+    absent = tmp_path / "absent.json"  # No record, whatever is installed where the tests run.
+    checks = notifications.monitor_health(tmp_path / "database", [snapshots], NOW.timestamp(), disk_usage=usage,
+                                         offsite_status=absent)
     assert [x["status"] for x in checks] == ["ok", "ok"]
-    checks = notifications.monitor_health(tmp_path / "database", [snapshots], NOW.timestamp() + 37 * 3600, disk_usage=usage)
+    checks = notifications.monitor_health(tmp_path / "database", [snapshots], NOW.timestamp() + 37 * 3600,
+                                         disk_usage=usage, offsite_status=absent)
     assert checks[1]["status"] == "stale"
     checks = notifications.monitor_health(tmp_path / "database", [tmp_path / "missing"], NOW.timestamp(),
-                                         disk_usage=lambda _: SimpleNamespace(total=100 * 1024**3, free=100))
+                                         disk_usage=lambda _: SimpleNamespace(total=100 * 1024**3, free=100),
+                                         offsite_status=absent)
     assert [x["status"] for x in checks] == ["low", "unknown"]
+
+
+def plain(directory, when, content=b"synthetic snapshot"):
+    path = directory / (when.strftime("live-%Y%m%dT%H%M%S%f") + ".sqlite")
+    path.write_bytes(content)
+    return path
+
+
+def manifest_of(archive):
+    return archive.with_name(archive.name + ".manifest.json")
+
+
+def compressed(directory, when):
+    """The pair of files the daily job publishes: the archive first, its manifest second."""
+    archive = directory / (when.strftime("live-%Y%m%dT%H%M%S%f") + ".sqlite.zst")
+    archive.write_bytes(b"synthetic archive")
+    manifest_of(archive).write_text(json.dumps({
+        "format": "riskops-local-sqlite-zstd-v1", "original_name": archive.name.removesuffix(".zst"),
+        "size": 4096, "sha256": "0a" * 32, "archive_sha256": "1b" * 32,
+        "metadata": {"uid": 1000, "gid": 1000, "mode": 384, "mtime_ns": 1, "atime_ns": 1}}) + "\n")
+    return archive
+
+
+def backup_check(directory, now=NOW):
+    _, check = notifications.monitor_health(directory, [directory], now.timestamp(),
+                                            offsite_status=directory / "absent.json")
+    return check
+
+
+def test_compressed_daily_backup_counts_and_the_plain_file_of_a_failed_run_does_not(tmp_path):
+    good = tmp_path / "good"
+    good.mkdir()
+    for days in range(3):
+        compressed(good, NOW - timedelta(days=days, hours=9))
+    assert backup_check(good)["status"] == "ok"
+    failed = tmp_path / "failed"
+    failed.mkdir()
+    for days in range(2, 5):
+        compressed(failed, NOW - timedelta(days=days))
+    plain(failed, NOW - timedelta(hours=9))
+    assert backup_check(failed)["status"] == "stale"
+
+
+def relink(path):
+    path.symlink_to(path.rename(path.with_name("elsewhere")))
+
+
+def rewrite(**changes):
+    def write(archive):
+        manifest = manifest_of(archive)
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text()), **changes}))
+    return write
+
+
+def become(kind):
+    def replace(archive):
+        manifest_of(archive).unlink()
+        kind(manifest_of(archive))
+    return replace
+
+
+UNFINISHED = {
+    "manifest missing": lambda archive: manifest_of(archive).unlink(),
+    "archive missing": lambda archive: archive.unlink(),
+    "archive empty": lambda archive: archive.write_bytes(b""),
+    "archive is a link": relink,
+    "manifest is a link": lambda archive: relink(manifest_of(archive)),
+    "manifest is a directory": become(os.mkdir),
+    "manifest is a pipe": become(os.mkfifo),
+    "manifest cut short": lambda archive: manifest_of(archive).write_text('{"format":'),
+    "manifest not text": lambda archive: manifest_of(archive).write_bytes(b"\xff\xfe\x00"),
+    "manifest nested too deeply": lambda archive: manifest_of(archive).write_text("[" * 16000),
+    "manifest not an object": lambda archive: manifest_of(archive).write_text("[]"),
+    "manifest too large": lambda archive: manifest_of(archive).write_text(
+        manifest_of(archive).read_text().ljust(16 * 1024 + 1)),
+    "other format": rewrite(format="riskops-local-sqlite-zstd-v2"),
+    "manifest of another archive": rewrite(original_name="live-20260101T000000000000.sqlite"),
+    "size zero": rewrite(size=0),
+    "size not a number": rewrite(size="4096"),
+    "size true": rewrite(size=True),
+    "digest missing": rewrite(sha256=None),
+    "digest too short": rewrite(sha256="0a" * 31),
+    "archive digest in capitals": rewrite(archive_sha256="1B" * 32),
+}
+
+
+@pytest.mark.parametrize("damage", UNFINISHED.values(), ids=UNFINISHED)
+def test_compressed_snapshot_counts_only_with_its_own_valid_manifest(tmp_path, damage):
+    damage(compressed(tmp_path, NOW - timedelta(hours=1)))
+    check = backup_check(tmp_path)
+    assert (check["status"], check["newest"]) == ("stale", None)
+    # The run of the day before still counts while it is recent enough.
+    before = NOW - timedelta(hours=25)
+    compressed(tmp_path, before)
+    check = backup_check(tmp_path)
+    assert (check["status"], check["newest"]) == ("ok", before.timestamp())
+
+
+def test_manifest_may_use_the_whole_size_limit(tmp_path):
+    manifest = manifest_of(compressed(tmp_path, NOW))
+    manifest.write_text(manifest.read_text().ljust(16 * 1024))
+    assert backup_check(tmp_path)["status"] == "ok"
+
+
+def test_plain_snapshots_count_only_in_a_directory_without_archives(tmp_path):
+    recent = NOW - timedelta(hours=2)
+    plain(tmp_path, recent)
+    plain(tmp_path, NOW - timedelta(hours=1), b"")
+    relink(plain(tmp_path, NOW))
+    check = backup_check(tmp_path)
+    assert (check["status"], check["newest"], check["directory"]) == ("ok", recent.timestamp(), str(tmp_path))
+    archive = compressed(tmp_path, NOW - timedelta(days=3))
+    check = backup_check(tmp_path)
+    assert (check["status"], check["newest"]) == ("stale", (NOW - timedelta(days=3)).timestamp())
+    # An unfinished archive also shows that this directory holds compressed backups.
+    manifest_of(archive).unlink()
+    assert backup_check(tmp_path)["newest"] is None
+
+
+@pytest.mark.parametrize("write", [plain, compressed])
+def test_backup_is_good_for_36_hours_and_never_from_the_future(tmp_path, write):
+    write(tmp_path, NOW)
+    assert backup_check(tmp_path, NOW + timedelta(hours=36))["status"] == "ok"
+    assert backup_check(tmp_path, NOW + timedelta(hours=36, seconds=1))["status"] == "stale"
+    assert backup_check(tmp_path, NOW - timedelta(seconds=300))["status"] == "ok"
+    assert backup_check(tmp_path, NOW - timedelta(seconds=301))["newest"] is None
+
+
+def test_backup_directory_or_manifest_that_cannot_be_read_is_unknown(tmp_path, monkeypatch):
+    unknown = {"key": "backup-1", "status": "unknown", "title": "无法核实本机备份"}
+    assert backup_check(tmp_path / "missing") == {**unknown, "directory": str(tmp_path / "missing")}
+    compressed(tmp_path, NOW)
+    real = os.open
+
+    def denied(path, *args, **kwargs):
+        if str(path).endswith(".manifest.json"):
+            raise PermissionError(13, "synthetic")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", denied)
+    assert backup_check(tmp_path) == {**unknown, "directory": str(tmp_path)}
+
+
+def test_backup_directory_scan_stays_bounded(tmp_path):
+    compressed(tmp_path, NOW)
+    for index in range(9998):
+        (tmp_path / f"other-{index}").touch()
+    assert backup_check(tmp_path)["status"] == "ok"
+    (tmp_path / "one-too-many").touch()
+    assert backup_check(tmp_path)["status"] == "unknown"
+
+
+def test_monitor_opens_manifests_but_never_a_snapshot(tmp_path, monkeypatch):
+    plain(tmp_path, NOW - timedelta(hours=1))
+    archive = compressed(tmp_path, NOW)
+    opened = []
+    for owner in (os, io):
+        monkeypatch.setattr(owner, "open", lambda path, *args, real=owner.open, **kwargs:
+                            opened.append(str(path)) or real(path, *args, **kwargs))
+    assert backup_check(tmp_path)["status"] == "ok"
+    assert str(manifest_of(archive)) in opened
+    assert not [path for path in opened if path.endswith((".sqlite", ".zst"))]
+
+
+GIB = 1024 ** 3
+
+
+def disk(free, total=100 * GIB):
+    return lambda _: SimpleNamespace(total=total, free=free)
+
+
+def offsite_record(**changes):
+    now = int(NOW.timestamp())
+    return json.dumps({"format": "riskops-offsite-status-v1", "checked_at": now, "newest_package_at": now - 3600,
+                       "newest_captured_bytes": 20 * GIB, "newest_stored_bytes": 4 * GIB,
+                       "newest_confirmed_at": now - 90000, "packages": 3, "unreadable": 0, **changes})
+
+
+def offsite_checks(path, now=NOW, free=50 * GIB):
+    _, *checks = notifications.monitor_health(path, [], now.timestamp(), disk_usage=disk(free), offsite_status=path)
+    keys = [check["key"] for check in checks]
+    assert keys in ([], ["recovery-package", "offsite"], ["recovery-package", "offsite", "package-room"])
+    return checks
+
+
+def test_offsite_status_is_optional_and_reports_both_copies(tmp_path):
+    path = tmp_path / "recovery.json"
+    assert offsite_checks(path) == [], "the units are not installed"
+    path.write_text(offsite_record())
+    package, copy, room = offsite_checks(path)
+    assert (package["status"], package["newest"]) == ("ok", NOW.timestamp() - 3600)
+    assert (copy["status"], copy["newest"]) == ("ok", NOW.timestamp() - 90000)
+    assert room["status"] == "ok"
+
+
+NO_PACKAGE = dict.fromkeys(("newest_package_at", "newest_captured_bytes", "newest_stored_bytes"))
+
+
+def test_next_package_needs_room_for_the_captured_and_the_stored_bytes_of_the_newest(tmp_path):
+    path = tmp_path / "recovery.json"
+    path.write_text(offsite_record())
+    needed = 24 * GIB + int(1.2 * GIB)
+    assert offsite_checks(path, free=needed)[2]["status"] == "ok"
+    assert offsite_checks(path, free=needed - 1)[2]["status"] == "low"
+    path.write_text(offsite_record(**NO_PACKAGE))
+    assert len(offsite_checks(path, free=0)) == 2, "without a package there is nothing to compare with"
+    path.write_text(offsite_record(newest_captured_bytes=10 ** 400))
+    assert offsite_checks(path)[2]["status"] == "low", "no size may stop the worker"
+
+    def unreadable(_):
+        raise OSError("synthetic")
+
+    path.write_text(offsite_record())
+    checks = notifications.monitor_health(path, [], NOW.timestamp(), disk_usage=unreadable, offsite_status=path)
+    assert [check["status"] for check in checks] == ["unknown", "ok", "ok"], "the disk itself is reported"
+
+
+FUTURE = int(NOW.timestamp()) + 301
+UNTRUSTED = {
+    "empty": "", "not JSON": "{", "not an object": "[1]", "nested too deeply": "[" * 16000,
+    "too large": offsite_record().ljust(16 * 1024 + 1),
+    "field missing": json.dumps({"format": "riskops-offsite-status-v1", "checked_at": int(NOW.timestamp())}),
+    "field unknown": offsite_record(note="<b>"),
+    "other format": offsite_record(format="riskops-offsite-status-v2"),
+    "never checked": offsite_record(checked_at=None),
+    "time as text": offsite_record(checked_at=str(int(NOW.timestamp()))),
+    "time true": offsite_record(newest_package_at=True),
+    "time with fraction": offsite_record(newest_confirmed_at=NOW.timestamp() - .5),
+    "time not finite": offsite_record(newest_confirmed_at=float("inf")),
+    "time negative": offsite_record(newest_package_at=-1),
+    "time beyond any float": offsite_record(newest_package_at=10 ** 400),
+    "size as text": offsite_record(newest_stored_bytes="2"),
+    "size negative": offsite_record(newest_captured_bytes=-1),
+    "size missing": offsite_record(newest_captured_bytes=None),
+    "size without a package": offsite_record(newest_package_at=None),
+    "count as text": offsite_record(packages="3"),
+    "count negative": offsite_record(unreadable=-1),
+    "checked in the future": offsite_record(checked_at=FUTURE),
+    "package in the future": offsite_record(newest_package_at=FUTURE),
+    "confirmation in the future": offsite_record(newest_confirmed_at=FUTURE),
+}
+
+
+@pytest.mark.parametrize("content", UNTRUSTED.values(), ids=UNTRUSTED)
+def test_untrusted_offsite_status_is_unknown(tmp_path, content):
+    path = tmp_path / "recovery.json"
+    path.write_text(content)
+    assert offsite_checks(path) == [
+        {"key": "recovery-package", "status": "unknown", "title": "无法核实加密恢复包"},
+        {"key": "offsite", "status": "unknown", "title": "无法核实异地副本"}]
+
+
+@pytest.mark.parametrize("place", [os.mkdir, os.mkfifo, lambda path: path.symlink_to("record"),
+                                   lambda path: path.symlink_to("nowhere")])
+def test_offsite_status_must_be_a_regular_file(tmp_path, place):
+    (tmp_path / "record").write_text(offsite_record())
+    place(tmp_path / "recovery.json")
+    assert [check["status"] for check in offsite_checks(tmp_path / "recovery.json")] == ["unknown", "unknown"]
+
+
+def test_offsite_status_that_cannot_be_read_is_unknown(tmp_path):
+    (tmp_path / "file").write_text("")
+    assert [check["status"] for check in offsite_checks(tmp_path / "file" / "recovery.json")] == ["unknown", "unknown"]
+
+
+@pytest.mark.parametrize("ages,expected", [
+    ({"checked_at": 3 * 3600}, ["ok", "ok"]),
+    ({"checked_at": 3 * 3600 + 1}, ["unknown", "unknown"]),
+    ({"checked_at": -300}, ["ok", "ok"]),
+    ({"newest_package_at": 36 * 3600}, ["ok", "ok"]),
+    ({"newest_package_at": 36 * 3600 + 1}, ["stale", "ok"]),
+    (NO_PACKAGE, ["stale", "ok"]),
+    ({"newest_confirmed_at": 72 * 3600}, ["ok", "ok"]),
+    ({"newest_confirmed_at": 72 * 3600 + 1}, ["ok", "stale"]),
+    ({"newest_confirmed_at": None}, ["ok", "stale"]),
+])
+def test_offsite_limits(tmp_path, ages, expected):
+    path = tmp_path / "recovery.json"
+    path.write_text(offsite_record(**{name: None if age is None else int(NOW.timestamp()) - age
+                                      for name, age in ages.items()}))
+    checks = offsite_checks(path)[:2]
+    assert [check["status"] for check in checks] == expected
+    for check, title in zip(checks, ("加密恢复包缺失或超过 36 小时", "异地副本缺失或超过 72 小时")):
+        assert (check["title"] == title) == (check["status"] == "stale")
 
 
 def test_health_notifications_deduplicate_and_recovery_is_visible(store):
@@ -197,6 +489,417 @@ def test_health_notifications_deduplicate_and_recovery_is_visible(store):
     tick(store, 2, health=good)
     assert len(inbox(store, "health")) == 2
     assert inbox(store, "health")[0]["payload"]["active"] is False
+
+
+HOUR, DAY = 3600, 86400
+STALE = {"key": "backup-1", "status": "stale", "title": "stale", "directory": "/backup", "newest": None}
+GOOD = {"key": "backup-1", "status": "ok", "title": "good", "directory": "/backup", "newest": 1}
+UNREADABLE = {"key": "backup-1", "status": "unknown", "title": "unknown", "directory": "/backup"}
+
+
+def look(store, offset, free=50 * GIB, record="absent", total=100 * GIB):
+    """One round of the worker. Returns every health notice so far with the beginning of its problem."""
+    now = NOW.timestamp() + offset
+    checks = notifications.monitor_health(store.path, [], now, disk_usage=disk(free, total),
+                                          offsite_status=Path(store.path).with_name(record))
+    store.run_notifications([], now=now, health=checks)
+    return [(item["payload"]["title"], item["payload"]["since"] - NOW.timestamp())
+            for item in reversed(inbox(store, "health"))]
+
+
+def named(store):
+    """What the console lists as a current problem."""
+    return [check["key"] for check in store.list_notifications()["health"] if check["since"] is not None]
+
+
+LOW, ENOUGH = "磁盘可用空间不足", "磁盘空间已恢复"
+
+
+@pytest.mark.parametrize("free,total,at_once,later", [
+    (10 * GIB, 100 * GIB, False, False), (10 * GIB - 1, 100 * GIB, False, True), (GIB, 100 * GIB, False, True),
+    (GIB - 1, 100 * GIB, True, True), (GIB, 5 * GIB, False, False), (GIB - 1, 5 * GIB, True, True)])
+def test_space_limits(store, free, total, at_once, later):
+    for offset, expected in ((0, at_once), (6 * HOUR, later)):
+        look(store, offset, free, total=total)
+        assert named(store) == ["capacity"] * expected, offset
+
+
+def test_less_than_ten_percent_free_is_reported_after_six_hours_without_a_break(store):
+    # Every round opens the store again, as a restart does.
+    for offset, free in ((0, 9), (6 * HOUR - 2, 4), (6 * HOUR - 1, 10), (7 * HOUR, 9), (13 * HOUR - 1, 4)):
+        assert look(TelemetryStore(store.path), offset, free * GIB) == [] and named(store) == [], offset
+    assert look(TelemetryStore(store.path), 13 * HOUR, 9 * GIB) == [(LOW, 7 * HOUR)]
+    assert named(store) == ["capacity"]
+    assert look(store, 37 * HOUR - 1, 4 * GIB) == [(LOW, 7 * HOUR)]
+    assert look(store, 37 * HOUR, 9 * GIB) == [(LOW, 7 * HOUR)] * 2
+    assert look(store, 37 * HOUR + 30, 10 * GIB) == [(LOW, 7 * HOUR)] * 2 + [(ENOUGH, 7 * HOUR)]
+    assert named(store) == []
+
+
+def test_less_than_one_gib_free_is_reported_at_once_and_lasts_until_ten_percent_are_free(store):
+    assert look(store, 0, 9 * GIB) == []
+    assert look(store, 600, GIB - 1) == [(LOW, 0)]
+    for offset, free in ((1200, 9 * GIB), (6 * HOUR, 9 * GIB), (8 * HOUR, GIB - 1)):
+        assert look(store, offset, free) == [(LOW, 0)] and named(store) == ["capacity"], "still the same problem"
+    assert look(store, 9 * HOUR, 10 * GIB) == [(LOW, 0), (ENOUGH, 0)] and named(store) == []
+    assert look(store, 10 * HOUR, GIB) == [(LOW, 0), (ENOUGH, 0)] and named(store) == [], "the wait begins again"
+
+
+def test_wait_begins_again_when_the_clock_was_ahead(store):
+    for offset in (6 * DAY, 0, 6 * HOUR - 1):
+        assert look(store, offset, 9 * GIB) == [], offset
+    assert look(store, 6 * HOUR, 9 * GIB) == [(LOW, 0)]
+
+
+def test_too_little_room_for_the_next_package_is_reported_after_six_hours(store):
+    def room(offset, free, **sizes):
+        path = Path(store.path).with_name("recovery.json")
+        path.write_text(offsite_record(checked_at=int(NOW.timestamp()) + offset, **sizes))
+        return look(store, offset, free * GIB, path.name)
+
+    problem = ("下一份加密恢复包可能因空间不足而失败", 0)
+    assert room(0, 25) == [] and room(6 * HOUR - 1, 25) == [] and named(store) == []
+    assert room(6 * HOUR, 25) == [problem] and named(store) == ["package-room"]
+    assert room(8 * HOUR, 25, newest_captured_bytes=22 * GIB) == [problem], "a larger package is the same problem"
+    assert room(8 * HOUR + 30, 25.2) == [problem, ("生成加密恢复包的空间已恢复", 0)]
+
+
+@pytest.mark.parametrize("confirmed,pause,refreshed", [
+    (int(NOW.timestamp()), 126 * 60, 120), (int(NOW.timestamp()), 26 * HOUR, 61 * 60), (None, 126 * 60, 120),
+], ids=["outage", "return from an older release", "outage while the copy is missing"])
+def test_old_record_changes_nothing_when_the_next_run_refreshes_it(store, confirmed, pause, refreshed):
+    path = Path(store.path).with_name("recovery.json")
+
+    def state(offset):
+        return look(store, offset, record=path.name), named(store)
+
+    path.write_text(offsite_record(newest_confirmed_at=confirmed))
+    before = state(55 * 60)
+    assert before == (([], []) if confirmed else ([("异地副本缺失或超过 72 小时", 55 * 60)], ["offsite"]))
+    back = 55 * 60 + pause
+    for offset in (30, 60, refreshed - 1):
+        assert state(back + offset) == before, offset
+    path.write_text(offsite_record(newest_confirmed_at=confirmed,
+                                   checked_at=int(NOW.timestamp()) + back + refreshed))
+    assert state(back + refreshed + 30) == before
+
+
+def test_record_that_is_never_refreshed_is_reported_and_a_damaged_one_at_once(store):
+    path = Path(store.path).with_name("recovery.json")
+    path.write_text(offsite_record())
+    old = 3 * HOUR + 1
+    for offset in (3 * HOUR, old, old + 70 * 60 - 1):
+        assert look(store, offset, record=path.name) == [] and named(store) == [], offset
+    unknown = [("无法核实异地副本", old), ("无法核实加密恢复包", old)]
+    assert look(store, old + 70 * 60, record=path.name) == unknown
+    assert named(store) == ["recovery-package", "offsite"]
+    path.write_text(offsite_record(checked_at=int(NOW.timestamp()) + 5 * HOUR))
+    assert len(look(store, 5 * HOUR, record=path.name)) == 4 and named(store) == []
+    path.write_text("{")
+    assert look(store, 5 * HOUR + 30, record=path.name)[4:] == [
+        ("无法核实异地副本", 5 * HOUR + 30), ("无法核实加密恢复包", 5 * HOUR + 30)]
+
+
+def joint_notices(store, world, hours=0.0):
+    """Let the time pass with a check every half an hour. Returns every notice so far."""
+    until = world.now + hours * HOUR
+    while True:
+        store.run_notifications([], now=world.now, health=notifications._joint_checks(world.config, world.now))
+        if world.now >= until:
+            return [(item["payload"]["key"], item["payload"]["title"]) for item in reversed(inbox(store, "health"))]
+        world.now = min(until, world.now + HOUR / 2)
+
+
+def test_joint_cases_that_stand_still_are_reported_after_twelve_hours(store, world):
+    world.settle()
+    assert joint_notices(store, world, 3) == [], "a pause of some hours"
+    world.settle()
+    # The first check that finds them late comes after half an hour. The three hours before this round do not count.
+    assert joint_notices(store, world, 12) == [] and named(store) == []
+    late = ("joint-cases", "联合案件超过 12 小时没有完成核对，请告知维护人员")
+    assert joint_notices(store, world, .5) == [late] == joint_notices(store, world, 3) and named(store) == ["joint-cases"]
+    world.settle()
+    ended = [late, ("joint-cases", "联合案件已恢复核对")]
+    assert joint_notices(store, world) == ended == joint_notices(store, world, 3) and named(store) == []
+
+
+def test_a_job_that_can_read_nothing_is_reported_although_it_always_runs(store, world, monkeypatch):
+    def broken(*args, **options):
+        raise ZeroDivisionError("synthetic")
+
+    world.settle()
+    notices = []
+    with monkeypatch.context() as patch:
+        patch.setattr(joint_book, "read_joint_evidence", broken)
+        for number in (1, 2, 4):
+            world.case(number, registration=int(number == 4), records=16)
+        for half_hour in range(25):
+            for _ in range(6):
+                world.settle()
+            notices.append(joint_notices(store, world))
+    # The first check comes after half an hour. After twelve more hours the notice is there.
+    assert notices == [[]] * 24 + [[("joint-cases", "联合案件超过 12 小时没有完成核对，请告知维护人员")]]
+
+
+def test_book_with_little_room_is_reported_at_once_and_a_damaged_one_changes_nothing(store, world, monkeypatch):
+    world.settle()
+    size, limit = world.path.stat().st_size, joint_book.BOOK_BYTES
+    monkeypatch.setattr(joint_book, "BOOK_BYTES", size * 1.26)
+    assert joint_notices(store, world) == [] and named(store) == []
+    monkeypatch.setattr(joint_book, "BOOK_BYTES", size * 1.25)
+    low = ("joint-room", "联合案件簿已用八成空间，请告知维护人员")
+    assert joint_notices(store, world) == [low] and named(store) == ["joint-room"]
+    monkeypatch.setattr(joint_book, "BOOK_BYTES", limit)
+    good = world.files(world.path.name)
+    world.path.write_bytes(b"not a database" * 1000)
+    assert joint_notices(store, world) == [low], "nobody knows the size now"
+    world.put_back(good)
+    assert joint_notices(store, world) == [low, ("joint-room", "联合案件簿空间已恢复")] and named(store) == []
+
+
+def test_there_is_no_check_without_joint_cases_or_without_their_automatic_update(world):
+    world.settle()
+    checks = notifications._joint_checks(world.config, world.now)
+    assert [(check["key"], check["status"]) for check in checks] == [("joint-cases", "ok"), ("joint-room", "ok")]
+    world.path.unlink()
+    check, = notifications._joint_checks(world.config, world.now)
+    assert (check["key"], check["status"]) == ("joint-cases", "late")
+    world.configure(lambda value: value["joint_cases"]["refresh"].update(enabled=False))
+    assert notifications._joint_checks(world.config, world.now) == []
+    world.configure(lambda value: value["joint_cases"].pop("refresh"))
+    assert notifications._joint_checks(world.config, world.now) == []
+    world.configure(lambda value: value.pop("joint_cases"))
+    assert notifications._joint_checks(world.config, world.now) == []
+
+
+@pytest.mark.parametrize("trouble", ["_numbers", "compile_joint_config"], ids=["the book", "the configuration"])
+def test_a_mistake_in_the_joint_cases_leaves_the_other_notices_alone(store, world, monkeypatch, trouble):
+    def broken(*args):
+        raise RuntimeError("synthetic")
+
+    world.settle()
+    monkeypatch.setattr(joint_book, trouble, broken)
+    monkeypatch.setattr(notifications, "monitor_health", lambda *args: [STALE])
+    worker = NotificationWorker(store, world.config, interval=.02)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not store.list_notifications()["last_run"] and time.monotonic() < deadline:
+            time.sleep(.01)
+    finally:
+        worker.close()
+    state = store.list_notifications(kind="health")
+    assert [item["payload"]["key"] for item in state["items"]] == ["backup-1"] and state["last_error"] is None
+    assert [(check["key"], check["status"]) for check in state["health"]] == [("backup-1", "stale"), ("joint-cases", "late")]
+
+
+def report_health(store, monkeypatch, offset, problem):
+    tick(store, offset, health=[STALE if problem else GOOD])
+
+
+def report_collection(store, monkeypatch, offset, problem):
+    if not problem:
+        monkeypatch.setattr(module, "_now", lambda: NOW + timedelta(seconds=offset))
+        line = {"event_id": f"line-{offset}", "timestamp": module._now().isoformat(), "identifier": "sshd",
+                "message": "Server listening on 0.0.0.0 port 22."}
+        store.ingest("source-a", "source-a", f"at-{offset}", [line])
+    tick(store, offset)
+
+
+def report_network_source(store, monkeypatch, offset, problem):
+    at = int((NOW.timestamp() + offset) * 1_000_000)
+    row = {"source_id": "net-a", "received_at_us": at, "first_received_at_us": at, "last_event_at_us": at,
+           "last_report": {"collected_at_us": at, "caught_up": not problem, "reports": [], "results": []}}
+    network_worker.source_health(SimpleNamespace(sources=lambda: [row]), store, [SimpleNamespace(id="net-a")],
+                                 180, NOW.timestamp() + offset)
+    tick(store, offset)
+
+
+def report_network_capacity(store, monkeypatch, offset, problem):
+    # Usage grows with every batch, so the figures differ on every call.
+    limits = {"events": 10 ** 9, "receipts": 10 ** 9, "batches": 10 ** 9, "storage_bytes": 10 ** 9}
+    counts = {"events": 1, "receipts": 8 * 10 ** 8 + offset if problem else 1, "batches": 1}
+    status = {"counts": counts, "limits": limits, "storage_bytes": 1, "page_count": 1, "page_limit": 100,
+              "exhausted": []}
+    network_worker.capacity_health(SimpleNamespace(status=lambda: status), store, NOW.timestamp() + offset)
+    tick(store, offset)
+
+
+@pytest.mark.parametrize("kind,report", [
+    ("health", report_health), ("collection", report_collection),
+    ("network_collection", report_network_source), ("network_collection", report_network_capacity)])
+def test_lasting_problem_is_repeated_daily_until_it_ends(store, monkeypatch, kind, report):
+    start = NOW.timestamp()
+
+    def notices(offset, problem):
+        report(store, monkeypatch, offset, problem)
+        return [item["payload"] for item in inbox(store, kind)]
+
+    for offset, expected in ((0, 1), (30, 1), (3600, 1), (DAY - 1, 1), (DAY, 2), (DAY + 30, 2),
+                             (2 * DAY - 1, 2), (2 * DAY, 3), (2 * DAY + 30, 3)):
+        assert len(notices(offset, True)) == expected, offset
+    assert all(payload["active"] and payload["since"] == start for payload in notices(2 * DAY + 60, True))
+    recovery, *earlier = notices(2 * DAY + 90, False)
+    assert len(earlier) == 3 and recovery["active"] is False and recovery["since"] == start
+    assert len(notices(3 * DAY + 90, False)) == 4 and len(notices(5 * DAY, False)) == 4
+    # The next problem is reported at once and has its own beginning.
+    fresh, *earlier = notices(5 * DAY + 400, True)
+    assert len(earlier) == 4 and fresh["active"] and fresh["since"] == start + 5 * DAY + 400
+
+
+def test_change_during_a_problem_keeps_the_cooldown_and_the_beginning(store):
+    tick(store, health=[STALE])
+    for offset, expected in ((60, 1), (3599, 1), (3600, 2), (DAY, 2), (DAY + 3599, 2), (DAY + 3600, 3)):
+        tick(store, offset, health=[UNREADABLE])
+        assert len(inbox(store, "health")) == expected, offset
+    assert {item["payload"]["since"] for item in inbox(store, "health")} == {NOW.timestamp()}
+    check, = store.list_notifications()["health"]
+    assert check == {**UNREADABLE, "since": NOW.timestamp(), "waiting_since": None}
+    tick(store, DAY + 3601, health=[GOOD])
+    check, = store.list_notifications()["health"]
+    assert check == {**GOOD, "since": None, "waiting_since": None}
+
+
+def test_reminder_is_not_duplicated_by_a_restart_or_a_second_worker(store):
+    tick(store, health=[STALE])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _: tick(TelemetryStore(store.path), DAY, health=[STALE]), range(2)))
+    assert len(inbox(store, "health")) == 2
+    tick(TelemetryStore(store.path), DAY + 1, health=[STALE])
+    assert len(inbox(store, "health")) == 2
+
+
+@pytest.mark.parametrize("later", [STALE, UNREADABLE], ids=["reminder", "change"])
+def test_clock_that_was_days_ahead_once_does_not_silence_a_problem(store, later):
+    for offset, check, expected in ((0, STALE, 1), (6 * DAY, STALE, 2), (DAY, later, 3), (DAY + 30, later, 3),
+                                    (2 * DAY - 1, later, 3), (2 * DAY, later, 4)):
+        tick(store, offset, health=[check])
+        assert len(inbox(store, "health")) == expected, offset
+
+
+def test_notice_queued_with_a_clock_days_ahead_is_not_held_back(store):
+    # The network worker only queues. The clock may be right again before the next delivery.
+    with store._connection(write=True) as db:
+        notifications.enqueue(db, "network-incident:1", "network_incident", {"title": "queued"},
+                              NOW.timestamp() + 6 * DAY)
+    tick(store)
+    assert len(inbox(store, "network_incident")) == 1
+
+
+def test_time_slightly_before_the_last_notice_repeats_nothing(store):
+    # The network worker may read the clock just before the other worker delivers.
+    tick(store, 10, health=[STALE])
+    for check in (STALE, UNREADABLE):
+        tick(store, 5, health=[check])
+        assert len(inbox(store, "health")) == 1
+    tick(store, 10 + HOUR - 1, health=[UNREADABLE])
+    assert len(inbox(store, "health")) == 1
+    tick(store, 10 + HOUR, health=[UNREADABLE])
+    assert len(inbox(store, "health")) == 2
+
+
+def test_failed_reminder_is_retried_and_delivered_once(store):
+    def broken(db, row, now):
+        raise RuntimeError("synthetic")
+
+    tick(store, health=[STALE])
+    tick(store, DAY, health=[STALE], deliver=broken)
+    tick(store, DAY + 29, health=[STALE])
+    assert len(inbox(store, "health")) == 1
+    tick(store, DAY + 30, health=[STALE])
+    tick(store, DAY + 60, health=[STALE])
+    assert len(inbox(store, "health")) == 2
+    with store._connection() as db:
+        revision, = db.execute("SELECT revision FROM notification_outbox WHERE topic='health:backup-1'").fetchone()
+    assert revision == 2, "a reminder that waits for its retry is not queued again"
+
+
+def previous_enqueue(db, topic, kind, payload, now, *, priority=0, object_id=None, cooldown=3600):
+    """The release before the reminders, unchanged: it may have run before this one or run after a rollback."""
+    encoded = notifications._json(payload)
+    old = db.execute("SELECT * FROM notification_outbox WHERE topic=?", (topic,)).fetchone()
+    if old and old["payload_json"] == encoded and old["state"] != "cancelled":
+        return False
+    due, attempts = now, 0
+    if old:
+        if old["state"] == "pending":
+            due, attempts = old["due_at"], old["attempts"]
+        elif old["last_delivered_at"] is not None:
+            due = max(now, old["last_delivered_at"] + cooldown)
+        if priority > old["priority"] or cooldown == 0:
+            due = now
+    db.execute("""INSERT INTO notification_outbox
+        (topic,kind,object_id,priority,payload_json,revision,state,due_at,attempts,updated_at)
+        VALUES(?,?,?,?,?,?,'pending',?,?,?) ON CONFLICT(topic) DO UPDATE SET
+        priority=excluded.priority,payload_json=excluded.payload_json,revision=excluded.revision,
+        state='pending',due_at=excluded.due_at,attempts=excluded.attempts,updated_at=excluded.updated_at""",
+        (topic, kind, object_id, priority, encoded, old["revision"] + 1 if old else 1, due, attempts, now))
+    return True
+
+
+def previous_condition(db, topic, kind, problem, payload, now):
+    previous = notifications._get(db, "condition:" + topic, False)
+    if problem or previous:
+        previous_enqueue(db, topic, kind, {**payload, "active": problem}, now,
+                         priority=2 if problem else 0, cooldown=3600 if problem else 0)
+    notifications._set(db, "condition:" + topic, problem)
+
+
+@pytest.fixture
+def previous_release(monkeypatch):
+    def run(store, offset, status):
+        health = [{"key": "backup-1", "status": status, "title": status}]
+        with monkeypatch.context() as old:
+            old.setattr(notifications, "enqueue", previous_enqueue)
+            old.setattr(notifications, "_condition", lambda *args, **_added: previous_condition(*args))
+            tick(store, offset, health=health)
+        with store._connection(write=True) as db:
+            notifications._set(db, "health", health)
+    return run
+
+
+def test_problem_stored_by_the_previous_release_is_continued(store, previous_release):
+    for offset, status in ((0, "stale"), (100, "ok"), (200, "stale"), (4000, "unknown"), (3 * DAY, "unknown")):
+        previous_release(store, offset, status)
+    assert len(inbox(store, "health")) == 4, "the previous release repeats nothing"
+    tick(store, 3 * DAY + 60, health=[STALE])
+    tick(store, 3 * DAY + 90, health=[STALE])
+    notices = inbox(store, "health")
+    assert len(notices) == 5
+    assert notices[0]["payload"]["since"] == NOW.timestamp() + 200, "since the last recovery, not since the upgrade"
+    tick(store, 4 * DAY + 60, health=[STALE])
+    tick(store, 4 * DAY + 90, health=[GOOD])
+    notices = inbox(store, "health")
+    assert len(notices) == 7
+    assert [item["payload"]["since"] for item in notices[:2]] == [NOW.timestamp() + 200] * 2
+
+
+def test_previous_release_can_use_a_database_written_by_this_one(store, previous_release):
+    offsite = {"key": "offsite", "status": "stale", "title": "offsite", "newest": None}
+    tick(store, health=[STALE, offsite])
+    tick(store, 60, health=[STALE, {**offsite, "status": "unknown"}])
+    assert store.list_notifications()["pending"] == 1
+    # Rolled back: the pending notice still arrives, the known problem goes on and ends once.
+    previous_release(store, 3600, "stale")
+    previous_release(store, 3630, "stale")
+    snapshot = store.list_notifications(kind="health")
+    assert (snapshot["pending"], snapshot["total"]) == (0, 4)
+    previous_release(store, 3660, "ok")
+    previous_release(store, 3690, "ok")
+    assert store.list_notifications(kind="health")["total"] == 5
+    previous_release(store, 3720, "stale")
+    # Upgraded again: both problems continue with their own beginnings.
+    tick(store, 2 * DAY, health=[STALE, offsite])
+    notices = {item["payload"]["key"]: item["payload"] for item in reversed(inbox(store, "health"))}
+    assert notices["backup-1"]["since"] == NOW.timestamp() + 3720
+    assert notices["offsite"]["since"] == NOW.timestamp()
+
+
+def test_waiting_time_from_before_a_rollback_is_not_continued(store, previous_release):
+    assert look(store, 0, 9 * GIB) == []
+    previous_release(store, 60, "ok")
+    assert look(store, DAY, 9 * GIB) == [], "only two dips, a day apart"
+    assert look(store, DAY + 6 * HOUR, 9 * GIB) == [(LOW, DAY)]
 
 
 def test_api_reads_require_operator_and_mark_read_requires_csrf(client):
@@ -254,6 +957,92 @@ route=()=>{throw new Error('offline');};await loadNotifications();
 assert.equal($('notification-rows').children.length,1);
 assert.match($('notification-status').textContent,/已保留/);
 assert(calls.every(x=>!x.path.includes('/api/incidents/triage')));
+""")
+
+
+NOTIFICATION_PAGE = r"""
+const page={items:[],page:1,total_pages:1,total:0,unread:0,pending:0,retrying:0,enabled:true,health:[],last_run:Date.now()/1000};
+const since=1789905600,newest=1789800000,at=seconds=>when(seconds*1000);
+const describe=(kind,payload)=>{
+ renderNotifications({...page,items:[{id:1,kind,read_at:null,delivered_at:since,payload}]});
+ const [title,description]=$('notification-rows').children[0].children[2].children;
+ assert.equal(title.textContent,payload.title);assert.equal(description.children.length,0);
+ return description.textContent;
+};
+const problems=health=>{renderNotifications({...page,health});return $('notification-problems').children;};
+"""
+
+
+def test_console_explains_every_health_state():
+    run_dashboard(NOTIFICATION_PAGE + r"""
+const directory='/backup/main',task='请核对 secagent-riskops-offsite-status 定时任务';
+const local='检查本机备份目录 /backup/main',packages='检查本机保存的加密恢复包',offsite='检查备份节点已确认取走的加密恢复包';
+const disk='监测数据库所在磁盘；可用空间低于 1 GiB，或低于 10% 并持续 6 小时时提醒';
+const room='检查磁盘能否容纳下一份加密恢复包（最近一份的原始数据与成品大小之和，另加 1.2 GiB）；不足并持续 6 小时时提醒';
+const record='：检查记录无法读取、内容无效或超过 3 小时未更新，'+task;
+const lasting=` · 持续自 ${at(since)}。`,ended=` · 异常始于 ${at(since)}。`;
+for(const [payload,problem,recovered] of [
+ [{key:'capacity',status:'low'},disk,disk],
+ [{key:'capacity',status:'unknown'},disk,disk],
+ [{key:'package-room',status:'low'},room,room],
+ [{key:'backup-1',status:'stale',directory,newest},`${local}：最近一份完整备份生成于 ${at(newest)}`,`${local}：最近一份完整备份生成于 ${at(newest)}`],
+ [{key:'backup-1',status:'stale',directory,newest:null},`${local}：没有找到完整备份`],
+ [{key:'backup-1',status:'unknown',directory},`${local}：目录或备份清单无法读取`],
+ [{key:'recovery-package',status:'stale',newest},`${packages}：最近一份完整的恢复包生成于 ${at(newest)}`,`${packages}：最近一份完整的恢复包生成于 ${at(newest)}`],
+ [{key:'recovery-package',status:'stale',newest:null},`${packages}：没有找到完整的恢复包`],
+ [{key:'recovery-package',status:'unknown'},packages+record],
+ [{key:'offsite',status:'stale',newest},`${offsite}：最近一份已确认的恢复包生成于 ${at(newest)}`,`${offsite}：最近一份已确认的恢复包生成于 ${at(newest)}`],
+ [{key:'offsite',status:'stale',newest:null},`${offsite}：没有找到已确认的恢复包`],
+ [{key:'offsite',status:'unknown'},offsite+record],
+ [{key:'joint-cases',status:'late'},'联合案件的后台核对；超过 12 小时没有完成一轮时提醒','联合案件的后台核对；超过 12 小时没有完成一轮时提醒'],
+ [{key:'joint-room',status:'low'},'联合案件簿的文件大小；用到上限的 80% 时提醒','联合案件簿的文件大小；用到上限的 80% 时提醒'],
+]){
+ assert.equal(describe('health',{...payload,title:'标题',since,active:true}),problem+lasting);
+ const [line]=problems([{...payload,title:'标题',since}]);assert.equal(line.textContent,'标题 · '+problem+lasting);
+ if(recovered)assert.equal(describe('health',{...payload,status:'ok',title:'标题',since,active:false}),recovered+ended);
+}
+// Notices kept from earlier releases have neither a beginning nor the new details.
+assert.equal(describe('health',{key:'backup-1',status:'stale',title:'旧通知',active:true}),'检查本机备份目录 backup-1。');
+assert.equal(describe('health',{key:'capacity',status:'low',title:'旧通知',active:true}),disk+'。');
+""")
+
+
+def test_console_shows_since_when_a_collection_problem_lasts():
+    run_dashboard(NOTIFICATION_PAGE + r"""
+const lasting=` · 持续自 ${at(since)}`,ended=` · 异常始于 ${at(since)}`,rest='。采集问题不代表发现攻击。';
+const show=(kind,payload)=>describe(kind,{title:'标题',source_id:'source-a',since,active:true,...payload});
+assert.equal(show('collection',{conditions:['source_error','offline']}),'source-a · 来源读取失败、采集心跳超时'+lasting);
+assert.equal(show('collection',{conditions:[],active:false}),'source-a · 采集正常'+ended);
+assert.equal(show('collection',{conditions:['offline'],since:undefined}),'source-a · 采集心跳超时');
+assert.equal(show('collection',{conditions:['no_recent_records']}),'source-a · 超过 6 小时没有新的登录日志（请核对服务器的日志服务和时钟）'+lasting);
+assert.equal(show('network_collection',{conditions:['no_recent_records']}),'source-a · 超过 6 小时没有新的防火墙日志（请核对服务器的日志规则和日志服务）'+lasting+rest);
+const quiet='超过 6 小时没有新的防火墙日志（请核对服务器的日志规则和日志服务）',lost='采集心跳过期，原因：连接不到服务器（ssh_unreachable）';
+assert.equal(show('network_collection',{conditions:['no_recent_records','stale'],reason:'ssh_unreachable'}),`source-a · ${quiet}；${lost}`+lasting+rest,'the reason belongs to the lost connection');
+assert.equal(show('network_collection',{conditions:['catching_up']}),'source-a · 尚有待采集日志'+lasting+rest);
+assert.equal(show('network_collection',{conditions:[],active:false}),'source-a · 当前采集状态已恢复'+ended+rest);
+const full={conditions:['capacity_events'],source_id:undefined};
+assert.equal(show('network_collection',{...full,step:80}),'覆盖限制：capacity_events，曾达 80%'+lasting+rest);
+assert.equal(show('network_collection',{...full,step:100}),'覆盖限制：capacity_events，曾达 100%'+lasting+rest);
+assert.equal(show('network_collection',{...full,conditions:[],step:0,active:false}),'当前采集状态已恢复'+ended+rest);
+assert.equal(show('network_collection',full),'覆盖限制：capacity_events'+lasting+rest,'notices of earlier releases have no step');
+""")
+
+
+def test_console_names_current_problems_and_escapes_them():
+    run_dashboard(NOTIFICATION_PAGE + r"""
+const hostile='<img src=x onerror=attack()>';
+const lines=problems([
+ {key:'capacity',status:'ok',title:'磁盘空间已恢复',since:null},
+ {key:'backup-1',status:'stale',title:hostile,directory:hostile,newest,since},
+ {key:'offsite',status:'unknown',title:'无法核实异地副本',since}]);
+assert.equal(lines.length,2);assert(lines.every(line=>line.tag==='li'&&line.children.length===0));
+assert.equal(lines[0].textContent.split(hostile).length,3);assert.match(lines[1].textContent,/^无法核实异地副本 · /);
+assert.match($('notification-summary').textContent,/运行异常 2$/);assert.match($('notification-worker').textContent,/ · 已安装异地副本监测$/);
+assert.equal(describe('health',{key:hostile,status:'stale',title:hostile,active:true}),`检查本机备份目录 ${hostile}。`);
+assert.equal(describe('network_collection',{source_id:hostile,conditions:[hostile],title:hostile}),`${hostile} · 覆盖限制：${hostile}。采集问题不代表发现攻击。`);
+// A dip that has not lasted long enough yet is not named as a problem either.
+assert.equal(problems([{key:'capacity',status:'low',title:'磁盘可用空间不足',since:null,waiting_since:since}]).length,0);
+assert.match($('notification-summary').textContent,/运行异常 0$/);assert.match($('notification-worker').textContent,/ · 异地副本监测尚未安装$/);
 """)
 
 

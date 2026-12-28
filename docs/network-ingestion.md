@@ -67,9 +67,11 @@ with usable journal identity becomes a redacted rejection; unusable identity
 aborts the page without advancing a cursor.
 
 New real sources must explicitly select a [reviewed Netfilter guard](network-source-guard.md):
-static `netfilter-full-v1`, or `netfilter-terminal-v2` with its narrow explicit
-dynamic terminal-set policy. Both bind a reviewed validity time and checks nftables plus default/nft/legacy
-iptables views before and after reading a page. The legacy `iptables-v1` mode
+static `netfilter-full-v1`, `netfilter-terminal-v2` with its narrow explicit
+dynamic terminal-set policy, or `netfilter-log-rules-v4`, which compares only
+the log rules. Each binds a reviewed validity time and reads the nftables and
+default/nft/legacy iptables views before and after a page.
+The legacy `iptables-v1` mode
 retains its old revision contract but covers only `iptables-save` and
 `ip6tables-save`; it does not justify mixed/native source enrollment. Full-guard
 native prefixes are retained as unknown-direction, non-rejection observations.
@@ -150,8 +152,9 @@ The collector fsyncs the complete pending batch before POST. The server uses a
 FULL-synchronous SQLite transaction to commit event identities, retained events,
 an immutable batch ACK and the source checkpoint together. An ACK binds the
 payload hash and every ordered result, including accepted/rejected/duplicate
-status. A repeated batch ID with identical content returns the original ACK,
-including its original receipt time, before new-write capacity or cursor checks.
+status. A repeated batch ID with identical content returns the original ACK as
+long as it is stored, including its original receipt time, before new-write
+capacity or cursor checks.
 A reused batch/event identity with conflicting content or interpretation aborts
 the entire transaction. A new batch must start at the committed source cursor;
 an empty batch cannot invent a new cursor.
@@ -182,7 +185,7 @@ recover all older history. A reboot alone is not classified as a history gap.
 | Spool | At most 16 MiB of file content; checks at most 256 existing artifacts per scan. Includes old state and orphan atomic-write temporaries, with room reserved for the next state commit before POST. |
 | Operator pages | At most 200 rows, ordered by sequence with a source-scoped snapshot bound. |
 | Normalized events | Default 14 days by server receipt time; at most 1,000 expired events removed per new committed batch. Event count is also capped by `max_receipts`. |
-| Durable receipts | Default 100,000 event identities and 10,000 batches; receipts are not automatically pruned. |
+| Durable receipts | Default 100,000 event identities and 10,000 batches; removed in small steps one day after their events. |
 | SQLite files | Configurable from 1 MiB to 8 GiB, default 256 MiB total accounting; strict `max_page_count` reserves substantial headroom for WAL/SHM. The database cannot consume the entire configured total by itself. |
 
 Subprocess output is bounded while reading, and cleanup terminates the process
@@ -190,13 +193,46 @@ group even if the direct child has exited. The collector also applies a wall
 deadline around its run. Resource limits are engineering bounds, not measured
 production capacity.
 
-Event expiry never removes compact identity receipts or reinserts an expired
-record when it is replayed. All batch receipts, including rejection and gap
-reports, remain retained until the configured hard capacity stops further
-writes. Rejected raw lines are never stored. This intentionally avoids unsafe
-receipt pruning; replay horizons, safe compaction and long-term activation need
-follow-up work. A 14-day event setting does not promise that receipt capacity
-will last 14 days.
+An expired record that is replayed is not stored again, because its receipt
+stays at least one day longer. A clock that is wrong by more than a day can break
+this rule, for after a lost journal position a server reads back ten minutes by
+its own clock. If that clock is more than `retention_days` + 1 days behind, or if
+the hub clock was that far ahead shortly before, old records are counted and
+analyzed a second time. If the batch also waits `retention_days` + 1 days for its
+delivery, an error of more than one day is enough.
+
+Once a minute the analysis worker removes a few batch answers, each together with
+the receipts it created. An answer goes only when all of this is true:
+
+- it is not one of the two newest answers of its server;
+- it was received more than 24 hours before the oldest stored event, more than
+  `retention_days` + 1 days ago, and more than 24 hours before its server's
+  second newest answer, however long that server stays silent;
+- continuous analysis has read it and the receipts it created;
+- it created no receipt that the newest answer of its server names, however old:
+  the nightly recovery check looks up each of them;
+- it does not hold the highest receipt row ID.
+
+Answers that a wrong hub clock dated too late do not hold up the others. They are
+passed over until that date, and after it as long as the server's own clock says
+that they are old. A settled analysis window leaves when its last change is more
+than 24 hours older than the event retention, the oldest stored event and the
+oldest analysis context, and when no context of its own is left. One step is one
+transaction with at most 30 answers and about 200 receipts per server and 200
+windows. Servers, lifetime totals, cases, evidence, notices and the gap index are
+never removed. The number of removed receipts is kept in `network_meta` under
+`trim.v1`, so that stored plus removed receipts always equal the lifetime totals.
+Rejected raw lines are never stored.
+
+A stored batch that arrives again gets exactly its first answer. The same batch
+ID with other content is refused with `network_batch_conflict`, a known record
+with other content with `network_event_conflict`. An identical batch whose
+answer is gone is refused with `network_cursor_conflict`; no collector sends
+one, because it keeps only one pending batch. An old empty batch that starts and
+ends at the stored cursor is accepted as a new one.
+
+A 14-day event setting does not promise that the row limits last 14 days: they
+must hold the receipts and answers of `retention_days` + 1 days.
 
 The network console reads the existing `GET /api/network/status` response.
 Expand **防火墙日志容量** to see usage and remaining headroom for retained events,
@@ -204,10 +240,13 @@ deduplication receipts, batch receipts, database pages and the combined
 SQLite files. Each quota is independent. The page ceiling reserves space
 for WAL and SHM, so it can stop growth even with file bytes still available.
 These values describe configured limits. Check filesystem space separately.
+Database pages exclude free pages: the file never shrinks, but new records fill
+its free pages first.
 
 At 70% usage the summary names the affected resources and their remaining
-capacity, matching the worker's notification threshold. It also distinguishes
-exhausted limits and missing metrics. A failed status refresh clears the
+capacity, matching the threshold at which the worker's
+[warning](console-notifications.md) starts. It also distinguishes exhausted limits
+and missing metrics. A failed status refresh clears the
 capacity panel. For incomplete coverage, check the latest source reports and
 the historical coverage detail even after collection resumes.
 
@@ -217,8 +256,8 @@ unchanged. If an explicit value exceeds the old application limit, verify that
 the rollback release accepts it before switching releases.
 
 Counts, limits, file/page usage and exhausted capacities are exposed in status.
-Quota failures roll back the batch and checkpoint; already committed identical
-batch ACKs remain replayable. WAL truncation occurs before a new write. An
+Quota failures roll back the batch and checkpoint; stored batch ACKs remain
+replayable. WAL truncation occurs before a new write. An
 external reader holding an old snapshot can prevent truncation and stop new
 writes with `network_storage_busy`, while durable replay remains available.
 Do not delete pending files or receipts to bypass a capacity or integrity error.
@@ -246,7 +285,7 @@ worker is configured, not that it is caught up or accepted for production.
 | --- | --- |
 | `coverage_start` | First collection begins within the bounded initial window; older history is outside coverage. |
 | `journal_cursor_unavailable` | Exact resumption is unavailable or raced journal cleanup; earlier observations may be missing. |
-| `profile_drift` | Supported rules snapshot differs; no page evidence or cursor advancement is released. |
+| `profile_drift` | The registered rules differ: the complete snapshot, or under `netfilter-log-rules-v4` the log rules and what follows a claimed one. No page evidence or cursor advancement is released. |
 | `profile_boundary` | The profile's validity limits interpretation/history. |
 | `catching_up` | The bounded page reached a limit; more history may remain. |
 | `invalid_record`, `profile_context_unavailable` | Record rejection reasons retained without raw content. |
@@ -254,11 +293,35 @@ worker is configured, not that it is caught up or accepted for production.
 | `event_retention_incomplete` | Expired normalized rows remain because cleanup is bounded or no new batch has run. |
 
 Source status distinguishes `never_seen`, `stale`, `delayed`, `degraded` and
-`current`. These describe recent delivery and the latest report; immutable
-batch history is still needed to inspect earlier gaps. `caught_up` is bounded
+`current`. These describe recent delivery and the latest report; the stored
+batch history (`retention_days` + 1 days) is still needed to inspect earlier
+gaps. `caught_up` is bounded
 collection progress, not a claim that the firewall logged every packet or that
 continuous analysis has completed. Source rate limits, unknown retention and
 apparent-address attribution remain limitations of the evidence.
+
+While a source delivers nothing, only its collector on the console's host knows
+why. Each failed run is reported to `POST /api/network/failures` with the source
+token, and `last_failure` in the source status shows it: `code` is what ended the
+run, `detail` what the exporter or ssh gave as the reason, `last` the time of the
+latest failure and `since` the first of the reports that name this reason without a
+break (a restart of the console starts anew). Only words from the closed lists in
+`network_failures.py` are passed on; everything else that a source or ssh says is
+dropped. The report is kept in memory, repeated by the next failing run and ended by
+the next accepted batch, so an entry that no longer gets newer means that the
+collector itself does not run, or cannot use its own configuration or state
+directory. Runs that cannot reach the console are not reported either, and an older
+console ignores the request. The network page leaves out a single failed run of a
+source that delivers otherwise.
+
+For a source that has delivered, `last_event_at_us` is the newest journal time
+among its retained events, or null without one. Rejections do not count, nor do
+events dated more than five minutes after their own delivery. The
+console shows it as 最近一条日志 (latest log). An old value next to a recent
+`received_at_us` means that collection still runs while nothing new was logged
+or delivered; the latest reports tell these apart. After 6 hours there is a
+[notice](console-notifications.md). As long as that lasts, `quiet_since` holds its
+beginning, and the page says so and counts the source as one that needs a look.
 
 ## Next gates
 

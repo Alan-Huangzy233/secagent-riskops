@@ -2,7 +2,10 @@
 
 The live SSH console has a persistent, shared operator inbox. It shows
 attention-worthy incidents, collection failures and recovery, recent collection
-gaps, disk capacity warnings and UTC daily briefings. This is the first
+gaps, disk capacity, backup, off-site copy and joint-case warnings and UTC daily
+briefings. The notification section also names every current disk, backup, off-site and
+joint-case problem, whether its notice has been read or not. Problems with network collection
+or its storage appear as notices and on the network page. This is the first
 production notification channel; no email, webhook, external API or model is
 called. Reading a notification never acknowledges, resolves or blocks an
 incident. A historical notification links to the incident's current detail.
@@ -26,6 +29,53 @@ summary. A priority increase bypasses the cooldown. Condition recovery and a
 fresh failure after recovery are visible immediately. Collection alerts include
 source read failure, a heartbeat timeout, a prolonged backlog and gaps recorded
 in the last 24 hours. Older gaps remain in the existing collection timeline.
+
+A problem that lasts (disk capacity, backups, off-site copies, joint cases, SSH or
+network collection, network storage) is reported again 24 hours after its last notice,
+until it ends. Every notice says since when the problem lasts. A change in
+between, such as another failure code, follows the one-hour cooldown as before.
+Recovery is reported once. A restart or a second worker does not duplicate a
+reminder, and a clock that was days ahead for a moment does not hold one back.
+
+The notice about a silent network source names the reason that its collector has
+reported, such as a refused SSH key, and the time of its last delivery, because the
+problem as a whole can be older; see
+[network ingestion](network-ingestion.md#inspection-and-visible-uncertainty). Another
+reason has to hold for an hour before it changes the notice, so a line that fails in
+turns in two ways does not send one notice after the other.
+
+A server can also answer every time and still send nothing new: its log service has
+stopped, or another firewall rule now stands before the log rule. Nothing fails then, so
+no error tells it. A login or firewall log without a new line for more than 6 hours is
+therefore a problem as well (`no_recent_records`). Its notice says since when: the time
+of the last line, the beginning of the retention if that line has expired, or the first
+contact with a server that never sent one. A log that is read hardly ever pauses for
+that long by itself: the collector's own logins stand in every login log, and strangers
+knock at every server on the Internet all day long. No
+line can come during another problem, so silence only counts once the server has worked
+for an hour after that, or after the console has stood still for more than an hour. Once
+reported, it lasts until there is a new line. The network page and the overview say the
+same as the notice (`quiet_since` in both interfaces), and so does the traffic map
+(`quiet_since_us`). If the clock of a server is more than 6 hours behind, all lines of
+its login log look old, and it gets this notice, too. A clock of the console itself that
+is hours ahead does so to all servers, and one that is hours behind ends such a notice
+until it is right again.
+
+Three kinds of problem only count once they have lasted for a while: too little disk
+space after 6 hours, because the nightly jobs need a lot of it for a while, an outdated
+off-site record after 70 minutes, because the next hourly run renews it, and joint cases
+that are not checked after 12 hours, because the nightly jobs stop them while they run.
+Before that there is no notice, and the console does not name a problem. The waiting
+time survives a restart and starts again after every check without the problem. Less
+than 1 GiB of free space is reported at once.
+
+A network storage problem starts when a limit reaches 70% and ends when every limit is
+below 65%. Its notice names the limits that caused it or keep it open, and the highest
+step (70, 80, 90, 95 or 100%) that usage has reached. Each new step is one notice. Usage
+that moves around a step, 70% included, is not reported again: step and names stay until
+usage is ten points lower. Such a fall is one more notice, with the step and names of
+that moment. The database counts as full (100%) when less than 0.05% of its pages are
+left, because a full batch no longer fits. The network page shows the exact values.
 
 A cycle delivers at most 50 items. Inbox insertion and delivery acknowledgement
 are one SQLite transaction, with a unique topic/revision pair. Failed local
@@ -73,17 +123,104 @@ configuration file. `notifications_enabled=false` stops the worker while
 preserving queued and delivered records. Evidence ingestion can still enqueue
 candidates so re-enabling does not lose them.
 
-Capacity monitoring checks the database filesystem and reports when free space
-is below 10% or 1 GiB. Optional backup directories must be absolute paths and
-readable/listable by the API service account. Configure each database's backup
-directory separately. The monitor recognizes only nonempty, nonsymlink
-`live-YYYYMMDDTHHMMSSffffff.sqlite` files, the verified names atomically published
-by `backup_telemetry.py`; temporary copies do not qualify. No published snapshot
-in 36 hours means stale. An inaccessible directory means unknown, not healthy.
-The monitor does not read backup contents or prove offsite replication or a
-successful restore. With no directories configured the UI explicitly shows that
-backup monitoring is unconfigured. No filesystem permissions are changed by
-this feature.
+Capacity monitoring checks the database filesystem and reports when free space is
+below 1 GiB, or below 10% for 6 hours without a break. The problem ends when at least
+10% and 1 GiB are free again. Optional backup directories must be absolute
+paths and readable/listable by the API service account. Configure each database's
+backup directory separately; subdirectories are not searched. A snapshot counts when
+it is a nonempty regular file (no symlink) in one of these forms:
+
+- Compressed: `live-YYYYMMDDTHHMMSSffffff.sqlite.zst` with its
+  `live-YYYYMMDDTHHMMSSffffff.sqlite.zst.manifest.json`. The manifest is a JSON
+  object of at most 16 KiB with format `riskops-local-sqlite-zstd-v1`, the name
+  of this snapshot, its size and both SHA-256 digests. It is published after the
+  archive, so an archive without a valid manifest is an unfinished backup.
+- Plain: `live-YYYYMMDDTHHMMSSffffff.sqlite`, as `backup_telemetry.py` publishes
+  it, but only in a directory without any `.sqlite.zst` file. Next to compressed
+  snapshots a plain file is an intermediate or what a failed run left behind.
+
+No such snapshot in 36 hours means stale. A directory or manifest that cannot be
+read means unknown, not healthy. The monitor reads names, sizes and manifests; it
+never opens or hashes a snapshot and does not prove a successful restore. With no
+directories configured the UI explicitly shows that backup monitoring is
+unconfigured. No filesystem permissions are changed by this feature.
+
+## Off-site copies
+
+The API account cannot read the recovery packages or the confirmations of the
+node that pulls them. `secagent-riskops-offsite-status.timer` therefore runs
+`scripts/offsite_status.py` every hour and shortly after boot as `riskops-backup`,
+the account that serves the node. The script writes one small file,
+`/var/lib/secagent-riskops-status/recovery.json`: the time of the check, the
+creation time and the captured and stored size of the newest complete package, the
+creation time of the newest package confirmed by at least one peer, the number of
+packages, and how many of them it could not read. It contains no names, digests or
+addresses. The console draws these conclusions:
+
+| Status file | Result |
+| --- | --- |
+| Absent | No alarm; the console says that off-site monitoring is not installed |
+| Unreadable, malformed or dated in the future | Both checks are unknown, reported at once |
+| Last checked over 3 hours ago | Both checks are unknown, reported if the file is still old after another 70 minutes |
+| No package, or the newest is older than 36 hours | Problem with the recovery package |
+| No confirmed package, or the newest confirmed one is older than 72 hours | Problem with the off-site copy |
+| Free space below captured size + stored size + 1.2 GiB for 6 hours | Problem with the room for the next recovery package |
+
+A package is complete when its manifest is valid and not dated in the future and
+the stored object has the recorded size; the object itself is never opened. A
+confirmation counts only for the digest of that object. It is the node's own
+statement, not proof that a restore works.
+
+Rotation keeps the two newest packages and deletes confirmed ones beyond them.
+When the node misses a day, no confirmed package may be left on this host although
+the node still holds one. The script therefore keeps the newest confirmed time
+from its previous record, so that the 72 hours count from the last copy that
+really left this host. The very first run has no such record: if none of the packages
+that are still here is confirmed, the problem with the off-site copy is reported at
+once and ends with the next confirmation.
+
+A build first copies all databases (the captured size) and then writes the encrypted
+package (the stored size), so the next one needs about as much space as the newest.
+Packages that nobody confirmed pile up and take that space. The free space is that of
+the database filesystem, so this check assumes that the packages are kept on it too.
+To remove confirmed packages before a build as well, see
+[pruning before the build](offline-recovery.md#prune-before-the-build).
+
+The units are optional and not part of a release switch. Install them once, from
+the repository checkout:
+
+```sh
+install -m 0644 deploy/systemd/secagent-riskops-offsite-status.service \
+  deploy/systemd/secagent-riskops-offsite-status.timer /etc/systemd/system/
+systemd-analyze verify /etc/systemd/system/secagent-riskops-offsite-status.*
+systemctl daemon-reload
+systemctl enable --now secagent-riskops-offsite-status.timer
+systemctl start secagent-riskops-offsite-status.service
+cat /var/lib/secagent-riskops-status/recovery.json
+```
+
+The last command matters: if the first run fails there is no file, and the console
+keeps saying that off-site monitoring is not installed. To stop monitoring, disable
+the timer **and** delete the file; a file that is no longer refreshed is reported
+as unknown after a little more than four hours.
+
+## Joint cases
+
+While the [automatic update](joint-refresh.md) of the joint cases is enabled, there are two
+more checks. A job that stands still has to report itself: nobody should have to open that
+page for it.
+
+| Check | Problem | Reported |
+| --- | --- | --- |
+| `joint-cases` | The last complete round is older than `stale_after_seconds`, there was none yet, or the book is missing or cannot be read | after 12 hours without a break |
+| `joint-room` | The book has used 80% of its size limit | at once |
+
+One complete round ends the first problem. No round is complete while most cases cannot be
+read. The joint page shows a late round at once and names the reason if there is one. The
+second problem leaves time: what is saved stays, and new versions still fit. Only a release
+with a higher limit ends it. A book that cannot be read tells nothing about its size, so the
+second check is left out then and reports no recovery either. A mistake in these checks never
+holds back the notices about the disk or the backups.
 
 ## API and rollout
 
@@ -101,10 +238,27 @@ release ignores them and can continue collection. Re-upgrading resumes the
 queue and scans current eligible history. No destructive migration or raw-log
 rewrite is required. Production settings and data stay outside the public repo.
 
+Reminders, waiting times and off-site checks add neither configuration nor schema.
+The beginning of a problem and the details of a backup check are extra fields inside
+existing notices, and a waiting time is an extra field in the stored health state, so
+switching the release back is enough for a rollback. An older release describes
+off-site and joint-case notices as an ordinary backup directory and does not repeat or end
+them. It shows the word `no_recent_records` as it is and reports the end of that problem
+at once, although the log is still silent; after the next upgrade the notice comes again,
+an hour after that end at the earliest. The
+off-site units and the release can be installed in either order: a release without the
+script makes systemd skip the service. After returning from such a release the record
+is old, but the next hourly run renews it before that is reported. The first check
+after an upgrade sends one new notice for each problem that is already active, now
+with its beginning.
+
 Validation covers restart/replay, parallel workers, cooldown and escalation,
 handled/merged/stale-score cancellation, partial-write rollback and retries,
-collection/health recovery, UTC totals, paged aggregation with late arrivals,
-authentication/CSRF, and safe rendering/read actions.
+collection/health recovery, daily reminders, unfinished and damaged backups,
+packages and status files, whole simulated nights of both backup jobs, waiting times,
+a clock that was wrong, databases shared with the previous release, UTC totals,
+paged aggregation with late arrivals, authentication/CSRF, and safe rendering/read
+actions.
 
 ## HTTP daily briefings
 

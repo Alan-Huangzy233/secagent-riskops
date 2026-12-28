@@ -1,15 +1,21 @@
 """Synthetic durable retry, receipt binding and finite-work transport checks."""
 from dataclasses import asdict
+import functools
 import json
 from pathlib import Path
 import sys
+import time
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 import network_collector as collector
+import network_export as exporter
+from app.telemetry import network_store
 from app.telemetry.network_parse import SourceProfile
 from app.telemetry.network_protocol import encode, fingerprint, journal_entry, profile_from_dict
+from test_network_export import firewall_commands
+from test_network_guard import BLOCK, CALL, LOG, NATIVE, change, native, nft_table, replaced, state, udp, views
 
 NOW = 1_790_000_000_000_000
 
@@ -166,8 +172,8 @@ def test_profile_endpoint_and_ssh_mapping_change_cannot_retarget_pending(config)
     collector.run_once(config, lambda *a: encode(batch(config)), fail_send)
     changes = [dict(endpoint='https://example.test/api/network/batches'), dict(ssh_host='other-alias'),
                dict(profile={**config['profile'], 'ruleset_sha256': 'c' * 64})]
-    for change in changes:
-        changed = {**config, **change}
+    for other in changes:
+        changed = {**config, **other}
         result = collector.run_once(changed, lambda *a: pytest.fail('no fetch'), lambda *a: pytest.fail('no send'))
         assert result['code'] == 'invalid_network_spool'
     with Path(config['ssh_config']).open('a') as stream:
@@ -233,17 +239,16 @@ def test_configuration_cannot_expand_namespace_scope_or_hard_limits(config, chan
 
 def test_fixed_ssh_argv_and_request_contain_no_remote_command_or_token(config, monkeypatch):
     calls = []
-    def chunks(command, **kwargs):
-        calls.append((command, kwargs))
-        yield encode(batch(config))
-    monkeypatch.setattr(collector, 'command_chunks', chunks)
+    def ask(command, request, deadline, words):
+        calls.append((command, request, words))
+        return encode(batch(config))
+    monkeypatch.setattr(collector, '_ask', ask)
     collector.ssh_export(config, 'opaque/cursor with spaces', 3)
-    command, options = calls[0]
+    command, request, _ = calls[0]
     assert command[0] == '/usr/bin/ssh' and command[-1] == 'source-alias'
     assert '-F' in command and '-oStrictHostKeyChecking=yes' in command and '-oClearAllForwardings=yes' in command
-    assert json.loads(options['input_data']) == {'source_id': 'synthetic-network', 'cursor': 'opaque/cursor with spaces'}
+    assert json.loads(request) == {'source_id': 'synthetic-network', 'cursor': 'opaque/cursor with spaces'}
     assert config['token'] not in repr(calls)
-    assert options['maximum'] == 1024 * 1024 + 1
 
 
 def test_duplicate_json_and_wrong_cursor_export_do_not_create_pending(config):
@@ -335,3 +340,105 @@ def test_symlink_lock_does_not_create_or_touch_an_outside_target(config):
     (directory / 'collector.lock').symlink_to(outside)
     result = collector.run_once(config, lambda *a: pytest.fail('unsafe lock'), durable)
     assert result['code'] == 'unsafe_network_lock' and not outside.exists()
+
+
+class LoggingSource:
+    """A server with an authored firewall and journal, behind the real exporter, collector and store."""
+
+    def __init__(self, config, path, label, claims):
+        self.config, self.label, self.claims = config, label, claims
+        self.now, self.firewall, self.journal, self.profiles = NOW, views(), [], {}
+        self.store = network_store.NetworkStore(path)
+
+    def digest(self, guard):
+        labels = {'log_labels': (self.label,), 'claimed_labels': self.claims} if guard == 'netfilter-log-rules-v4' else {}
+        return exporter.ruleset_fingerprint(deadline=time.monotonic() + 5, run=firewall_commands(self.firewall), guard_version=guard, **labels)
+
+    def register(self, guard):
+        """Change the profile and keep the held cursor. It is valid from the first record on, so waiting records count as events."""
+        profile = SourceProfile(source_id='synthetic-network', ruleset_sha256=self.digest(guard), log_labels=(self.label,),
+                                rejection_labels=self.claims, local_input_labels=self.claims,
+                                local_input_interfaces=('eth0',) if self.claims else (), guard_version=guard, profile_valid_from_us=NOW)
+        self.config['profile'] = asdict(profile)
+        self.profiles[profile.revision] = profile
+        if state_path(self.config).exists():
+            held = json.loads(state_path(self.config).read_text())
+            collector.atomic_write(state_path(self.config), held | {'identity': collector.identity(self.config)})
+
+    def log(self, count):
+        for index in range(len(self.journal), len(self.journal) + count):
+            self.now += 1_000_000
+            self.journal.append({'_TRANSPORT': 'kernel', '_BOOT_ID': 'b' * 32, '__CURSOR': f'cursor-{index}',
+                                 '__REALTIME_TIMESTAMP': str(self.now), '__MONOTONIC_TIMESTAMP': str(index),
+                                 'MESSAGE': f'{self.label} IN=eth0 OUT= SRC=198.51.100.23 DST=192.0.2.10 LEN=60 PROTO=TCP '
+                                            'SPT=40000 DPT=443 WINDOW=64240 RES=0x00 SYN URGP=0'})
+
+    def fetch(self, config, cursor, timeout):
+        cursors = [row['__CURSOR'] for row in self.journal]
+        def read(command, *, deadline):
+            after = [word.split('=', 1)[1] for word in command if word.startswith('--after-cursor=')]
+            return iter(self.journal[cursors.index(after[0]) + 1 if after else 0:])
+        return encode(exporter.export_page(
+            {'version': 1, 'profile': config['profile'], 'profile_valid_from_us': config['profile']['profile_valid_from_us']},
+            {'source_id': 'synthetic-network', 'cursor': cursor}, now_us=self.now, exists=lambda cursor: cursor in cursors, read=read,
+            rules=functools.partial(exporter.ruleset_fingerprint, run=firewall_commands(self.firewall, seen=len(self.journal)))))
+
+    def run(self):
+        """One collector run: its result and the source as the hub then shows it."""
+        self.now += 60_000_000
+        result = collector.run_once(self.config, self.fetch, lambda endpoint, token, body, timeout: self.store.ingest(
+            body, self.profiles[body['profile_revision']], now_us=self.now))
+        source, = self.store.sources()
+        return result, source
+
+
+@pytest.mark.parametrize('label,claims,harmless,meaning', [
+    (NATIVE, (), [views(before=nft_table('bans', [{'drop': None}], hook='prerouting', prio=-300)), change('user', '-s 192.0.2.9/32 -j DROP')],
+     [views(redirect=native(udp(46999), state())), views(redirect=[])]),
+    (BLOCK, (BLOCK,), [change('user', '-p tcp --dport 8443 -j ACCEPT', at=0), views(after=nft_table('tool', [{'accept': None}]))],
+     [replaced('before', 2), change('INPUT', '-j ACCEPT'), change('user', '-p tcp --dport 23 ' + LOG),
+      views(after=nft_table('filter', [CALL], family='ip', prio=-10))]),
+])
+def test_only_a_change_around_the_log_rule_stops_a_source_and_no_record_is_lost(config, tmp_path, monkeypatch, label, claims, harmless, meaning):
+    monkeypatch.setattr(exporter.os, 'access', lambda *a: True)
+    source = LoggingSource(config, tmp_path / 'network.sqlite', label, claims)
+    source.register('netfilter-full-v1')
+    source.log(3)
+    result, seen = source.run()
+    assert (result['status'], result['records'], seen['accepted_total']) == ('acknowledged', 3, 3)
+
+    # Under the complete check, any other rule stops delivery and the records wait.
+    source.firewall = harmless[0]
+    source.log(250)
+    result, seen = source.run()
+    assert (result['code'], result['records'], seen['checkpoint'], seen['accepted_total']) == ('profile_drift', 0, 'cursor-2', 3)
+
+    # Under the new check the same firewall delivers them all from the held cursor.
+    source.register('netfilter-log-rules-v4')
+    result, seen = source.run()
+    assert (result['status'], result['pages'], result['records'], result['rejected_records'], result['caught_up']) == ('acknowledged', 2, 250, 0, True)
+    assert (seen['checkpoint'], seen['accepted_total']) == ('cursor-252', 253)
+    for source.firewall in harmless:
+        source.log(2)
+        result, seen = source.run()
+        assert (result['status'], result['records'], result['caught_up']) == ('acknowledged', 2, True)
+
+    for changed in meaning:
+        kept, source.firewall, total = source.firewall, changed, seen['accepted_total']
+        source.log(4)
+        for _ in range(2):
+            result, stopped = source.run()
+            assert (result['status'], result['code'], result['records']) == ('degraded', 'profile_drift', 0)
+            assert [stopped[key] for key in ('checkpoint', 'accepted_total', 'last_event_at_us')] == [
+                seen[key] for key in ('checkpoint', 'accepted_total', 'last_event_at_us')]
+        source.firewall = kept
+        result, seen = source.run()
+        assert (result['status'], result['records'], result['caught_up'], seen['accepted_total']) == ('acknowledged', 4, True, total + 4)
+        assert seen['last_event_at_us'] == int(source.journal[-1]['__REALTIME_TIMESTAMP'])
+
+    pages = [source.store.page('synthetic-network', after=after, limit=200)['items'] for after in (0, 200)]
+    events = [item for page in pages for item in page]
+    assert [event['journal_cursor'] for event in events] == [row['__CURSOR'] for row in source.journal]
+    assert seen['rejected_total'] == 0 and {event['parser_version'] for event in events[3:]} == {'netfilter-kernel-v3'}
+    assert {(event['direction'], event['rejection_related']) for event in events} == {
+        ('local_input', True) if claims else ('unknown', False)}

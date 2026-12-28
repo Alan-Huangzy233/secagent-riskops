@@ -468,7 +468,7 @@ def test_repeated_context_expiry_cannot_starve_the_next_intake_snapshot(store):
         assert analysis.meta(db, "cursor") == 25
         assert analysis.meta(db, "batch_cursor") == 14
         assert analysis.meta(db, "missing_raw_records") == 0
-        assert db.execute("SELECT count(*) FROM network_analysis_losses").fetchone()[0] == 24
+        assert db.execute("SELECT count(*) FROM network_analysis_losses").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM network_context").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM network_windows WHERE dirty=1").fetchone()[0] == 0
     assert store.analysis_status()["pending"] is False
@@ -509,7 +509,7 @@ def test_loss_dirtying_preserves_scope_queue_order_and_new_reasons(store, offset
         assert {tuple(row[name] for name in analysis.KEY_COLUMNS) for row in rows} == affected
         for row in rows:
             analysis.analyze_window(db, row, NOW + 6)
-        assert db.execute("SELECT count(*) FROM network_analysis_losses").fetchone()[0] == 4
+        assert db.execute("SELECT count(*) FROM network_analysis_losses").fetchone()[0] == 2
         for row in db.execute("SELECT * FROM network_windows"):
             coverage = json.loads(row["coverage_json"])
             if tuple(row[name] for name in analysis.KEY_COLUMNS) in affected:

@@ -26,7 +26,7 @@ STYLE = r"""
 """ + THEME
 
 SCRIPT = r"""
-let workspaceView='incidents',bootstrapPacket=null,bootstrapReceivedAt=0,bootstrapPromise=null,bootstrapTimer=null;
+let workspaceView='incidents',bootstrapPacket=null,bootstrapReceivedAt=0,bootstrapPromise=null,bootstrapTimer=null,overviewError='';
 let detailReturnFocus=null,detailTab='overview',bootstrapBlocked=false,bootstrapBlockedGeneration=null,controlsPromise=null;
 const workspaceViews=['incidents','events','ai-settings','http','network','traffic','joint','overview','notifications','collection','ip','controls'];
 function searchPrefix(kind){return kind==='event'?'search':'incident-search';}
@@ -161,7 +161,7 @@ async function selectWorkspace(name,load=true){
  }else await loadWorkspaceView();
 }
 function invalidateBootstrap(){bootstrapBlocked=true;bootstrapBlockedGeneration=bootstrapPacket?.generation;}
-function updateLatestLabel(){text('event-latest',bootstrapPacket?.data&&eventSnapshot!==null&&eventSnapshot!==bootstrapPacket.data.events.snapshot?'有新日志，获取最新':'获取最新日志');}
+function updateLatestLabel(){text('event-latest',bootstrapPacket?.data&&!bootstrapPacket.stale&&eventSnapshot!==null&&Number(eventSnapshot.slice(3))<Number(bootstrapPacket.data.events.snapshot.slice(3))?'有新日志，获取最新':'获取最新日志');}
 function showListSkeleton(rows,span){
  const tr=document.createElement('tr'),td=document.createElement('td'),box=document.createElement('div');td.colSpan=span;box.className='workspace-skeleton';box.setAttribute('aria-hidden','true');
  for(let i=0;i<3;i++){const line=document.createElement('div');line.className='skeleton-line';box.append(line);}td.append(box);tr.append(td);rows.append(tr);
@@ -190,7 +190,7 @@ async function loadWorkspaceView(force=false){
   else if(view==='collection')await loadCollection();
   else if(view==='controls')await loadControls();
   else if(view==='overview'&&!bootstrapPacket?.data)renderSummary(await get('/api/summary'));
- }catch(error){text('error',error.message);}
+ }catch(error){if(view==='overview')overviewError=error.message;text('error',error.message);}
 }
 async function readBootstrap(){
  if(bootstrapPromise)return bootstrapPromise;
@@ -200,37 +200,46 @@ async function readBootstrap(){
   if(packet.state!=='ready'||!packet.data){text('console-sync','服务器正在准备数据，完成后自动显示…');$('console-sync-line').dataset.stale='true';return packet;}
   if(!packet.data.summary||!packet.data.events||!packet.data.incidents)throw new Error('预载数据暂不可用，请重试。');
   if(bootstrapBlocked&&!packet.stale&&packet.generation!==bootstrapBlockedGeneration)bootstrapBlocked=false;
-  bootstrapPacket=packet;bootstrapReceivedAt=performance.now();if(!bootstrapBlocked)renderSummary(packet.data.summary);
+  packet.first=!bootstrapReceivedAt||performance.now()-bootstrapReceivedAt>60000;
+  // A list that was read directly meanwhile knows more open cases than the same overview once more.
+  const shown=bootstrapPacket;bootstrapPacket=packet;bootstrapReceivedAt=performance.now();
+  if(!bootstrapBlocked&&(packet.generation!==shown?.generation||packet.generated_at!==shown?.generated_at))renderSummary(packet.data.summary);
   $('console-sync-line').dataset.stale=String(Boolean(packet.stale));
   text('console-sync',`数据准备于 ${when(packet.generated_at)}${packet.stale?' · 正在同步最新数据':' · 后台自动同步'}`);
-  updateLatestLabel();
+  if(!packet.stale)updateLatestLabel();
+  if(overviewError&&$('error').textContent===overviewError)text('error','');overviewError='';
   return packet;
  })();
  try{return await bootstrapPromise;}finally{bootstrapPromise=null;}
 }
+// The first look after a pause can get an older overview. It starts a new one on the server, which takes some seconds.
+function bootstrapDelay(packet){return packet.state==='warming'?2000:packet.stale&&packet.first?4000:15000;}
 function scheduleBootstrap(delay=15000){
  if(bootstrapTimer!==null)clearTimeout(bootstrapTimer);
  bootstrapTimer=setTimeout(async()=>{
   if(document.hidden||isBusy()||controlBusy||triageBusy){scheduleBootstrap();return;}
   try{
-   const previous=bootstrapPacket?.generation,packet=await readBootstrap();
+   const previous=bootstrapPacket,packet=await readBootstrap(),another=packet.generation!==previous?.generation||packet.generated_at!==previous?.generated_at;
    if(packet.state==='disabled')return;
    const safeToUpdate=!bootstrapBlocked&&!packet.stale&&!$('detail-dialog').open&&!selectedTargets.size;
-   if(packet.data&&safeToUpdate&&packet.generation!==previous&&(workspaceView==='overview'||workspaceView==='incidents'&&cachedListAvailable('incident')||workspaceView==='events'&&cachedListAvailable('event')))await loadWorkspaceView();
-   scheduleBootstrap(packet.state==='warming'?2000:15000);
+   const list=pages[{incidents:'incident',events:'event'}[workspaceView]];
+   if(packet.data&&list&&!list.displayed)await loadWorkspaceView(); // It has waited for the first overview.
+   else if(packet.data&&safeToUpdate&&another&&(workspaceView==='overview'||workspaceView==='incidents'&&cachedListAvailable('incident')||workspaceView==='events'&&cachedListAvailable('event')))await loadWorkspaceView();
+   scheduleBootstrap(bootstrapDelay(packet));
   }catch(error){$('console-sync-line').dataset.stale='true';text('console-sync','同步暂不可用，已保留上次显示的数据。');scheduleBootstrap();}
  },delay);
 }
+function needsOverview(){return ['overview','incidents','events'].includes(workspaceView);}
 async function refreshWorkspace(event){
  if(refreshRunning)return;refreshRunning=true;updateRefreshButton();text('error','');
  try{
   const packet=await readBootstrap();
   if(packet.state==='disabled'){renderSummary(await get('/api/summary'));await loadWorkspaceView(true);}
-  else if(packet.data){await loadWorkspaceView(Boolean(event));scheduleBootstrap();}
-  else scheduleBootstrap(2000);
+  else if(packet.data){await loadWorkspaceView(Boolean(event));scheduleBootstrap(bootstrapDelay(packet));}
+  else{if(!needsOverview())await loadWorkspaceView(true);scheduleBootstrap(2000);}
  }catch(error){
-  $('console-sync-line').dataset.stale='true';text('error',error.message+' 已保留上次成功读取的数据。');
-  if(event){
+  $('console-sync-line').dataset.stale='true';overviewError=error.message+' 已保留上次成功读取的数据。';text('error',overviewError);
+  if(event||!needsOverview()){
    if(workspaceView==='overview')text('console-sync','概览暂不可用，后台会继续重试。');
    else{text('console-sync','概览暂不可用，正在直接刷新当前视图。');await loadWorkspaceView(true);}
   }
