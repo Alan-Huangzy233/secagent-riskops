@@ -18,7 +18,7 @@ def test_continuous_network_exercise_is_isolated_and_replayable(monkeypatch):
     monkeypatch.setattr(subprocess, 'Popen', forbidden)
     result = simulate()
     assert result['before_threshold_incidents'] == 0
-    assert result['incidents'] == result['console_notifications'] == 2
+    assert result['incidents'] == 2 and result['console_notifications'] == 1    # One notice names both scans.
     assert result['incident_revisions'] == [1, 2]
     assert result['evidence_counts'] == [10, 11]
     assert result['stored_unique_events'] + result['rejected_records'] == result['input_records'] == 24

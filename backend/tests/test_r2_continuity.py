@@ -48,7 +48,7 @@ def test_six_fresh_processes_on_the_same_private_storage(monkeypatch):
     assert all(s["previous_state_verified"] for s in steps[1:])
     assert all(s["state"]["source_summary_differences"] == 0 for s in steps)
     assert steps[1]["network_notices_imported_pending_ack"] == 1
-    assert steps[1]["outbox_pending_before_restart"] == 2
+    assert steps[1]["outbox_pending_before_restart"] == 1
     for s, n in zip(steps, [1, 2, 3, 5, 6, 7], strict=True):
         assert s["state"]["cursor_positions"] == dict(ssh=n * 4, network=n * 10)
     for i in (0, 2, 3):
@@ -59,7 +59,8 @@ def test_six_fresh_processes_on_the_same_private_storage(monkeypatch):
     assert steps[5]["transaction_rolled_back"]
     assert steps[5]["state"]["pending_status"] == "none"
     assert steps[5]["state"]["http"] == dict(events=7, linked=7, legacy_unknown=0)
-    assert steps[5]["notifications"] == 15
+    # Seven SSH incidents, a briefing and six addresses that were strangers.
+    assert steps[5]["notifications"] == 14
     faults = result["faults"]
     assert [(f["exit"], f["acknowledged"], f["pending"]) for f in faults] == [
         (71, 30, 0),

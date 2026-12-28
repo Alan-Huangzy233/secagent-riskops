@@ -25,6 +25,7 @@ from app.telemetry.config import LiveConfig, hash_operator_password
 from app.telemetry.control import ControlService
 from app.telemetry.network_parse import SourceProfile
 from app.telemetry.network_protocol import encode
+from app.telemetry.network_scans import WAIT, advance
 from app.telemetry.network_worker import publish
 from app.telemetry.store import TelemetryStore
 from network_collector import CollectorError, run_once
@@ -133,6 +134,7 @@ def simulate():
 
         with TestClient(make_app()) as client:
             client.app.state.network_worker.close()  # Drive deterministic ticks after joining the thread.
+            advance(client.app.state.network_store, now)  # The first look at an empty store: a scan that begins later is told.
 
             def send(_endpoint, supplied_token, body, _timeout):
                 response = client.post('/api/network/batches', content=encode(body),
@@ -189,6 +191,8 @@ def simulate():
                 assert evidence(client, case['incident_id'], 1) == retained[case['incident_id']]
                 assert len(evidence(client, case['incident_id'], case['revision'])) == case['evidence_count']
 
+            assert not advance(client.app.state.network_store, now + WAIT)  # A scan is told once most scans are over.
+
             def crash_after_import():
                 raise RuntimeError('synthetic crash after console COMMIT')
 
@@ -198,14 +202,14 @@ def simulate():
                 assert str(exc) == 'synthetic crash after console COMMIT'
             else:
                 raise AssertionError('The notification bridge did not reach its crash window')
-            assert publish(client.app.state.network_store, console, now) == 2
+            assert publish(client.app.state.network_store, console, now) == 3  # two cases and the notice about both scans
             assert publish(client.app.state.network_store, console, now) == 0
             console.run_notifications([], now=now)
             console.run_notifications([], now=now + 1)
-            notices = console.list_notifications(kind='network_incident')
-            assert notices['total'] == 2
-            assert {row['payload']['incident_id']: row['payload']['revision'] for row in notices['items']} == {
-                case['incident_id']: case['revision'] for case in cases}
+            assert console.list_notifications(kind='network_incident')['total'] == 0  # The scan is told, not its cases.
+            notices = console.list_notifications(kind='network_scan')
+            assert notices['total'] == 1
+            assert [scan['ip'] for scan in notices['items'][0]['payload']['scans']] == sorted(case['src_ip'] for case in cases)
             source = read(client, 'sources')['items'][0]
             assert (source['accepted_total'], source['rejected_total']) == (23, 1)
             assert source['checkpoint'] == rows[-1]['__CURSOR']
@@ -240,7 +244,7 @@ def simulate():
                 assert evidence(client, case['incident_id'], 1) == retained[case['incident_id']]
             assert publish(client.app.state.network_store, console, now) == 0
             console.run_notifications([], now=now + 2)
-            assert console.list_notifications(kind='network_incident')['total'] == 2
+            assert console.list_notifications(kind='network_scan')['total'] == 1
             source = read(client, 'sources')['items'][0]
             assert (source['accepted_total'], source['rejected_total']) == (23, 1)
             assert source['checkpoint'] == rows[-1]['__CURSOR']
