@@ -181,6 +181,11 @@ def test_invalid_event_provenance_and_numeric_json_types_are_rejected(retained, 
         read(retained)
 
 
+def test_port_0_of_a_scan_is_a_number_and_no_damage(retained):
+    rewrite_event(retained, {'dst_port': 0})
+    assert 0 in {row.dst_port for row in read(retained).evidence}
+
+
 @pytest.mark.parametrize('mode', ['missing_evidence', 'missing_membership', 'overlapping_membership', 'bad_monotonic'])
 def test_retained_membership_inconsistency_cannot_become_partial_success(retained, mode):
     store, _ = retained

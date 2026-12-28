@@ -162,6 +162,53 @@ def test_retention_expires_by_receive_time_and_receipts_prevent_resurrection(sto
     assert store.page("synthetic-b")["expired_events"] == 0
 
 
+def test_a_source_names_its_newest_kept_log_even_when_later_batches_are_empty(store):
+    store.ingest(batch(9, [entry(9, reject=True)]), profile(), now_us=NOW)
+    assert store.sources()[0]["last_event_at_us"] is None
+    first = batch(2, [entry(2), entry(1)], before="synthetic-cursor-9")
+    store.ingest(first, profile(), now_us=NOW)
+    empty = batch(3, [], before=first["cursor_after"], collected=NOW + 1, reports=["profile_drift"], caught_up=False)
+    store.ingest(empty, profile(), now_us=NOW + 1)
+    other = profile("synthetic-b")
+    store.ingest(batch(4, [entry(1, source_profile=other)], source_profile=other), other, now_us=NOW + 1)
+    assert [row["last_event_at_us"] for row in store.sources()] == [NOW - DAY + 2, NOW - DAY + 1]
+    # Only events that are still kept count. The next batch removes the expired ones.
+    later = batch(5, [], before=first["cursor_after"], collected=NOW + 31 * DAY)
+    store.ingest(later, profile(), now_us=NOW + 31 * DAY)
+    assert [row["last_event_at_us"] for row in store.sources()] == [None, None]
+
+
+def test_a_log_dated_ahead_does_not_hide_that_a_source_went_quiet(store):
+    minutes = 60_000_000
+    store.ingest(batch(1, [entry(5), entry(DAY + 5 * minutes), entry(41 * DAY)]), profile(), now_us=NOW)
+    assert store.sources()[0]["last_event_at_us"] == NOW + 5 * minutes
+    store.ingest(batch(2, [entry(DAY + 5 * minutes + 1)], before=f"synthetic-cursor-{41 * DAY}"), profile(), now_us=NOW)
+    assert store.sources()[0]["last_event_at_us"] == NOW + 5 * minutes, "later than an upload can be"
+
+
+def test_a_log_dated_ahead_does_not_count_once_its_date_is_reached(store):
+    first = batch(1, [entry(5), entry(3 * DAY)])
+    store.ingest(first, profile(), now_us=NOW)
+    later = batch(2, [], before=first["cursor_after"], collected=NOW + 2 * DAY)
+    store.ingest(later, profile(), now_us=NOW + 2 * DAY)
+    assert store.sources()[0]["last_event_at_us"] == NOW - DAY + 5
+
+
+def test_the_newest_log_of_a_source_is_read_from_the_time_index(store, monkeypatch):
+    connect, statements = store.connection, []
+    @contextmanager
+    def traced():
+        with connect() as db:
+            db.set_trace_callback(statements.append)
+            yield db
+    monkeypatch.setattr(store, "connection", traced)
+    assert store.sources() == []
+    query, = [text for text in statements if "last_event_at_us" in text]
+    with connect() as db:
+        plan = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + query)]
+    assert any("network_events_source_time (source_id=?" in step for step in plan), plan
+
+
 def test_retention_sweep_is_bounded_and_reports_remaining_expired_rows(store, monkeypatch):
     monkeypatch.setattr(network_store, "RETENTION_BATCH", 2)
     first = batch(1, [entry(index) for index in range(4)])

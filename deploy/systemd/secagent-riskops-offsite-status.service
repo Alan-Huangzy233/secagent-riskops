@@ -1,0 +1,43 @@
+[Unit]
+Description=Record the age of RiskOps recovery packages and off-site copies
+# Skipped while an older release without the script is live, so the units may come first or stay.
+ConditionPathExists=/opt/secagent-riskops/current/scripts/offsite_status.py
+
+[Service]
+Type=oneshot
+# May read the packages and their confirmations; the API account may not.
+User=riskops-backup
+Group=riskops-backup
+ExecStart=/usr/bin/python3 -I -B /opt/secagent-riskops/current/scripts/offsite_status.py \
+    --store /var/backups/secagent-riskops-packages \
+    --output /var/lib/secagent-riskops-status/recovery.json
+# The only writable directory. The API account reads the file in it.
+StateDirectory=secagent-riskops-status
+StateDirectoryMode=0755
+TimeoutStartSec=60
+Nice=10
+MemoryMax=128M
+TasksMax=8
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

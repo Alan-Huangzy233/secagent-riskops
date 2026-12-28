@@ -4,6 +4,25 @@ from __future__ import annotations
 import json
 
 _KEY = "capacity.empty.v1"
+_REMOVED = "trim.v1"
+
+
+def removed(db):
+    """Receipts deleted by network_trim: {source: [accepted, rejected]}. An older release ignores the key."""
+    row = db.execute("SELECT value FROM network_meta WHERE key=?", (_REMOVED,)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def forget(db, source, kinds, answers):
+    """In the transaction that deletes them: what is stored plus what is noted stays the lifetime total."""
+    note = removed(db)
+    accepted, rejected = note.get(source, (0, 0))
+    events = kinds.count("event")
+    note[source] = [accepted + events, rejected + len(kinds) - events]
+    db.execute("INSERT OR REPLACE INTO network_meta VALUES(?,?)", (_REMOVED, json.dumps(note)))
+    seq = _latest(db)
+    legacy, total = _progress(db, seq)
+    _save(db, seq, legacy, total - sum(_quiet(answer) for at, answer in answers if at > legacy))
 
 
 def counts(db):
@@ -15,6 +34,8 @@ def counts(db):
     high = db.execute("SELECT coalesce(max(rowid),0) FROM network_receipts").fetchone()[0]
     if receipts != high:
         receipts = db.execute("SELECT count(*) FROM network_receipts").fetchone()[0]
+    else:
+        receipts -= sum(map(sum, removed(db).values()))
     return {"events": db.execute("SELECT count(*) FROM network_events").fetchone()[0],
             "batches": db.execute("SELECT count(*) FROM network_batches").fetchone()[0],
             "sources": sources, "receipts": receipts}
@@ -56,7 +77,9 @@ def append(db, response):
 
 def empty_heartbeats(db):
     legacy, total = _progress(db, _latest(db))
-    return None if legacy else total
+    # The answers that were never counted are the oldest ones. Once all have been removed the number is right.
+    uncounted = db.execute("SELECT 1 FROM network_batches WHERE seq<=? LIMIT 1", (legacy,)).fetchone()
+    return None if uncounted else total
 
 
 def backfill(store, *, limit=100):
@@ -94,16 +117,15 @@ def verify(store):
         quiet = sum(_quiet(json.loads(r[0])) for r in db.execute("SELECT response_json FROM network_batches"))
         total = empty_heartbeats(db)
         # Opposite drift in two sources can cancel in a grand total.
-        drift = db.execute("""WITH actual AS (
-            SELECT source_id, sum(kind='event') AS accepted, sum(kind='rejection') AS rejected
-            FROM network_receipts GROUP BY source_id)
-            SELECT count(*) FROM (
-              SELECT source_id FROM network_sources LEFT JOIN actual USING(source_id)
-               WHERE accepted_total != coalesce(accepted,0) OR rejected_total != coalesce(rejected,0)
-              UNION SELECT source_id FROM actual WHERE source_id NOT IN (SELECT source_id FROM network_sources)
-            )""").fetchone()[0]
+        gone = removed(db)
+        lifetime = {row[0]: [row[1], row[2]] for row in db.execute(
+            "SELECT source_id,accepted_total,rejected_total FROM network_sources")}
+        actual = {source: list(gone.get(source, (0, 0))) for source in lifetime}
+        for source, rejection, number in db.execute(
+                "SELECT source_id,kind='rejection',count(*) FROM network_receipts GROUP BY 1,2"):
+            actual.setdefault(source, [0, 0])[rejection] += number
+        drift = sum(lifetime.get(source) != numbers for source, numbers in actual.items())
         return {"ready": total is not None, "differing_groups": drift + sum(raw[k] != derived[k] for k in raw),
                 "heartbeat_difference": None if total is None else total - quiet,
-                "source_receipt_difference": db.execute(
-                    "SELECT coalesce(sum(accepted_total+rejected_total),0) FROM network_sources"
-                ).fetchone()[0] - raw["receipts"]}
+                "source_receipt_difference": sum(map(sum, lifetime.values())) - sum(map(sum, gone.values()))
+                - raw["receipts"]}

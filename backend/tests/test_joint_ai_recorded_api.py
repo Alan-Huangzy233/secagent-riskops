@@ -51,7 +51,7 @@ def test_recorded_api_preserves_sources_and_history_without_credentials_or_calls
 
     monkeypatch.setattr("app.agents.triage_api.APITriage.__init__", forbidden)
     monkeypatch.setattr("app.agents.triage_api.read_key", forbidden)
-    monkeypatch.setattr("app.telemetry.joint_refresh.tick", forbidden)
+    monkeypatch.setattr("app.telemetry.joint_book.tick", forbidden)
     # Preserve an older offline job when the execution mode changes.
     p = workflow.service.preview(workflow.case_id, 1)
     old = workflow.service.enqueue(workflow.case_id, 1, p["preview_key"], "operator")

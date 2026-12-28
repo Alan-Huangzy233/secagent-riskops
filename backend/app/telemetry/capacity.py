@@ -11,7 +11,6 @@ INTERVAL = 900
 MAX_POINTS = 97
 METRICS = ("receipts", "events", "batches", "empty_heartbeats", "pages", "database_bytes",
            "wal_bytes", "storage_bytes", "disk_free_bytes")
-DURABLE = ("receipts", "batches", "empty_heartbeats")
 
 
 def point(status, now):
@@ -44,19 +43,12 @@ def sample(console, status, now):
         points = _history(db)
         if points and current["at"] < points[-1]["at"]:
             points = []
-        if points and _reset(points[-1], current):
-            current["reset"] = True
-            points = []
         if points and current["at"] - points[-1]["at"] < INTERVAL:
             return
         if points and current["at"] - points[-1]["at"] > 2 * INTERVAL:
             points = []
         db.execute("INSERT OR REPLACE INTO maintenance(name,value) VALUES(?,?)",
                    (KEY, json.dumps((points + [current])[-MAX_POINTS:], separators=(",", ":"))))
-
-
-def _reset(old, new):
-    return any(new[k] is not None and old[k] is not None and new[k] < old[k] for k in DURABLE)
 
 
 def _rate(key, points):
@@ -67,8 +59,6 @@ def _rate(key, points):
     mean = statistics.mean(slopes)
     if any(slopes) and (not mean or statistics.pstdev(slopes) > .6 * abs(mean)):
         return None, "unstable"
-    if mean < 0 and key in DURABLE:
-        return None, "reset"
     return round(mean, 4), "stable" if mean else "flat"
 
 
@@ -78,11 +68,8 @@ def forecast(status, points, now):
     limits = {k: status["limits"][k] for k in ("events", "receipts", "batches", "storage_bytes")}
     limits.update(pages=status["page_limit"], disk_free_bytes=0)
     reason = None
-    if (points and _reset(points[-1], current)
-            or any(_reset(a, b) for a, b in zip(points, points[1:]))):
-        reason = "reset"
-    elif len(points) < 5 or at - points[0]["at"] < 4 * INTERVAL:
-        reason = "reset" if points and points[0].get("reset") is True else "insufficient"
+    if len(points) < 5 or at - points[0]["at"] < 4 * INTERVAL:
+        reason = "insufficient"
     elif not 0 <= now - at <= 2 * INTERVAL or any(
             not 0 < b["at"] - a["at"] <= 2 * INTERVAL for a, b in zip(points, points[1:])):
         reason = "stale"
@@ -111,7 +98,9 @@ def forecast(status, points, now):
         metrics[key] = dict(per_day=rate, state=state, days=days)
     earliest, key = min(candidates, default=(None, None))
     if earliest != 0 and not reason:
-        if any(metrics[k]["state"] == "unstable" for k in ("events", "receipts", "batches")):
+        # Arrivals and removals in balance look unstable. That matters only near a limit.
+        if any(metrics[k]["state"] == "unstable" and 2 * current[k] > limits[k]
+               for k in ("events", "receipts", "batches")):
             reason, earliest, key = "unstable", None, None
         elif not candidates:
             reason = "no_stable_growth"

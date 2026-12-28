@@ -120,7 +120,8 @@ def test_writers_can_advance_both_live_databases_while_copies_stay_at_the_same_p
     assert result['manifest']['consistency']['http_recovery']['collectors_locked_until_pin']
 
 
-def test_busy_collector_does_not_publish_and_preserves_previous_package(deployment):
+def test_busy_collector_does_not_publish_and_preserves_previous_package(deployment, monkeypatch):
+    monkeypatch.setattr(recovery.network_helper(), 'LOCK_WAIT_SECONDS', 0.3)
     kept = build(deployment, '--allow-unencrypted')['package']
     with (deployment['state'] / 'collector.lock').open('a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

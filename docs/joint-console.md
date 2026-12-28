@@ -18,10 +18,10 @@ actions; manual SSH AI review remains separate.
 
 | Field | Meaning |
 | --- | --- |
-| `database_path` | Absolute path of a separate derived SQLite database |
+| `database_path` | Absolute path of a separate derived SQLite database, the earlier store. With the automatic update the cases are in [the book](joint-refresh.md#the-book), which copies this store once |
 | `scope` | Canonical `CaseScope.to_dict()` JSON, including policy versions and expected network producer |
 | `catalog_min_seq` | Fixed inclusive network-catalog sequence floor; default 1 |
-| `store_limits` | Optional lower `StoreLimits` values; omitted fields retain defaults |
+| `store_limits` | Optional lower `StoreLimits` values of that store; omitted fields retain defaults |
 | `refresh` | Optional bounded update cadence; defaults to disabled; see [joint-refresh.md](joint-refresh.md) |
 
 Explicit mappings name each asset's enrolled SSH sources and network source,
@@ -36,7 +36,10 @@ Use an isolated copy and synthetic records first. Prepare the scope using
 `CaseScope` and the actual accepted profile revision and producer identity; do not
 copy another deployment's values. Configuration, scope, limits and the fixed
 catalog floor must agree with the existing derived store. Changing them requires
-an explicitly prepared new store rather than a silent scope rewrite.
+an explicitly prepared new store rather than a silent scope rewrite. The book does
+not need that: a changed scope counts for the cases that come in afterwards, and
+every other case keeps the scope that it was made with. But the commands by hand and
+releases without the book stop at such a change.
 
 From the repository root, using the deployment's Python environment:
 
@@ -50,9 +53,13 @@ PYTHONPATH=backend python -m app.telemetry.joint_cli --config /absolute/live.jso
 `check` is read-only. `init` explicitly creates a new private v2 file and refuses
 to overwrite an existing path. Discovery and refresh each perform one bounded
 step; inspect the returned progress and repeat the relevant command as needed.
-There is no unbounded “run until caught up” command. Optional `tick` scheduling
-advances one step at a time; see [bounded refresh](joint-refresh.md). Manual writes
-and scheduled steps share the same private per-store writer lock.
+There is no unbounded “run until caught up” command.
+
+These commands concern only the earlier store, and they share its private writer
+lock. The automatic update, `tick`, works on the book; see
+[bounded refresh](joint-refresh.md). A new installation with the automatic update
+needs only `init`: the first `tick` then begins the book. What `discover` and `refresh`
+save after that stays in the earlier store. The console only says how many versions that are.
 
 Discovery pins a maximum network sequence for a finite catalog round. Each call
 reads at most 50 catalog candidates with a five-second cooperative budget,
@@ -68,15 +75,57 @@ observation. A completed attempt cycle is distinct from all items refreshing
 successfully; neither discovery nor refresh establishes complete collection.
 These budgets do not provide hard OS I/O deadlines.
 
+## Which network cases belong here
+
+For the book the automatic update asks these questions about every network case from
+`catalog_min_seq` on, in this order:
+
+| Question | If not |
+| --- | --- |
+| Is its server (the network source) in the scope? | left out: `server_not_included` |
+| Is its destination address in the list of that server in the scope? | left out: `address_not_listed` |
+| Does the scope name its registration (the profile revision)? Then the case is judged with the configured scope, and its number is the same as in the earlier store. | next question |
+| Is the registration in the server's own list in `network_ingest`, with `local_input_labels` and `local_input_interfaces`? Then the case gets a scope of its own: the same mapping, but with only this registration. | left out: `registration_not_usable` |
+
+So a new registration of a server counts without a change of the joint scope. A case
+keeps its scope for ever: no later registration changes its number or makes one of its
+versions unreadable. A network record that cannot be judged is left out as
+`damaged_record` and does not stop the others. What is left out is counted anew in every
+look. It is not lost: the network database keeps its cases, and they come in as soon as
+the rule allows it.
+
 ## What the page shows
 
-The **联合案件** workspace reads the derived database only. Reloading its table
+The **联合案件** workspace reads saved cases only: the book, or the earlier store until
+the book holds everything of it. Reloading its table
 retrieves saved observations; it does not scan source logs or initiate a refresh.
-The page distinguishes absent configuration, unavailable storage, empty results,
-ongoing work and source revalidation required after a restore or failed discovery. Asset filtering belongs to this
+The page distinguishes absent configuration, unavailable storage, empty results and
+ongoing work, and for the earlier store source revalidation required after a restore or
+failed discovery. Asset filtering belongs to this
 page; the global SSH-source selector does not silently narrow joint observations.
 
-A separate update summary shows the latest attempt, complete-round success,
+Of the book the upper box says what is missing and how large it is:
+
+- how many cases cannot be read at present, by reason. Earlier versions of them, if there
+  are any, can still be opened;
+- how many network cases do not belong here, by server and reason (see the table above);
+- how many versions the earlier store has got since it was taken over, from a
+  [release without the book](joint-refresh.md#backup-maintenance-and-recovery) or from the
+  commands by hand. They are not shown here;
+- how many cases and versions are saved, how much of the size limit they take, and since
+  when the book exists. If this date is later than the first start of the automatic
+  update, the book was lost and begun again.
+
+The update summary below it says how many changed cases are still to be read, that all
+cases have been checked (or all but the unreadable ones), or why they cannot be checked at
+the moment, and when the last complete check was. It is highlighted while a problem lasts or
+the book is full, and when the last complete check is older than `stale_after_seconds`. That
+is normal while the nightly backups run. A pause of more than twelve
+hours is reported by a [notice](console-notifications.md#joint-cases). If the disk is so full
+that not even the reason can be saved, the page does not name it and only becomes late. A
+damaged or foreign file in the place of the book gives an error, not older content.
+
+For the earlier store the summary shows the latest attempt, complete-round success,
 delay and pending/failed items. While the workspace is visible, status-only polls
 can announce newer observations without replacing the pinned page. Missing or
 unreadable refresh metadata cannot establish freshness and does not hide saved
@@ -91,7 +140,10 @@ Typed summaries support the list without decoding every stored evidence payload.
 
 Details always request the selected case revision. Its projection and first-read
 metadata remain historical; a separate **current** section shows the latest
-refresh status. Timeline pagination covers only the records actually saved in
+refresh status. In the book a case is `pending` while it waits to be read again,
+`unavailable` if its last reading has failed, and otherwise `fresh`. The last success of
+a `fresh` case is its last reading or the last look, whichever was later, because the look
+has found it unchanged. Timeline pagination covers only the records actually saved in
 that revision. A cap does not create hidden evidence pages: saved and observed
 counts and incomplete coverage remain visible. Network references select a fixed
 upstream revision; SSH pivots run an exact-IP search across all current SSH
@@ -109,6 +161,11 @@ provided, and a joint read failure does not disable the existing collection heal
 endpoint.
 
 ## Schema upgrades, snapshots and recovery
+
+This section concerns the earlier store. The book needs none of these commands: put its
+file back as described under [recovery](offline-recovery.md#the-book-of-the-joint-cases).
+Its next look compares everything with the sources, so there is no separate
+revalidation.
 
 Schema v1 stores from the persistence-only increment require an explicit offline
 upgrade. Stop all writers to the selected derived file first. The upgrade writes

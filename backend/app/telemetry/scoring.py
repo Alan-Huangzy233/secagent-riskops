@@ -8,9 +8,8 @@ from __future__ import annotations
 import json
 import sqlite3
 
+from . import evidence_base
 from ..reduction.score import SURFACE_THRESHOLD, assess_summary
-from .sshd_parse import FAILURE_KINDS
-from .detection import AUTHENTICATION_FAILURE_TYPES, SUCCESS_MIN_FAILURES, SUCCESS_WINDOW_SECONDS
 
 VERSION = "ssh-evidence-v2"
 SCHEMA = """
@@ -36,55 +35,19 @@ END;
 """
 
 
-def evaluate(db: sqlite3.Connection, incident_id: str):
-    """Read complete evidence without writes or unbounded Python allocations.
-
-    Group equal timestamps before the rolling sum so same-time failures cannot
-    precede a success. Partition by host and peer; aborted connections alone
-    cannot grant the success-after-failures weight. This matches rule v2.
-    """
-    failures = tuple(sorted(FAILURE_KINDS | {"ssh_failure"}))
-    marks = ",".join("?" for _ in failures)
-    auth_failures = tuple(sorted(AUTHENTICATION_FAILURE_TYPES))
-    auth_marks = ",".join("?" for _ in auth_failures)
-    row = db.execute(f"""WITH evidence AS (
-        SELECT source_id,event_ts,
-            json_extract(snapshot_json,'$.src_ip') AS peer,
-            json_extract(snapshot_json,'$.event_type') AS kind,
-            json_extract(snapshot_json,'$.ssh_user') AS username,
-            coalesce(json_extract(snapshot_json,'$.message'),'') AS message
-        FROM incident_evidence WHERE incident_id=?
-    ), accounts AS (
-        SELECT username,
-            max(kind='auth_failure') AS attempted,
-            max(kind='invalid_user' OR instr(lower(message),'invalid user ')>0
-                OR instr(lower(message),'illegal user ')>0) AS invalid
-        FROM evidence WHERE username IS NOT NULL AND username!='' AND username!='root'
-        GROUP BY username
-    ), moments AS (
-        SELECT source_id,peer,event_ts,sum(kind IN ({auth_marks})) AS failures,
-            sum(kind IN ('auth_success','ssh_success')) AS successes
-        FROM evidence WHERE peer IS NOT NULL AND peer!=''
-        GROUP BY source_id,peer,event_ts
-    ), windows AS (
-        SELECT successes,sum(failures) OVER (
-            PARTITION BY source_id,peer ORDER BY event_ts
-            RANGE BETWEEN {SUCCESS_WINDOW_SECONDS} PRECEDING AND CURRENT ROW
-        )-failures AS preceding_failures FROM moments
-    ) SELECT count(*),coalesce(sum(kind IN ({marks})),0),
-        (SELECT coalesce(sum(successes),0) FROM windows WHERE preceding_failures>=?),
-        count(DISTINCT source_id),coalesce(max(event_ts)-min(event_ts),0),
-        (SELECT count(*) FROM accounts WHERE attempted AND NOT invalid)
-        FROM evidence""", (incident_id, *auth_failures, *failures, SUCCESS_MIN_FAILURES)).fetchone()
-    if not row[0]:
+def evaluate(db: sqlite3.Connection, incident_id: str, case=None):
+    """Score all evidence without writes. An account exists if it was refused and no line calls it unknown; ``root`` exists everywhere."""
+    case = case or evidence_base.read(db, incident_id)
+    if case is None:
         return None
-    result = assess_summary(failure_count=row[1], success_count=row[2], host_count=row[3],
-                            span=row[4], existing_accounts=row[5])
-    return result, row[0], row[2]
+    result = assess_summary(failure_count=case.failures, success_count=case.compromised, host_count=len(case.hosts),
+                            span=case.last - case.first, existing_accounts=sum(
+                                name != "root" and refused and not unknown for name, (refused, unknown) in case.users.items()))
+    return result, case.lines, case.compromised
 
 
-def refresh(db: sqlite3.Connection, incident_id: str) -> int | None:
-    evaluated = evaluate(db, incident_id)
+def refresh(db: sqlite3.Connection, incident_id: str, case=None) -> int | None:
+    evaluated = evaluate(db, incident_id, case)
     if evaluated is None:
         db.execute("DELETE FROM incident_scores WHERE incident_id=?", (incident_id,))
         return None

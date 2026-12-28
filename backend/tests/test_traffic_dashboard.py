@@ -78,6 +78,23 @@ await selectWorkspace('ip');assert.equal($('workspace-header').hidden,false);
 """)
 
 
+def test_a_server_without_new_lines_is_not_called_normal():
+    run_dashboard("const data=" + json.dumps(ALL) + ";" + r"""
+document.createElementNS=(_,tag)=>document.createElement(tag);
+for(const i of [0,2])data.sources[i].network.quiet_since_us=1774411200000000;
+data.sources[1].ssh.quiet_since_us=1774411200000000;
+data.warnings=['source_quiet'];route=path=>response(data);
+await selectWorkspace('traffic');
+const [silent,normal,both]=$('traffic-coverage').children.map(row=>row.children[2]);
+assert.ok(silent.textContent.startsWith('超过 6 小时没有新日志（'+when(1774411200000)+' 起）net-node-a · 最近应答 '+when(1774443532000)),silent.textContent);assert.equal(silent.className,'error');
+assert.match(normal.textContent,/^正常net-node-b · /);assert.notEqual(normal.className,'error');
+assert.match(both.textContent,/^超过 6 小时没有新日志（[^）]* 起） · 异常 · 规则与登记配置不一致net-node-c · /);
+assert.match($('traffic-coverage').children[0].children[1].textContent,/^正常node-a · /);
+assert.match($('traffic-coverage').children[1].children[1].textContent,/^超过 6 小时没有新日志（[^）]* 起）node-b · /);
+assert.match($('traffic-warnings').textContent,/^覆盖不完整。部分日志超过 6 小时没有新内容（见下方采集覆盖），请核对[^。]*$/);
+""")
+
+
 def test_dense_map_ranks_destinations_within_the_selected_location():
     run_dashboard("const data=" + json.dumps(ALL) + ";" + r"""
 document.createElementNS=(_,tag)=>document.createElement(tag);

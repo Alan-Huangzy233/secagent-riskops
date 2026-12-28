@@ -7,6 +7,8 @@ import json
 import os
 import tempfile
 from pathlib import Path
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -312,7 +314,24 @@ def test_locks_span_state_capture_and_pin_but_network_reader_closes_before_conso
     verify(result["package"], "--deep")
 
 
-def test_busy_collector_preserves_old_package(deployment):
+def test_package_waits_for_collections_that_are_running(deployment, monkeypatch):
+    build(deployment, "--allow-unencrypted")
+    running, waited = [], []
+    for item in deployment["collectors"][:2]:
+        running.append((Path(item["state_dir"]) / "collector.lock").open("a+b"))
+        fcntl.flock(running[-1], fcntl.LOCK_EX)
+
+    def sleep(seconds):
+        waited.append(seconds)
+        if len(waited) % 3 == 0:
+            running.pop(0).close()
+    monkeypatch.setattr(helper, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
+    verify(build(deployment, "--allow-unencrypted")["package"], "--deep")
+    assert waited == [0.1] * 6 and helper.LOCK_WAIT_SECONDS > 35, "longer than any collection may run"
+
+
+def test_busy_collector_preserves_old_package(deployment, monkeypatch):
+    monkeypatch.setattr(helper, "LOCK_WAIT_SECONDS", 0.3)
     kept = build(deployment, "--allow-unencrypted")["package"]
     with (Path(deployment["collectors"][1]["state_dir"]) / "collector.lock").open(
         "a+b"

@@ -78,7 +78,7 @@ def test_manual_local_workflow_persists_history_without_modifying_evidence(
 
     monkeypatch.setattr("app.agents.triage_api.APITriage.__init__", forbidden)
     monkeypatch.setattr("app.agents.triage_api.read_key", forbidden)
-    monkeypatch.setattr("app.telemetry.joint_refresh.tick", forbidden)
+    monkeypatch.setattr("app.telemetry.joint_book.tick", forbidden)
     with TestClient(w.app) as client:
         paths = [w.derived.path, w.stores[0].path, w.stores[1].path]
         before = [store_digest(path) for path in paths]

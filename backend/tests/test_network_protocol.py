@@ -569,9 +569,10 @@ def test_native_wire_observation_does_not_gain_rejection_or_local_direction():
             validate_batch(changed, enrolled)
 
 
-def test_terminal_profile_roundtrip_rejects_version_coverage_allowlist_and_time_tampering():
-    enrolled = profile(guard_version='netfilter-terminal-v2', profile_valid_from_us=WALL_US,
-                       dynamic_terminal_sets=('inet/synthetic/denied_sources',))
+@pytest.mark.parametrize('guard,sets', [('netfilter-terminal-v2', ('inet/synthetic/denied_sources',)),
+                                       ('netfilter-log-rules-v4', ())])
+def test_terminal_profile_roundtrip_rejects_version_coverage_allowlist_and_time_tampering(guard, sets):
+    enrolled = profile(guard_version=guard, profile_valid_from_us=WALL_US, dynamic_terminal_sets=sets)
     assert profile_from_dict(decode(encode(asdict(enrolled)))) == enrolled
     pending = batch(enrolled, entries=[journal_entry(record(1), enrolled)])
     assert validate_batch(decode(encode(pending)), enrolled) == pending
@@ -585,10 +586,11 @@ def test_terminal_profile_roundtrip_rejects_version_coverage_allowlist_and_time_
         resign_event(event)
         with pytest.raises(NetworkProtocolError):
             validate_batch(changed, enrolled)
-    different = profile(guard_version='netfilter-terminal-v2', profile_valid_from_us=WALL_US,
-                        dynamic_terminal_sets=('inet/synthetic/different',))
-    with pytest.raises(NetworkProtocolError, match='network_profile_mismatch'):
-        validate_batch(pending, different)
+    for different in (profile(guard_version='netfilter-terminal-v2', profile_valid_from_us=WALL_US,
+                              dynamic_terminal_sets=('inet/synthetic/different',)),
+                      replace(enrolled, ruleset_sha256='b' * 64)):
+        with pytest.raises(NetworkProtocolError, match='network_profile_mismatch'):
+            validate_batch(pending, different)
     for old in [batch(enrolled, entries=[], collected_at_us=WALL_US - 1),
                 batch(enrolled, entries=[journal_entry(record(0, __REALTIME_TIMESTAMP=str(WALL_US - 1)), enrolled)])]:
         with pytest.raises(NetworkProtocolError, match='network_profile_mismatch'):

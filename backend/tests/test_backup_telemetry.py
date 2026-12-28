@@ -120,3 +120,17 @@ def test_missing_source_fails_without_creating_a_backup(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match='database does not exist'):
         invoke(monkeypatch, tmp_path / 'missing.sqlite', directory)
     assert not directory.exists()
+
+
+def test_rotation_leaves_copies_that_somebody_made_by_hand(tmp_path, monkeypatch):
+    database, directory = tmp_path / "live.sqlite", tmp_path / "backups"
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("CREATE TABLE events (message TEXT)")
+    directory.mkdir()
+    others = [directory / f"live-{name}.sqlite" for name in ("2026-01-01", "20260101-before", "before-upgrade", "20260101T0000")]
+    for path in others:
+        path.write_bytes(b"made by hand")
+    for _ in range(3):
+        invoke(monkeypatch, database, directory, "--keep", "2")
+    assert all(path.read_bytes() == b"made by hand" for path in others)
+    assert len(list(directory.glob("live-*.sqlite"))) == len(others) + 2

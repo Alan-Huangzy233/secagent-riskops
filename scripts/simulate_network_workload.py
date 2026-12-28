@@ -282,7 +282,7 @@ def simulate(*, records=3000, page_size=100, backlog_pages=3,
                 'Direct parser/store/worker calls do not measure remote export, SSH, TLS, journal provenance or source CPU.',
                 'Reopening storage and replacing workers checks durable replay, not abrupt process death or restore.',
                 'Peak RSS covers this whole process lifetime; invoke CLI in a fresh process for comparable measurements.',
-                'File sizes are sampled and can miss brief WAL peaks; raw receipts and batches continue growing until capacity stop.']}
+                'File sizes are sampled and can miss brief WAL peaks; receipts and batches leave one day after their events, later than this run.']}
 
 
 def main():

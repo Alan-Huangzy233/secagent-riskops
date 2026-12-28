@@ -78,7 +78,7 @@ Run it: `make install && make test && make demo`.
 | 最早未读前缀轮询、本地 spool、持久化确认后推进游标 | `scripts/telemetry_collector.py` |
 | 可选 HTTP 结构化日志本地采集、独立来源凭据/数据库、批次与事件回执、轮转/拒收报告、持久化 ACK 后推进文件游标；持续关联、版本证据、评分、独立表格与站内通知；真实来源尚需验收 | `scripts/http_collector.py`, `backend/app/telemetry/http_store.py`, `http_api.py`, [范围与验证](http-ingestion.md) |
 | localhost API、VPN socket proxy、采集/备份定时单元 | `deploy/systemd/` |
-| SQLite 一致恢复副本与完整性检查 | `scripts/backup_telemetry.py` |
+| SQLite 一致恢复副本与完整性检查；可选的压缩日备份：稀疏复制、压缩后解码比对，新归档核实后才删除明文与更旧的归档 | `scripts/backup_telemetry.py`, `scripts/verified_daily.py`, `scripts/sqlite_snapshot.py`, [说明](backup-serialization.md#small-verified-daily-copies) |
 | IPv4 / IPv6 离线属地、ASN 查询；DB-IP 月度库原子更新 | `backend/app/telemetry/geoip.py`, `scripts/update_geoip.py` |
 | 总页数、数字跳页、独立列表请求与匹配排序索引 | `backend/app/telemetry/store.py`, `backend/app/telemetry/dashboard.py` |
 | 成功认证摘要单项缓存，60 秒到期，保留 PBKDF2 强度 | `backend/app/telemetry/operator_auth.py` |
@@ -93,7 +93,7 @@ Run it: `make install && make test && make demo`.
 | 告警处置状态（待处理 / 已知晓 / 已处理）：受限的人工转换、封禁核实后自动标为已处理、新证据自动回到待处理、合并保留较低状态、处置记录与按状态筛选计数 | `backend/app/telemetry/store.py`, `backend/app/live_api.py`, `backend/app/telemetry/dashboard.py`, `docs/ssh-detection.md` |
 | 恢复包：先游标后快照的一致捕获、SHA-256 与 schema 指纹清单、zstd 压缩、gpg 指纹加密与清单签名、原子发布、摘要校验 / 深度校验 / 隔离目录恢复演练 | `scripts/recovery_package.py`, `deploy/recovery-package.example.json` |
 | HTTP 同机恢复：锁定全部本地 collector 至两库 WAL 读快照固定，复制前释放写锁；保存通知修订检查点与游标/spool，校验加密恢复和真实 Nginx 请求/轮转重试 | `scripts/recovery_package.py`, `scripts/simulate_http_recovery.py`, [边界与演练](http-recovery.md) |
-| 备份节点主动拉取：固定命令只允许列出 / 取用清单内文件 / 按自身节点名回执，不接受路径、不开 shell；拉取端逐文件校验后才发布副本并回执；本地轮换只删除"已有独立副本确认且超出保留代数"的包 | `scripts/backup_export.py`, `scripts/pull_recovery_packages.py`, `scripts/recovery_package.py` |
+| 备份节点主动拉取：固定命令只允许列出 / 取用清单内文件（可按偏移只取一段）/ 按自身节点名回执，不接受路径、不开 shell；拉取端分段并用多条连接拉取，断线、中止或重启后从断点继续，读回校验后才发布副本并回执；本地轮换只删除"已有独立副本确认且超出保留代数"的包 | `scripts/backup_export.py`, `scripts/pull_recovery_packages.py`, `scripts/recovery_package.py`, [说明](offline-recovery.md#download-on-the-backup-node) |
 | 采集完整性：按来源持久记录缺口（覆盖起点、游标丢失、来源日志轮转；区间只算到恢复窗口起点，窗口与已收日志重叠时不算缺口）和延迟（来源读取失败、5 分钟无批次、批次在本地排队、积压追赶），缺口永不覆盖；满页时同一轮有界多页追赶；控制台把在线、采集完整性、延迟 / 追赶分列显示，另有采集记录；恢复包还原后可写入恢复点 | `backend/app/telemetry/collection.py`, `scripts/telemetry_collector.py`, `backend/app/telemetry/dashboard.py`, `scripts/recovery_package.py` |
 | 可选人工 AI 复核：有界别名化摘要预览、可信私有上下文、持久队列 / 租约 / 总额与每日预算、缓存和未知调用恢复、证据版本历史与人工反馈；默认禁用，离线验收 | `backend/app/telemetry/ai_summary.py`, `ai_jobs.py`, `ai_triage.py`, `ai_dashboard.py`, [说明](manual-ai-triage.md) |
 
@@ -132,12 +132,13 @@ production differences, API parameters and deployment/backfill instructions.
 ## Console notifications (implemented; deployment is separate)
 
 The live pilot has a persistent shared inbox, unread state, coalesced incident
-notifications, collection/capacity/optional local-backup monitoring and UTC daily
-briefings. Background work runs without a browser, resumes after restart and
-retries failed local delivery. Historical log aggregation uses bounded pages
-outside write transactions. The console reports queue/worker status and whether
-backup monitoring is configured. External push and per-user inboxes remain
-future work. See [console-notifications.md](./console-notifications.md).
+notifications, collection/capacity/optional backup and off-site copy monitoring
+with daily reminders, and UTC daily briefings. Background work runs without a
+browser, resumes after restart and retries failed local delivery. Historical log
+aggregation uses bounded pages outside write transactions. The console reports
+queue/worker status and whether backup monitoring is configured. External push
+and per-user inboxes remain future work. See
+[console-notifications.md](./console-notifications.md).
 
 ## HTTP detection (opt-in; real-source acceptance pending)
 
@@ -182,17 +183,18 @@ The [durable ingestion foundation](network-ingestion.md) is merged: `network_pro
 receipts, a separate bounded SQLite store and operator read APIs. Dedicated
 `scripts/network_export.py` and `scripts/network_collector.py` provide bounded
 UFW journal reads, durable pending-batch retry and ACK-gated cursor commits.
+When a source stands still, the console names the reason that its collector reports, in words
+from a closed list ([how](network-ingestion.md#inspection-and-visible-uncertainty)).
 `network_ingest` defaults to `null`; the repository example configuration does
-not enable a network store or collector. The maintained deployment separately
-completed reviewed initial enrollment, as recorded below. The synthetic `scripts/simulate_network_ingest.py`
+not enable a network store or collector. The synthetic `scripts/simulate_network_ingest.py`
 exercises the disposable delivery path without live source access.
 
 The legacy exporter guards only iptables/ip6tables snapshots. New sources
-explicitly select the [full guard](network-source-guard.md), with native prefixes
+explicitly select a [reviewed guard](network-source-guard.md), with native prefixes
 restricted to unknown-direction observations. Local-input provenance, absence of
 unrelated producers and profile validity still require operator review. Normalized events have bounded retention; compact event identities and
-batch receipts remain until configured capacity stops writes. Expiry remains
-visible after cleanup, and no unsafe receipt pruning is implemented.
+batch receipts follow them one day later in small steps. Expiry remains
+visible after cleanup.
 
 [Continuous analysis](network-analysis.md) is merged: bounded receipt/batch checkpoints, monotonic-hour cases, versioned scores
 and evidence, a paginated network table/detail view and console notices. Late
@@ -232,8 +234,7 @@ Existing v1 profile revisions remain compatible; new profiles bind their guard
 and reviewed validity time. Native observations cannot assert local-input or
 rejection meaning and do not create TCP probe findings. Collector service/timer
 templates remain opt-in. No source account, firewall policy or production
-configuration is enabled by these code changes alone. Separately, reviewed initial
-passive enrollment was accepted in the maintained deployment after PR #143/#144.
+configuration is enabled by these code changes alone.
 Sustained source/coverage acceptance, capacity calibration and safe long-term
 receipt governance remain outstanding in #120 and [#152](https://github.com/Alan-Huangzy233/secagent-riskops/issues/152).
 
@@ -243,9 +244,7 @@ Quiet filtered journals can send empty heartbeats; genuine command failures
 remain errors. API tests exercise the existing bounded busy-retry contract with
 a real WAL reader and unchanged pending bytes. See the [source guard](network-source-guard.md).
 Source-specific activation and sustained operation remain separate acceptance.
-The maintained deployment has observed TCP findings; narrow UDP/empty-heartbeat
-paths do not establish general traffic visibility. This is distinct from default-off
-repository examples and does not enable any new source for another deployment.
+Narrow UDP/empty-heartbeat paths do not establish general traffic visibility.
 
 ## Remaining work tracking
 

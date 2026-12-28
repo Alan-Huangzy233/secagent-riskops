@@ -1,4 +1,7 @@
-"""Bounded local joint commands, including an opt-in update tick; no API calls."""
+"""Bounded local joint commands, including an opt-in update tick; no API calls.
+
+``tick`` works on the book (``joint_book``). All other commands concern only the store before it.
+"""
 from __future__ import annotations
 
 import argparse
@@ -178,8 +181,8 @@ def run(config, command, *, output=None, input_path=None):
     if spec is None:
         return {'enabled': False, 'state': 'disabled'}
     if command == 'tick':
-        from .joint_refresh import tick
-        return tick(spec)
+        from .joint_book import tick, usable_registrations
+        return tick(spec, usable_registrations(config))
     if command not in ('check', 'init', 'discover', 'refresh', 'migrate-v1', 'snapshot', 'restore'):
         raise CaseStoreError('joint_invalid_request')
     _separate(spec, *((output,) if output is not None else ()),

@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from app.telemetry import notifications, scoring
+from app.telemetry import evidence_base, notifications, scoring
 from app.telemetry.detection import detect_matches
 from app.telemetry.store import TelemetryStore
 from test_live_scoring import NOW, store as store
@@ -103,9 +103,10 @@ def test_live_score_qualifies_success_on_complete_host_peer_and_time_window(succ
     rows += [event("abort", 0, kind="preauth_abort"),
              event("success", success_at, source=host, peer=peer, kind="auth_success")]
     with sqlite3.connect(":memory:") as db:
-        db.execute("CREATE TABLE incident_evidence(incident_id,source_id,event_ts,snapshot_json)")
-        db.executemany("INSERT INTO incident_evidence VALUES(?,?,?,?)",
-                       [("case", r["source_id"], r["event_ts"], json.dumps(r)) for r in rows])
+        db.execute("CREATE TABLE incident_evidence(incident_id,source_id,event_id,event_ts,snapshot_json)")
+        db.executescript(evidence_base.SCHEMA)
+        db.executemany("INSERT INTO incident_evidence VALUES(?,?,?,?,?)",
+                       [("case", r["source_id"], r["event_id"], r["event_ts"], json.dumps(r)) for r in rows])
         db.execute("PRAGMA query_only=ON")
         result, count, qualified = scoring.evaluate(db, "case")
     assert count == len(rows) and qualified == expected

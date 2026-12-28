@@ -18,9 +18,10 @@ access to the package's ``confirmations/`` directory only.
 
 The peer name comes from the key's own command line, never from the client. The
 client supplies a backup id and one of the file names that package's manifest
-already lists; it can never supply a path. Its only write is a confirmation
-record under its own name, which is what lets local rotation know an
-independent copy exists before it deletes anything.
+already lists, and may ask for a part of that file by offset and length; it can
+never supply a path. Its only write is a confirmation record under its own name,
+which is what lets local rotation know an independent copy exists before it
+deletes anything.
 """
 from __future__ import annotations
 
@@ -38,12 +39,13 @@ BACKUP_ID_RE = re.compile(r'rp-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\Z')
 PEER_RE = re.compile(r'[a-z0-9][a-z0-9_-]{0,31}\Z')
 DIGEST_RE = re.compile(r'[0-9a-f]{64}\Z')
 FILE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z')
+NUMBER_RE = re.compile(r'(?:0|[1-9][0-9]{0,17})\Z')
 MANIFEST_NAME = 'manifest.json'
 CHECKSUM_NAME = 'SHA256SUMS'
 SIGNATURE_NAME = 'manifest.json.asc'
 CONFIRMATIONS = 'confirmations'
 MAX_COMMAND_BYTES = 512
-MAX_ARGUMENTS = 3
+MAX_ARGUMENTS = 5
 SEND_CHUNK = 1 << 20
 
 
@@ -97,7 +99,7 @@ def read_manifest(package: Path) -> dict:
         raise ExportError('backup has no manifest')
     try:
         manifest = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, ValueError) as error:
         raise ExportError('backup manifest is unreadable') from error
     if not isinstance(manifest, dict) or not isinstance(manifest.get('stored_object'), str):
         raise ExportError('backup manifest is unusable')
@@ -131,7 +133,7 @@ def confirmations(package: Path) -> dict[str, dict]:
             continue
         try:
             record = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             continue
         if isinstance(record, dict) and isinstance(record.get('peer'), str):
             found[record['peer']] = record
@@ -166,7 +168,11 @@ def action_list(store: Path, peer: str) -> int:
     return 0
 
 
-def action_fetch(store: Path, peer: str, backup_id: str, name: str) -> int:
+def action_fetch(store: Path, peer: str, backup_id: str, name: str, offset: str = '0',
+                 length: str | None = None) -> int:
+    """Send a published file, or the part of it that a node still lacks after its line broke."""
+    if not NUMBER_RE.fullmatch(offset) or length is not None and not NUMBER_RE.fullmatch(length):
+        raise ExportError('invalid offset or length')
     package = package_directory(store, backup_id)
     manifest = read_manifest(package)
     if not FILE_RE.fullmatch(name) or name not in published_names(package, manifest):
@@ -175,8 +181,15 @@ def action_fetch(store: Path, peer: str, backup_id: str, name: str) -> int:
     if path.is_symlink() or not path.is_file():
         raise ExportError('unknown file')
     with path.open('rb') as handle:
-        while chunk := handle.read(SEND_CHUNK):
+        left = os.fstat(handle.fileno()).st_size - int(offset)
+        if left < 0:
+            raise ExportError('offset is beyond the end of the file')
+        if length is not None:
+            left = min(left, int(length))
+        handle.seek(int(offset))
+        while left and (chunk := handle.read(min(left, SEND_CHUNK))):
             sys.stdout.buffer.write(chunk)
+            left -= len(chunk)
     sys.stdout.buffer.flush()
     return 0
 
@@ -221,8 +234,11 @@ def action_ack(store: Path, peer: str, backup_id: str, digest: str) -> int:
 
 
 def refuse(message: str) -> None:
-    sys.stderr.write(f'backup_export: {message}\n')
-    sys.stderr.flush()
+    try:
+        sys.stderr.write(f'backup_export: {message}\n')
+        sys.stderr.flush()
+    except OSError:
+        pass  # The other side has hung up. That is no crash of this program.
 
 
 def parse_request(raw: str | None) -> list[str]:
@@ -240,11 +256,11 @@ def dispatch(store: Path, peer: str, arguments: list[str]) -> int:
     action, rest = arguments[0], arguments[1:]
     if action == 'list' and not rest:
         return action_list(store, peer)
-    if action == 'fetch' and len(rest) == 2:
+    if action == 'fetch' and 2 <= len(rest) <= 4:
         return action_fetch(store, peer, *rest)
     if action == 'ack' and len(rest) == 2:
         return action_ack(store, peer, *rest)
-    raise ExportError('usage: list | fetch <backup-id> <file> | ack <backup-id> <sha256>')
+    raise ExportError('usage: list | fetch <backup-id> <file> [<offset> [<length>]] | ack <backup-id> <sha256>')
 
 
 def main(argv: list[str] | None = None) -> int:

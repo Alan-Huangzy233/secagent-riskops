@@ -19,7 +19,7 @@ import ipaddress
 import json
 import re
 
-from .network_guard import TERMINAL_GUARD, NetworkGuardError, validate_terminal_set_ids
+from .network_guard import LOG_RULE_GUARD, TERMINAL_GUARD, NetworkGuardError, validate_terminal_set_ids
 
 
 SCHEMA_VERSION = 1
@@ -28,7 +28,10 @@ FULL_PARSER_VERSION = "netfilter-kernel-v2"
 TERMINAL_PARSER_VERSION = "netfilter-kernel-v3"
 LEGACY_GUARD = "iptables-v1"
 FULL_GUARD = "netfilter-full-v1"
-STRONG_GUARDS = (FULL_GUARD, TERMINAL_GUARD)
+TERMINAL_GUARDS = (TERMINAL_GUARD,)
+# Under these guards, what filters ahead of the logger may change without a new review.
+VARIABLE_GUARDS = (*TERMINAL_GUARDS, LOG_RULE_GUARD)
+STRONG_GUARDS = (FULL_GUARD, *VARIABLE_GUARDS)
 MAX_MESSAGE_BYTES = 8192
 MAX_CURSOR_BYTES = 2048
 MAX_JOURNAL_FIELDS = 128
@@ -129,7 +132,7 @@ class SourceProfile:
         if self.guard_version == LEGACY_GUARD:
             del payload["guard_version"]
             del payload["profile_valid_from_us"]
-        if self.guard_version != TERMINAL_GUARD:
+        if self.guard_version not in TERMINAL_GUARDS:
             del payload["dynamic_terminal_sets"]
         else:
             payload["dynamic_terminal_sets"] = sorted(payload["dynamic_terminal_sets"])
@@ -149,7 +152,7 @@ def _validate_profile(profile: SourceProfile):
         _fail("unsupported_profile_version")
     if profile.guard_version not in (LEGACY_GUARD, *STRONG_GUARDS):
         _fail("unsupported_profile_guard")
-    if profile.guard_version == TERMINAL_GUARD:
+    if profile.guard_version in TERMINAL_GUARDS:
         try:
             validate_terminal_set_ids(profile.dynamic_terminal_sets)
         except NetworkGuardError:
@@ -190,7 +193,7 @@ def _validate_profile(profile: SourceProfile):
 
 def profile_parser_version(profile: SourceProfile) -> str:
     return {LEGACY_GUARD: PARSER_VERSION, FULL_GUARD: FULL_PARSER_VERSION,
-            TERMINAL_GUARD: TERMINAL_PARSER_VERSION}[profile.guard_version]
+            **dict.fromkeys(VARIABLE_GUARDS, TERMINAL_PARSER_VERSION)}[profile.guard_version]
 
 
 @dataclass(frozen=True)
@@ -375,7 +378,7 @@ def parse_ufw(record: dict, *, profile: SourceProfile) -> NetworkEvent:
     src_port, dst_port = _port(values.get("SPT")), _port(values.get("DPT"))
     ingress, egress = _interface(values.get("IN")), _interface(values.get("OUT"))
     coverage: set[str] = set()
-    if profile.guard_version == TERMINAL_GUARD:
+    if profile.guard_version in VARIABLE_GUARDS:
         coverage.add("dynamic_terminal_filtering")
     if profile.logging_limit == "rate_limited":
         coverage.add("logging_rate_limited")

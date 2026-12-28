@@ -81,6 +81,8 @@ same transaction as changed incident evidence. Failed transactions are retried
 through the existing collector spool/ACK protocol; replay never inflates scores.
 Retained evidence preserves scores after raw logs expire and after restart.
 Merges refresh the surviving identity; old aliases resolve to that identity.
+A score always counts the complete evidence. For a large incident the numbers of
+its older rows are kept, see [production stability](production-stability.md#bounded-maintenance-and-merge-work).
 
 Startup creates the empty table without scanning historical evidence. Existing
 incidents remain visibly unscored until they change or an operator runs:

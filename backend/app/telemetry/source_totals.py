@@ -3,11 +3,18 @@
 A composite primary-key prefix remains stable under VACUUM. While the initial
 prefix is incomplete, readers use their original query. Writers, including an
 older build, update only the covered part inside the transaction of the event.
+The service counts an older database once by itself (``FillWorker``).
 """
 from __future__ import annotations
 
 from collections import Counter
 import sqlite3
+import threading
+import time
+
+FIRST_SECONDS = 60  # The first overview after a start reads the same index and goes first.
+RETRY_SECONDS = 600
+COUNT_SECONDS = 10  # Twice that with the lock, less than the 30 seconds of another writer. A collector gives up after 10 and sends the same again.
 
 
 def _change(ref):
@@ -58,8 +65,20 @@ def install(db: sqlite3.Connection):
                    (int(ready), state[0] if state else 1))
 
 
+def _ready(db):
+    return db.execute("SELECT 1 FROM event_totals_progress WHERE id=1 AND enabled AND ready").fetchone()
+
+
+def total(db, source=None):
+    """How many lines are stored, of one server or of all. None: they have to be counted."""
+    if not _ready(db):
+        return None
+    where, args = ("", ()) if source is None else (" WHERE source_id=?", (source,))
+    return db.execute("SELECT coalesce(sum(n),0) FROM event_totals" + where, args).fetchone()[0]
+
+
 def read(db, source, failures, successes):
-    if not db.execute("SELECT 1 FROM event_totals_progress WHERE id=1 AND enabled AND ready").fetchone():
+    if not _ready(db):
         return None
     counts = [0, 0, 0]
     for kind, n in db.execute("SELECT kind,n FROM event_totals WHERE source_id=?", (source,)):
@@ -110,6 +129,64 @@ def backfill(store, *, limit=500):
         db.execute("UPDATE event_totals_progress SET ready=?,last_source=?,last_event=? WHERE id=1",
                    (int(done), source, event))
         return {"processed": len(page), "ready": done}
+
+
+# The index has this order. Without the address SQLite would have to sort every row.
+_LINES = """SELECT source_id,event_type,count(*) FROM events INDEXED BY events_detection
+    GROUP BY source_id,src_ip,event_type"""
+
+
+def _count(db, seconds, stopped):
+    """Every stored line by server and kind, or an error if that takes too long."""
+    counts, deadline = Counter(), time.monotonic() + seconds
+    db.set_progress_handler(lambda: stopped() or time.monotonic() > deadline, 10_000)
+    try:
+        for source, kind, n in db.execute(_LINES):
+            counts[source, kind] += n
+    finally:
+        db.set_progress_handler(None, 0)
+    return counts
+
+
+def fill(store, *, stopped=lambda: False):
+    """Count an older database at one stroke. sqlite3.Error: not now, and nothing has changed.
+
+    No line can be stored meanwhile. So count without the lock first: that brings the index into
+    memory and shows whether this host is quick enough at the moment.
+    """
+    for write in (False, True):
+        with store._connection(write=write, operation="summary_fill") as db:
+            if not db.execute("SELECT 1 FROM event_totals_progress WHERE id=1 AND enabled AND NOT ready").fetchone():
+                return
+            counts = _count(db, COUNT_SECONDS * (1 + write), stopped)
+            if write:
+                db.execute("DELETE FROM event_totals")
+                db.executemany("INSERT INTO event_totals VALUES(?,?,?)", [(*key, n) for key, n in counts.items()])
+                db.execute("UPDATE event_totals_progress SET ready=1,last_source=NULL,last_event=NULL WHERE id=1")
+
+
+class FillWorker:
+    """Fill the totals once in the background. Until then the pages count the lines themselves."""
+
+    def __init__(self, store):
+        self.store, self.stop = store, threading.Event()
+        self.thread = threading.Thread(target=self._run, name="source-totals", daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        self.thread.join(timeout=5)
+
+    def _run(self):
+        wait = FIRST_SECONDS
+        while not self.stop.wait(wait):
+            wait = RETRY_SECONDS
+            try:
+                return fill(self.store, stopped=self.stop.is_set)
+            except sqlite3.Error:
+                pass  # Too slow or busy. Another attempt costs less than what it saves.
 
 
 def verify(store):

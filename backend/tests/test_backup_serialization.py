@@ -14,12 +14,15 @@ import time
 
 import pytest
 
+from test_offsite_status import package
+
 
 ROOT = Path(__file__).parents[2]
 UNITS = ROOT / 'deploy' / 'systemd'
 LOCK = '/run/secagent-riskops-backup/maintenance.lock'
 PLAIN = 'secagent-riskops-backup.service'
 RECOVERY = 'secagent-riskops-recovery-package.service'
+PRUNE_FIRST = UNITS / 'recovery-package-prune-first.conf.example'
 pytestmark = pytest.mark.skipif(sys.platform != 'linux' or not shutil.which('flock'),
                                 reason='Linux systemd/flock deployment')
 
@@ -132,6 +135,46 @@ def test_all_shipped_and_optional_commands_share_lock_and_keep_original_argument
     assert not directives(UNITS / RECOVERY, 'User')  # system service default stays root
 
 
+def test_the_verified_daily_example_copies_the_same_database_under_the_same_lock():
+    path = UNITS / 'verified-daily-backup.conf.example'
+    shipped, = directives(UNITS / PLAIN, 'ExecStart')
+    empty, command = directives(path, 'ExecStart')
+    assert empty == [] and command[:9] == shipped[:9] and directives(path, 'Environment') == [['RISKOPS_SPARSE_SNAPSHOT=1']]
+    program, action, *options = command[9:]
+    options = dict(zip(options[::2], options[1::2], strict=True))
+    assert action == 'daily' and options == {**dict(zip(shipped[10::2], shipped[11::2], strict=True)), '--lock-file': LOCK,
+                                             '--backup-script': shipped[9], '--keep': '3'}
+    assert all((ROOT / 'scripts' / Path(name).name).is_file() and Path(name).parent == Path(shipped[9]).parent for name in (program, shipped[9]))
+
+
+def test_prune_before_the_build_is_the_shipped_prune_and_cannot_stop_the_build():
+    section, _ = [line for line in PRUNE_FIRST.read_text().splitlines() if line and not line.startswith('#')]
+    assert section == '[Service]'
+    (program, *arguments), = directives(PRUNE_FIRST, 'ExecStartPre')
+    assert program == '-/usr/bin/flock'
+    assert ['/usr/bin/flock', *arguments] == directives(UNITS / RECOVERY, 'ExecStart')[1]
+
+
+# Oldest package first: c is confirmed by the backup node, u is not.
+@pytest.mark.parametrize('packages,kept', [('ccccc', 'cc'), ('cuccc', 'ucc'), ('ccccu', 'cu'), ('uuuuu', 'uuuuu'),
+                                           ('cc', 'cc'), ('c', 'c'), ('', '')])
+def test_prune_before_the_build_keeps_the_newest_two_and_every_unconfirmed_package(files, packages, kept):
+    root, _, lock, _ = files
+    store = root / 'packages'
+    store.mkdir()
+    made = [(package(store, 24 * age, confirmed=state == 'c')[0], state)
+            for age, state in zip(range(len(packages), 0, -1), packages)]
+    paths = {LOCK: str(lock), '/var/backups/secagent-riskops-packages': str(store),
+             '/opt/secagent-riskops/current/scripts/recovery_package.py': str(ROOT / 'scripts' / 'recovery_package.py')}
+    (_, *arguments), = directives(PRUNE_FIRST, 'ExecStartPre')
+    # Never run the deletion on an installation: every shipped path has to be replaced.
+    assert paths.keys() <= set(arguments)
+    subprocess.run(['/usr/bin/flock', *(paths.get(part, part) for part in arguments)],
+                   check=True, capture_output=True, timeout=60)
+    assert ''.join(state for directory, state in made if directory.exists()) == kept
+    assert [directory.exists() for directory, _ in made[-2:]] == [True] * len(made[-2:])
+
+
 def test_lock_preflight_rejects_missing_and_symlink_files_without_creating_them(files):
     root, _, lock, journal = files
     for unit in (PLAIN, RECOVERY):
@@ -201,6 +244,13 @@ def test_stopping_a_waiter_never_starts_its_backup(files):
         finish(*[p for p in (first, waiter) if p is not None])
 
 
+def ended(pid):
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().split()[2] == 'Z'
+    except (FileNotFoundError, ProcessLookupError):  # It can also vanish between opening and reading.
+        return True
+
+
 def test_explicit_process_group_cleanup_finishes_before_followup_job(files):
     root, _, lock, journal = files
     child_file = root / 'child.pid'
@@ -210,14 +260,14 @@ def test_explicit_process_group_cleanup_finishes_before_followup_job(files):
     holder = subprocess.Popen(wrapped(RECOVERY, lock, command), start_new_session=True)
     try:
         deadline = time.monotonic()+3
-        while not child_file.exists():
+        while not (child_file.exists() and child_file.read_text()):  # It exists before it is written.
             assert time.monotonic() < deadline
             time.sleep(0.01)
         child_pid = int(child_file.read_text())
         os.killpg(holder.pid, signal.SIGTERM)
         assert holder.wait(timeout=3) == -signal.SIGTERM
         deadline = time.monotonic()+3
-        while (state := Path(f'/proc/{child_pid}/stat')).exists() and state.read_text().split()[2] != 'Z':
+        while not ended(child_pid):
             assert time.monotonic() < deadline
             time.sleep(0.01)
         # Model the documented operator sequence: drain the old group before

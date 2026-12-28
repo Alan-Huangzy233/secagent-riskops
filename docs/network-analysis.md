@@ -59,13 +59,20 @@ pending without indefinitely postponing that cycle's detection; restart keeps
 the same boundary. Status still reports the entire current backlog. Measure
 intake capacity before enrollment; these bounds are not a throughput guarantee. Analysis writes
 use the same database/WAL capacity guard as ingestion; they do not create an
-unlimited side database. Case/evidence/revision/receipt history is not silently
-pruned: the configured storage limit eventually stops new writes. The status
-API exposes storage limits, pending analysis and coverage failures. Safe
-long-term compaction and capacity calibration remain activation gates. The
-analysis checkpoint uses receipt row IDs: do not manually delete/rebuild
-receipts or run `VACUUM`/`VACUUM INTO`; any future compaction must preserve or
-explicitly migrate that checkpoint identity.
+unlimited side database. Cases, evidence and revisions are never pruned: the
+configured storage limit eventually stops new writes. Receipts and batch answers
+leave one day after their events, settled windows `retention_days` + 1 days after
+their last change, by the rules in the [ingestion guide](network-ingestion.md).
+The last change of a window is usually the expiry of its context, so it leaves
+about twice as late as its events. The status API exposes storage limits,
+pending analysis and coverage failures. A failed capacity notice, capacity
+sample, cleanup step or notice delivery is a line in the status and never a
+notice; the console calls detection unavailable only when detection itself
+failed. Capacity calibration remains an activation gate. The analysis checkpoint
+uses receipt row IDs: do not manually delete/rebuild receipts or run
+`VACUUM`/`VACUUM INTO`. For the same reason the cleanup keeps the receipt with
+the highest row ID: SQLite would give that ID out again, below the checkpoint,
+and the new record would never be analyzed.
 
 The network database schema moves from version 1 to version 2. Only the known
 version-1 schema is eligible for an atomic migration; existing receipts, ACKs
@@ -147,7 +154,8 @@ mixed nftables producers; this implementation does not resolve that boundary.
 After the first source is accepted, consider small batches of additional
 network rules supported by actual observations, such as slow multi-port probes
 or repeated single-port probes. These are candidates requiring benign baselines
-and separate acceptance, not implemented rules. DNS or egress detection needs
+and separate acceptance, not implemented rules. The stages for this are in
+[Recognising scans and attempts to get in](scan-detection.md). DNS or egress detection needs
 an appropriate additional data source. Linux host behavior
 [#121](https://github.com/Alan-Huangzy233/secagent-riskops/issues/121) follows:
 inventory sudo/account/privilege, service and scheduled-task evidence, then

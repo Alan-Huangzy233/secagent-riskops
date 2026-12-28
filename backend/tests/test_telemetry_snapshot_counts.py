@@ -5,16 +5,19 @@ import json
 
 import pytest
 
-from app.telemetry import store as module
+from app.telemetry import source_totals, store as module
 from app.telemetry.store import TelemetryStore
 
 
 NOW = datetime(2026, 9, 14, tzinfo=timezone.utc)
 
 
-@pytest.fixture
-def store(tmp_path):
-    return TelemetryStore(tmp_path / "snapshot.sqlite")
+@pytest.fixture(params=["running totals", "counted"])
+def store(tmp_path, request):
+    result = TelemetryStore(tmp_path / "snapshot.sqlite")
+    if request.param == "counted":  # As in a database that is older than the totals.
+        source_totals.reset(result, disable=True)
+    return result
 
 
 def rows(start, count, source="source-a", *, seconds=None):
@@ -111,7 +114,8 @@ def test_count_matches_frozen_items_with_filters_retention_and_restart(store, mo
     assert restarted.list_events(snapshot=snapshot, limit=200, **filters) == expected
 
 
-def test_concurrent_ingest_between_retained_and_newer_counts_cannot_change_view(store, monkeypatch):
+@pytest.mark.parametrize("after_head", [False, True])
+def test_concurrent_ingest_between_retained_and_newer_counts_cannot_change_view(store, monkeypatch, after_head):
     insert(store, rows(0, 4))
     snapshot = store.paginate_events()["snapshot"]
     insert(store, rows(4, 1))
@@ -126,7 +130,8 @@ def test_concurrent_ingest_between_retained_and_newer_counts_cannot_change_view(
         def execute(self, sql, params=()):
             nonlocal inserted
             cursor = self.db.execute(sql, params)
-            if sql.startswith("SELECT count(*) FROM events") and not inserted:
+            counts = "max(rowid)" in sql if after_head else "FROM event_totals" in sql or sql.startswith("SELECT count(*) FROM events")
+            if counts and not inserted:
                 inserted = True
                 insert(writer, rows(5, 1))
             return cursor
@@ -176,8 +181,8 @@ def test_plain_count_plan_avoids_long_cursor_indexes(store, monkeypatch, source_
     page = store.paginate_events(source_id=source_id, snapshot=snapshot)
     assert page["total"] == len(records)
     counts = [sql for sql in statements if sql.startswith("SELECT count(*) FROM events ")]
-    assert counts
     with original() as db:
+        assert bool(counts) == (source_totals.total(db) is None)
         compact = []
         for index in db.execute('PRAGMA index_list(events)').fetchall():
             columns = {row[2] for row in db.execute('PRAGMA index_info("' + index[1] + '")')}

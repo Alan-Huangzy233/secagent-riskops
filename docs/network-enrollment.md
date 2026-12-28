@@ -14,7 +14,9 @@ native nftables hooks. Trace every producer of an enrolled prefix and all caller
 of shared logging chains. Only assert `local_input_labels` and interfaces when
 that complete review establishes the observed interface shape's local-input
 meaning. An empty `OUT` field alone is insufficient. Uncertain provenance stays
-unknown and cannot feed the inbound TCP rule.
+unknown and cannot feed the inbound TCP rule. If the server is in the scope of the
+[joint cases](joint-console.md#which-network-cases-belong-here), these two fields also decide
+whether the cases of this registration are compared with the login alarms.
 
 An existing native kernel LOG prefix can be enrolled under the full guard as an
 **observation only**. Preserve its literal prefix, keep `rejection_labels`,
@@ -28,6 +30,9 @@ Start the profile's validity at the completed current review. Do not backdate it
 based on a sample of old logs. Read the complete guard twice around enrollment;
 any semantic drift requires review. For reviewed terminal address sets whose membership changes during normal
 operation, select the explicit bounded policy in the [source guard](network-source-guard.md).
+Where unrelated rules change often, the
+[log-rule check](network-source-guard.md#log-rule-check) compares only the rules
+behind the enrolled labels.
 The collector must not automatically replace
 a digest, delete a pending batch or rebind its identity to make an error disappear.
 
@@ -50,7 +55,9 @@ folder and self-contained SSH configuration. The latter is part of the durable
 identity: changing another source must not rewrite an active source's shared SSH
 mapping. Enroll the matching token digest and full profile in the live API before
 starting delivery. Set a fresh validity time and guard digest immediately before
-source activation, after verifying the exact reviewed code.
+source activation, after verifying the exact reviewed code. Every program that
+reads collector profiles, also the one that builds recovery packages, must know a
+guard version before the first source is registered with it.
 
 The example [service](../deploy/systemd/secagent-riskops-network-collector@.service)
 and [timer](../deploy/systemd/secagent-riskops-network-collector@.timer) are
@@ -66,25 +73,28 @@ of enrollment.
 
 ## Capacity is finite
 
-Empty heartbeats consume batch receipts. With three sources polling each minute,
+Empty heartbeats consume batch receipts. With, for example, three sources polling each minute,
 10,000 default batch receipts last at most about 2.3 days, even with no events;
-additional pages shorten that estimate. Event expiry does not prune replay
-receipts, batch history or case evidence. A 14-day event retention setting is
-not a promise of 14 days' capacity.
+additional pages shorten that estimate. Replay receipts and batch answers leave
+one day after their events, so set `max_batches` above (`retention_days` + 1) x
+1,440 x number of sources. Case evidence stays. A 14-day event retention setting
+is not a promise of 14 days' capacity.
 
 Measure the actual source rate and synthetic resource report, then choose explicit
 receipt, batch and total-storage budgets. The database page limit reserves room
 for WAL/SHM; its page budget may exhaust before the total byte cap. At 70% of
 any event/receipt/batch, total-storage or database-page budget, an independent
-console collection notice warns of capacity pressure. It is emitted before
+console collection notice warns of capacity pressure, and again when usage
+reaches 80, 90, 95 and 100% or falls by ten points. The warning ends when every
+budget is below 65%. It is emitted before
 analysis so full network storage can still report through the console. This
 warning never changes an incident score. Hard limits retain pending batches and
 stop new writes; they do not silently delete old evidence.
 
 Review capacity during the pilot and stop scheduled collection before exhausting
 the agreed budget. Resolve capacity through a reviewed retention/migration plan;
-do not delete receipts, reset cursors or run manual VACUUM. Safe long-term
-compaction remains outstanding and #120 stays open for sustained operation.
+do not delete receipts, reset cursors or run manual VACUUM. Case evidence still
+grows without an end, and #120 stays open for sustained operation.
 
 Run the authored workload on a development environment:
 

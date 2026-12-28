@@ -7,8 +7,9 @@ import sqlite3
 import time
 
 from ..telemetry.evidence_review import joint_review
+from ..telemetry.joint_book import open_cases
 from ..telemetry.joint_case_contract import CaseStoreError
-from ..telemetry.joint_case_query import JointCaseQuery, WindowLimit
+from ..telemetry.joint_case_query import WindowLimit
 from ..telemetry.joint_config import compile_joint_config
 from ..telemetry.joint_reader_io import EvidenceReadError
 from ..telemetry.joint_ssh_reader import _peer, _timestamp
@@ -183,9 +184,7 @@ def linked_cases(state, viewer, facts, family, references, cursor, receipt_times
         start, expires = (
             nav.read_private(cursor, binding) if cursor else (Position(), None)
         )
-        query = JointCaseQuery(
-            spec.database_path, spec.scope, spec.limits, spec.catalog_min_seq
-        )
+        query = open_cases(spec)
         items = []
         position, reason = _scan(
             query, assets, viewer, facts, set(family), references, start, until, items

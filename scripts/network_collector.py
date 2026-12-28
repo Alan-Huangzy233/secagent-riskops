@@ -9,31 +9,36 @@ Pending metadata contains no API token or raw journal MESSAGE/MAC. Run with
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import selectors
 import stat
+import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
 import uuid
 
+from app.telemetry import network_failures
 from app.telemetry.network_parse import MAX_REALTIME_US
 from app.telemetry.network_protocol import (
     MAX_BATCH_BYTES, NetworkProtocolError, encode, fingerprint, profile_from_dict,
     validate_ack, validate_batch,
 )
-from network_export import (
-    ExportError, command_chunks, decode, secure_file, wall_deadline,
-)
+from network_export import ExportError, _stop, decode, secure_file, wall_deadline
 from telemetry_collector import CollectorError, DeliveryStats, fsync_directory, post_batch
 
 MAX_SPOOL_BYTES = 16 * 1024 * 1024
 MAX_PENDING_BYTES = MAX_BATCH_BYTES + 4096
 MAX_CONFIG_BYTES = 65536
+KEPT_WORDS = 4096  # The end of what ssh says on the error side; network_failures looks for known words in it.
+REPORT_SECONDS = 3
+# Another run is at work, or the console does not listen.
+NOT_REPORTED = {'collector_locked', 'http_connection_refused', 'http_timeout', 'http_unavailable'}
 _REQUIRED_CONFIG = {'version', 'endpoint', 'state_dir', 'profile', 'ssh_config', 'ssh_host', 'token'}
 _DEFAULTS = {'ssh_timeout_seconds': 10, 'http_timeout_seconds': 10,
              'max_pages_per_run': 5, 'max_seconds_per_run': 20, 'max_spool_bytes': MAX_SPOOL_BYTES}
@@ -109,19 +114,64 @@ def ssh_command(config, timeout):
             '-oStrictHostKeyChecking=yes', '-oClearAllForwardings=yes',
             '-oPermitLocalCommand=no', '-oRequestTTY=no', '-oControlMaster=no',
             '-oControlPath=none', '-oForwardAgent=no', '-oForwardX11=no',
-            '-oConnectTimeout=' + str(max(1, min(10, int(timeout)))), config['ssh_host']]
+            # A second less than the whole answer gets: only then can ssh say that it did not get through.
+            '-oConnectTimeout=' + str(max(1, min(10, int(timeout)) - 1)), config['ssh_host']]
+
+
+def _ask(command, request, deadline, words):
+    """The bounded answer of a source. ssh would stand still if nobody read its error side, so that is read
+    as well. Only its end stays in `words`, and nothing but a known word of it leaves this program."""
+    process, answer = None, bytearray()
+    selector = selectors.DefaultSelector()
+    try:
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   start_new_session=True,
+                                   env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C', 'TZ': 'UTC'})
+        with suppress(BrokenPipeError):  # ssh has ended already; it has said why.
+            process.stdin.write(request)
+            process.stdin.close()
+        selector.register(process.stdout, selectors.EVENT_READ)
+        selector.register(process.stderr, selectors.EVENT_READ)
+        while selector.get_map():
+            ready = selector.select(max(0, deadline - time.monotonic()))
+            if not ready:
+                raise CollectorError('ssh_timeout')
+            for key, _ in ready:
+                chunk = os.read(key.fd, 8192)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                elif key.fileobj is process.stderr:
+                    words[:] = (words + chunk)[-KEPT_WORDS:]
+                else:
+                    answer += chunk
+                    if len(answer) > MAX_BATCH_BYTES + 1:
+                        raise CollectorError('ssh_output_limit')
+        if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+            raise CollectorError('ssh_export_failed')
+        return bytes(answer)
+    except subprocess.TimeoutExpired:
+        raise CollectorError('ssh_timeout') from None
+    except (OSError, subprocess.SubprocessError):
+        raise CollectorError('ssh_export_failed') from None
+    finally:
+        selector.close()
+        if process is not None:
+            with suppress(subprocess.TimeoutExpired):  # It is killed, but a busy host can need more than a second to end it.
+                _stop(process)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                with suppress(BrokenPipeError):
+                    stream.close()
 
 
 def ssh_export(config, cursor, timeout):
     profile = profile_from_dict(config['profile'])
     request = encode({'source_id': profile.source_id, 'cursor': cursor}) + b'\n'
+    words = bytearray()
     try:
-        chunks = command_chunks(ssh_command(config, timeout), deadline=time.monotonic() + timeout,
-                                maximum=MAX_BATCH_BYTES + 1, input_data=request)
-        return b''.join(chunks)
-    except ExportError as exc:
-        mapping = {'subprocess_deadline': 'ssh_timeout', 'subprocess_output_limit': 'ssh_output_limit'}
-        raise CollectorError(mapping.get(str(exc), 'ssh_export_failed')) from None
+        return _ask(ssh_command(config, timeout), request, time.monotonic() + timeout, words)
+    except CollectorError as error:
+        error.detail = network_failures.detail(bytes(words))
+        raise
 
 
 def _secure_directory(directory):
@@ -333,7 +383,7 @@ def run_once(config, fetch=ssh_export, send=post_batch, *, clock=time.monotonic)
     reports = set()
     rejection_codes = set()
     caught_up = False
-    status, code = 'acknowledged', None
+    status, code, detail = 'acknowledged', None, None
     try:
         with collector_lock(directory), wall_deadline(config['max_seconds_per_run'], CollectorError):
             while pages < config['max_pages_per_run']:
@@ -348,7 +398,7 @@ def run_once(config, fetch=ssh_export, send=post_batch, *, clock=time.monotonic)
                     break
                 _remaining(deadline, config['max_seconds_per_run'], clock)
     except CollectorError as exc:
-        status, code, caught_up = 'error', str(exc), False
+        status, code, detail, caught_up = 'error', str(exc), getattr(exc, 'detail', None), False
     except (OSError, NetworkProtocolError):
         status, code, caught_up = 'error', 'local_network_storage_failed', False
     if status == 'acknowledged':
@@ -358,10 +408,18 @@ def run_once(config, fetch=ssh_export, send=post_batch, *, clock=time.monotonic)
             status, code = 'degraded', 'journal_cursor_unavailable'
         elif rejected:
             status, code = 'degraded', 'network_records_rejected'
-    return {'source_id': profile.source_id, 'status': status, 'code': code, 'pages': pages,
+    return {'source_id': profile.source_id, 'status': status, 'code': code, 'detail': detail, 'pages': pages,
             'records': records, 'rejected_records': rejected, 'rejection_codes': sorted(rejection_codes),
             'caught_up': caught_up, 'report_codes': sorted(reports), 'delivery': stats.summary(),
             'duration_ms': round((clock() - started) * 1000)}
+
+
+def report_failure(config, result, post=post_batch):
+    """Tell the console why this source stands still. An older console does not know the request; nothing depends on it."""
+    if result['status'] == 'error' and result['code'] not in NOT_REPORTED:
+        with suppress(CollectorError):
+            post(config['endpoint'].removesuffix('/batches') + '/failures', config['token'],
+                 {'version': 1, **{key: result[key] for key in ('source_id', 'code', 'detail')}}, REPORT_SECONDS)
 
 
 def main():
@@ -370,8 +428,10 @@ def main():
     parser.add_argument('--config', type=Path, default=Path('/etc/secagent-riskops/network-collector.json'))
     args = parser.parse_args()
     try:
-        result = run_once(load_config(args.config))
-        print(json.dumps(result))
+        config = load_config(args.config)
+        result = run_once(config)
+        print(json.dumps(result), flush=True)
+        report_failure(config, result)
         return int(result['status'] != 'acknowledged')
     except (CollectorError, OSError):
         print(json.dumps({'status': 'error', 'code': 'network_collector_configuration_failed'}), file=sys.stderr)

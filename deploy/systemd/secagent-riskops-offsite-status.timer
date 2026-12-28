@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly check of RiskOps recovery packages and off-site copies
+
+[Timer]
+OnBootSec=2min
+OnCalendar=hourly
+
+[Install]
+WantedBy=timers.target

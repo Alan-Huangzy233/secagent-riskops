@@ -46,8 +46,7 @@ typed-claim/dismissal checks. A separate new 36-case
 as the bounded manual-pilot candidate. The [optional console workflow](manual-ai-triage.md)
 now implements bounded SSH summaries, private trusted context, durable jobs,
 total/daily budgets, versioned results and human feedback. It remains disabled
-by default in the repository; the maintained deployment has a bounded manual
-pilot. Broader independent validation and automatic analysis remain pending.
+by default. Broader independent validation and automatic analysis remain pending.
 Historical demo results retain their original attribution.
 
 The offline HTTP parser, three rules and evidence replay are in
@@ -75,7 +74,7 @@ shipped, alongside the bounded [manual AI workflow](manual-ai-triage.md).
 The [online-AI proposal](online-ai-pilot.md) records the rollout constraints;
 automatic calls and broader outgoing fields are not implied by the manual pilot.
 Detection expands in order: **Web → network → Linux host behavior**.
-The network foundation (#120) is now enrolled in the maintained deployment:
+The network foundation (#120) is implemented:
 reviewed passive sources, durable delivery, one inbound TCP rule, retained
 incidents and console notices. Narrow UDP observations and empty heartbeats
 have explicit coverage limits. Repository defaults remain off. Sustained

@@ -1,18 +1,21 @@
 """Network analysis lifecycle, auth isolation and idempotent console imports."""
 from copy import deepcopy
+import json
 import time
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 import pytest
 
-from app.telemetry import network_incidents as analysis
+from app.telemetry import capacity, network_incidents as analysis, network_trim, network_worker
 from app.telemetry import notifications
 from app.telemetry.network_store import NetworkStore
 from app.telemetry.network_worker import NetworkWorker, publish, source_health
 from app.telemetry.store import TelemetryStore
+from test_dashboard_control import run_dashboard
 from test_network_api import (app, config as config, password_hash as password_hash,
                               payload, post, profile, read, NET_TOKEN)
+from test_network_dashboard import FIXTURE
 
 
 def batch(start=0, end=10, *, before=None):
@@ -140,6 +143,58 @@ def test_worker_notify_off_still_analyzes_and_close_is_safe(stores):
     with console._connection() as db:
         assert notifications._get(db, 'network-import:anything') is None
     worker.close()
+
+
+@pytest.mark.parametrize('module,name', [
+    (network_worker, 'capacity_health'), (capacity, 'sample'), (network_trim, 'trim'),
+    (network_worker, 'publish'), (network_worker, 'source_health'), (analysis, 'process')])
+def test_console_calls_detection_unavailable_only_when_it_failed_itself(stores, monkeypatch, caplog, module, name):
+    store, console = stores
+
+    def broken(*_args, **_options):
+        raise RuntimeError('synthetic')
+    monkeypatch.setattr(module, name, broken)
+    worker = NetworkWorker(store, console)
+    monkeypatch.setattr(worker.stop, 'wait', lambda _delay: worker.stop.set())   # One round of the thread.
+    worker._run()
+    status = store.analysis_status()
+    failed = module is analysis
+    assert (status['last_run'] is None) == failed and status['last_error'].endswith('暂时失败，将自动重试')
+    step = {'capacity_health': 'capacity_notice', 'sample': 'capacity_sample', 'trim': 'trim', 'process': 'detection'}
+    assert [record.getMessage() for record in caplog.records if record.name == network_worker.__name__] == [
+        f"network_worker step={step.get(name, 'notices')} error=RuntimeError sqlite=None"]
+    shown = ('检测暂不可用：' if failed else '') + status['last_error']
+    run_dashboard(FIXTURE + rf"""
+networkFixture.analysis.last_error={json.dumps(status['last_error'])};await loadNetwork();
+assert.deepEqual($('network-health').textContent.split('\n').filter(line=>line.includes('失败')).join(),{json.dumps(shown)});
+""")
+    console.run_notifications([], now=time.time())
+    for kind in ('network_collection', 'network_incident'):
+        assert console.list_notifications(kind=kind)['total'] == 0
+
+
+def test_the_journal_names_the_reason_of_a_failure_once_an_hour(stores, monkeypatch, caplog):
+    store, console = stores
+    worker, clock = NetworkWorker(store, console), [50.]   # Also right after the machine has started.
+    monkeypatch.setattr(network_worker, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def broken(*_args):
+        with store.connection() as db:
+            db.execute('SELECT private_value FROM private_name')
+    monkeypatch.setattr(network_trim, 'trim', broken)
+
+    def lines(now):
+        assert worker.tick(now=now)['caught_up']
+        return [record.getMessage() for record in caplog.records if record.name == network_worker.__name__]
+    trim = 'network_worker step=trim error=network_storage_unavailable sqlite=SQLITE_ERROR'
+    assert lines(1000) == [trim]
+    clock[0] += 3599
+    assert lines(1005) == [trim]
+    monkeypatch.setattr(network_worker, 'source_health', broken)
+    notices = 'network_worker step=notices error=network_storage_unavailable sqlite=SQLITE_ERROR'
+    assert lines(1010) == [trim, notices], 'the same failure of another step is written at once'
+    clock[0] += 1
+    assert lines(1015) == [trim, notices, trim]
 
 
 def test_operator_only_network_case_and_evidence_routes(config):

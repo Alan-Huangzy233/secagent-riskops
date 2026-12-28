@@ -144,6 +144,10 @@ def _buckets(monotonic_us):
     return sorted(result)
 
 
+def _span(hour):
+    return max(0, hour - WINDOW_US), min(MAX_TIME_US, hour + HOUR_US + WINDOW_US)
+
+
 def _dirty(db, key, now):
     db.execute("INSERT INTO network_windows VALUES(?,?,?,?,?,?,1,'[]',?) "
                "ON CONFLICT(source_id,boot_id,source_profile_revision,src_ip,dst_ip,monotonic_hour_us) "
@@ -151,9 +155,15 @@ def _dirty(db, key, now):
 
 
 def _loss(db, row, reason, now):
-    db.execute("INSERT OR IGNORE INTO network_analysis_losses VALUES(?,?,?,?,?)",
-               (row["source_id"], row["event_id"], row["boot_id"],
-                row["journal_monotonic_us"], reason))
+    # analyze_window only asks which reasons its hour has. A further row changes
+    # no answer once every hour that would see it already has the reason.
+    if not all(db.execute("SELECT 1 FROM network_analysis_losses WHERE source_id=? AND boot_id=? "
+                          "AND monotonic_us>=? AND monotonic_us<=? AND reason=? LIMIT 1",
+                          (row["source_id"], row["boot_id"], *_span(bucket), reason)).fetchone()
+               for bucket in _buckets(row["journal_monotonic_us"])):
+        db.execute("INSERT OR IGNORE INTO network_analysis_losses VALUES(?,?,?,?,?)",
+                   (row["source_id"], row["event_id"], row["boot_id"],
+                    row["journal_monotonic_us"], reason))
     # No peer/profile is known once raw context expires before intake. The
     # conservative uncertainty is restricted to this source/boot/time window.
     # A settled window already carrying this loss reason cannot change again
@@ -331,7 +341,7 @@ def _event_json(event):
 def analyze_window(db, row, now):
     key = tuple(row[name] for name in KEY_COLUMNS)
     hour = key[-1]
-    start, end = max(0, hour - WINDOW_US), min(MAX_TIME_US, hour + HOUR_US + WINDOW_US)
+    start, end = _span(hour)
     coverage = {"observations_are_lower_bounds", "apparent_source_not_identity",
                 "monotonic_hour_review_bucket"}
     losses = db.execute("SELECT DISTINCT reason FROM network_analysis_losses "

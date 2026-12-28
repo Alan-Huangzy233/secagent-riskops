@@ -61,7 +61,7 @@ def test_disabled_does_not_create_joint_store_or_call_query(setup, monkeypatch):
     config, derived, _, _ = setup
     config = config.model_copy(update={'joint_cases': None})
     before = store_digest(derived.path)
-    monkeypatch.setattr('app.telemetry.joint_api.open_query',
+    monkeypatch.setattr('app.telemetry.joint_api.open_cases',
                         lambda *a, **kw: pytest.fail('disabled route opened a derived database'))
     with TestClient(app(config)) as client:
         assert get(client, 'status').json() == {'enabled': False}
@@ -177,7 +177,7 @@ def test_refresh_metadata_failure_does_not_hide_saved_cases_or_write_files(setup
         content = metadata.read_bytes() if metadata.exists() else None
         def forbidden(*a, **kw):
             pytest.fail('status read tried to start or mutate an update')
-        monkeypatch.setattr('app.telemetry.joint_refresh.tick', forbidden)
+        monkeypatch.setattr('app.telemetry.joint_book.tick', forbidden)
         monkeypatch.setattr('app.telemetry.joint_refresh_state.save_state', forbidden)
         monkeypatch.setattr('app.telemetry.joint_refresh_state.writer_lock', forbidden)
         response = get(client, 'status')
@@ -194,24 +194,25 @@ def test_refresh_metadata_failure_does_not_hide_saved_cases_or_write_files(setup
         assert str(Path(derived.path).parent) not in response.text
 
 
-def test_status_reads_worker_checkpoint_without_refreshing_again(setup, monkeypatch):
+def test_status_reads_the_book_without_refreshing_again(setup, monkeypatch):
+    from app.telemetry.joint_book import book_path
     from app.telemetry.joint_cli import run
     from app.telemetry.joint_config import JointRefreshConfig, compile_joint_config
-    from app.telemetry.joint_refresh_state import reserved_paths
-    config, derived, _, _ = setup
+    config, derived, _, case_id = setup
     config = config.model_copy(update={'joint_cases': config.joint_cases.model_copy(update={
         'refresh': JointRefreshConfig(enabled=True)})})
-    assert run(config, 'tick')['last_success_at'] is None
-    finished = run(config, 'tick')
-    assert finished['last_success_at'] is not None and not finished['stale']
-    _, metadata = reserved_paths(compile_joint_config(config))
-    content = metadata.read_bytes()
     before = store_digest(derived.path)
+    finished = run(config, 'tick')
+    assert (finished['state'], finished['stale'], finished['cases'], finished['versions']) == ('waiting', False, 1, 1)
+    book = book_path(compile_joint_config(config))
+    content = store_digest(book)
     with TestClient(app(config)) as client:
-        monkeypatch.setattr('app.telemetry.joint_refresh.tick',
+        monkeypatch.setattr('app.telemetry.joint_book.tick',
                             lambda *a, **kw: pytest.fail('GET started another worker'))
         for _ in range(2):
-            response = get(client, 'status')
-            assert response.json()['refresh']['last_success_at'] == finished['last_success_at']
-            assert response.json()['refresh']['state'] == 'waiting'
-        assert metadata.read_bytes() == content and store_digest(derived.path) == before
+            status = get(client, 'status').json()
+            assert status['refresh']['state'] == 'waiting' and not status['refresh']['stale']
+            assert status['left_out'] == [] and status['unreadable'] == []
+        assert [row['case_id'] for row in get(client, 'cases').json()['items']] == [case_id]
+        assert get(client, 'cases/'+case_id, revision=1).json()['current']['refresh_state'] == 'fresh'
+    assert store_digest(book) == content and store_digest(derived.path) == before

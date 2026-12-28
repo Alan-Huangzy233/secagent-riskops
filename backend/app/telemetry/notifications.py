@@ -6,11 +6,14 @@ together. A failed attempt is retried, including after a service restart.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import errno
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import threading
 import time
 
@@ -35,6 +38,17 @@ CREATE INDEX IF NOT EXISTS notification_unread ON notification_inbox(id DESC) WH
 CREATE TABLE IF NOT EXISTS notification_meta (name TEXT PRIMARY KEY,value TEXT NOT NULL);
 """
 COOLDOWN_SECONDS = 3600
+REMINDER_SECONDS = 86400
+SMALL_FILE_BYTES = 16 * 1024
+OFFSITE_STATUS = Path("/var/lib/secagent-riskops-status/recovery.json")
+OFFSITE_FIELDS = {"format", "checked_at", "newest_package_at", "newest_captured_bytes", "newest_stored_bytes",
+                  "newest_confirmed_at", "packages", "unreadable"}
+SPACE_WAIT_SECONDS = 6 * 3600  # The nightly jobs need a lot of space for a while and give it back.
+JOINT_WAIT_SECONDS = 12 * 3600  # The nightly jobs stop the joint cases while they run.
+RECORD_WAIT_SECONDS = 70 * 60  # The timer renews an old record two minutes after boot or on the next full hour.
+QUIET_SECONDS = 6 * 3600  # The log of a server on the Internet hardly ever pauses for so long by itself.
+CALM_SECONDS = 3600  # Silence says nothing until a server, and the hub that asks it, have worked for so long.
+PACKAGE_RESERVE_BYTES = int(1.2 * 1024 ** 3)
 SCAN_LIMIT = 200
 DELIVERY_LIMIT = 50
 
@@ -53,11 +67,14 @@ def _set(db, key, value):
                (key, _json(value)))
 
 
-def enqueue(db, topic, kind, payload, now, *, priority=0, object_id=None, cooldown=COOLDOWN_SECONDS):
+def enqueue(db, topic, kind, payload, now, *, priority=0, object_id=None, cooldown=COOLDOWN_SECONDS, repeat=None):
     encoded = _json(payload)
     old = db.execute("SELECT * FROM notification_outbox WHERE topic=?", (topic,)).fetchone()
     if old and old["payload_json"] == encoded and old["state"] != "cancelled":
-        return False
+        # A pending notice is still on its way; only a delivered one can be due again.
+        # abs(): a delivery far ahead of now was dated by a wrong clock.
+        if repeat is None or old["state"] != "delivered" or abs(now - old["last_delivered_at"]) < repeat:
+            return False
     due, attempts = now, 0
     if old:
         if old["state"] == "pending":
@@ -95,18 +112,82 @@ def incident(db, incident_id, now):
             object_id=incident_id)
 
 
-def _condition(db, topic, kind, problem, payload, now):
+def last_payload(db, topic):
+    """What the latest notice says, whether it has been delivered or not."""
+    row = db.execute("SELECT payload_json FROM notification_outbox WHERE topic=?", (topic,)).fetchone()
+    return json.loads(row["payload_json"]) if row else {}
+
+
+def _since(db, topic, now):
+    """When an active problem began. Releases before the reminders did not record it in the
+    notice, so look for the first notice after the last recovery."""
+    since = last_payload(db, topic).get("since")
+    if since is not None:
+        return since
+    since = now
+    for row in db.execute("""SELECT payload_json,delivered_at FROM notification_inbox
+            WHERE topic=? ORDER BY revision DESC""", (topic,)):
+        payload = json.loads(row["payload_json"])
+        if not payload.get("active"):
+            break
+        since = payload.get("since", row["delivered_at"])
+    return since
+
+
+def _condition(db, topic, kind, problem, payload, now, *, seen=None, wait=0):
+    """Report a change, repeat a lasting problem daily, and return when that problem began.
+
+    A problem first ``seen`` less than ``wait`` seconds ago changes nothing yet. Nothing in
+    ``payload`` may change while the problem lasts: every change is a new notice.
+    """
     previous = _get(db, "condition:" + topic, False)
+    seen = now if seen is None else seen
+    since = _since(db, topic, now) if previous else seen
+    if problem and now - seen < wait:
+        return since if previous else None
     if problem or previous:
-        enqueue(db, topic, kind, {**payload, "active": problem}, now,
-                priority=2 if problem else 0, cooldown=COOLDOWN_SECONDS if problem else 0)
+        enqueue(db, topic, kind, {**payload, "active": problem, "since": since}, now,
+                priority=2 if problem else 0, cooldown=COOLDOWN_SECONDS if problem else 0, repeat=REMINDER_SECONDS)
     _set(db, "condition:" + topic, problem)
+    return since if problem else None
+
+
+def _looking_since(db, now):
+    """When the present looks at the servers began. A pause of more than an hour is a standstill of this hub."""
+    return now if abs(now - _get(db, "last_run", 0)) > CALM_SECONDS else _get(db, "looking_since", 0)
+
+
+def is_quiet(db, topic, newest, codes, now):
+    """Whether a server that answers has sent no new line for too long. Its log can end without any error.
+
+    ``newest`` is the time of its last line, or of the first contact if there is none, and ``codes`` are its other
+    problems. No line could come during one of those, or while this hub stood still, so silence only counts an hour
+    after the end. Once reported, it lasts until there is a new line, whatever else fails meanwhile.
+    """
+    if now - newest <= QUIET_SECONDS:
+        return False
+    row = db.execute("SELECT payload_json,updated_at FROM notification_outbox WHERE topic=?", (topic,)).fetchone()
+    before = json.loads(row["payload_json"]) if row else {}
+    if before.get("active"):
+        return "no_recent_records" in before.get("conditions", ())
+    ends = _looking_since(db, now), row["updated_at"] if row else 0
+    # abs(): another worker can be a moment ahead. An end far in the future was dated by a wrong clock.
+    return not codes and all(abs(now - end) > CALM_SECONDS for end in ends)
+
+
+def quiet_since(store, config, topics):
+    """Since when servers have been silent, for the pages: they say what the notices of these topics say."""
+    if not config.notifications_enabled:
+        return {}
+    with store._connection() as db:
+        notices = {topic: last_payload(db, topic) for topic in topics}
+    return {topic: notice["since"] for topic, notice in notices.items() if "no_recent_records" in notice.get("conditions", ())}
 
 
 def _sources(db, sources, heartbeat_timeout, now):
     for source in sources:
-        row = db.execute("SELECT last_seen FROM sources WHERE source_id=?", (source,)).fetchone()
-        last = datetime.fromisoformat(row[0].replace("Z", "+00:00")).timestamp() if row else None
+        row = db.execute("SELECT last_seen,coalesce(last_event_at,first_seen) FROM sources WHERE source_id=?", (source,)).fetchone()
+        last, newest = (datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp() for at in row) if row else (None, None)
         codes = [r[0] for r in db.execute("""SELECT kind FROM collection_issues
             WHERE source_id=? AND ended_at IS NULL AND kind='source_error' ORDER BY kind""", (source,))]
         if last is None:
@@ -117,8 +198,12 @@ def _sources(db, sources, heartbeat_timeout, now):
             WHERE source_id=? AND kind='catching_up' AND ended_at IS NULL LIMIT 1""", (source,)).fetchone()
         if behind and behind[0] and now - datetime.fromisoformat(behind[0].replace("Z", "+00:00")).timestamp() > heartbeat_timeout:
             codes.append("catching_up")
-        _condition(db, "source:" + source, "collection", bool(codes),
-                   {"title": "采集异常" if codes else "采集已恢复", "source_id": source, "conditions": codes}, now)
+        topic = "source:" + source
+        if row and is_quiet(db, topic, newest, codes, now):
+            codes.insert(0, "no_recent_records")
+        _condition(db, topic, "collection", bool(codes),
+                   {"title": "采集异常" if codes else "采集已恢复", "source_id": source, "conditions": codes}, now,
+                   seen=newest if codes == ["no_recent_records"] else None)
     cursor = _get(db, "gap_cursor", 0)
     rows = db.execute("""SELECT issue_id,source_id,kind,started_at,ended_at FROM collection_issues
         WHERE issue_id>? AND category='gap' AND kind!='coverage_start'
@@ -132,33 +217,146 @@ def _sources(db, sources, heartbeat_timeout, now):
         _set(db, "gap_cursor", rows[-1]["issue_id"])
 
 
-def monitor_health(database, backup_directories, now, *, disk_usage=shutil.disk_usage):
-    """Only metadata is read. Snapshot names follow backup_telemetry.py's atomic publication."""
-    checks = []
+def _read_json(path):
+    """Parse a small regular file. ValueError: it is something else. OSError: it could not be read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno != errno.ELOOP:
+            raise
+        raise ValueError("symbolic link") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a regular file")
+        raw = os.read(fd, SMALL_FILE_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > SMALL_FILE_BYTES:
+        raise ValueError("file too large")
+    return json.loads(raw)
+
+
+def _finished(snapshot):
+    """A plain snapshot is published whole; an archive needs the manifest that is published after it."""
+    try:
+        info = snapshot.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+            return False
+        if snapshot.suffix != ".zst":
+            return True
+        manifest = _read_json(snapshot.with_name(snapshot.name + ".manifest.json"))
+    except (FileNotFoundError, ValueError, RecursionError):
+        return False
+    return (isinstance(manifest, dict) and manifest.get("format") == "riskops-local-sqlite-zstd-v1"
+            and manifest.get("original_name") == snapshot.stem
+            and type(manifest.get("size")) is int and manifest["size"] > 0
+            and all(isinstance(manifest.get(name), str) and re.fullmatch("[0-9a-f]{64}", manifest[name])
+                    for name in ("sha256", "archive_sha256")))
+
+
+def _newest_backup(directory, now):
+    """Time of the newest finished snapshot, or None. Only metadata and manifests are read.
+
+    The daily job writes a plain snapshot, compresses it and removes it. Next to archives a
+    plain file is therefore unfinished work or the remains of a failed run, never a backup.
+    """
+    plain, archives = [], []
+    for count, path in enumerate(Path(directory).iterdir()):
+        if count >= 10000:
+            raise OSError("directory scan limit")
+        if re.fullmatch(r"live-\d{8}T\d{12}\.sqlite(\.zst)?", path.name):
+            (archives if path.suffix == ".zst" else plain).append(path)
+    for path in sorted(archives or plain, reverse=True):
+        stamp = datetime.strptime(path.name[5:26], "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc).timestamp()
+        if stamp <= now + 300 and _finished(path):
+            return stamp
+    return None
+
+
+def _offsite_status(path, now):
+    """The record of scripts/offsite_status.py. The account that writes it also serves the
+    backup node, so nothing in it is trusted."""
+    status = _read_json(path)
+    if (not isinstance(status, dict) or set(status) != OFFSITE_FIELDS
+            or status["format"] != "riskops-offsite-status-v1"):
+        raise ValueError("unexpected fields")
+    numbers = [status[name] for name in ("checked_at", "packages", "unreadable")]
+    package = [status[name] for name in ("newest_package_at", "newest_captured_bytes", "newest_stored_bytes")]
+    if package != [None] * 3:
+        numbers += package
+    if status["newest_confirmed_at"] is not None:
+        numbers.append(status["newest_confirmed_at"])
+    if any(type(value) is not int or value < 0 for value in numbers):
+        raise ValueError("unexpected values")
+    if max(status["checked_at"], status["newest_package_at"] or 0, status["newest_confirmed_at"] or 0) > now + 300:
+        raise ValueError("time in the future")
+    return status
+
+
+def _age_check(checked, label, hours, newest, now):
+    stale = newest is None or now - newest > hours * 3600
+    return {**checked, "status": "stale" if stale else "ok", "newest": newest,
+            "title": f"{label}缺失或超过 {hours} 小时" if stale else f"{label}已恢复正常"}
+
+
+def _space_check(key, low, problem, recovered, *, wait=SPACE_WAIT_SECONDS):
+    return {"key": key, "status": "low" if low else "ok", "title": problem if low else recovered, "wait": wait}
+
+
+def _offsite_checks(path, free, now):
+    try:
+        status = _offsite_status(path, now)
+    except FileNotFoundError:
+        return []  # The units are not installed. That is a choice, not a fault.
+    except (OSError, ValueError, RecursionError):
+        status = None
+    if status is None or now - status["checked_at"] > 3 * 3600:
+        wait = {} if status is None else {"wait": RECORD_WAIT_SECONDS}
+        return [{"key": "recovery-package", "status": "unknown", "title": "无法核实加密恢复包", **wait},
+                {"key": "offsite", "status": "unknown", "title": "无法核实异地副本", **wait}]
+    checks = [_age_check({"key": "recovery-package"}, "加密恢复包", 36, status["newest_package_at"], now),
+              _age_check({"key": "offsite"}, "异地副本", 72, status["newest_confirmed_at"], now)]
+    if free is not None and status["newest_package_at"] is not None:
+        needed = status["newest_captured_bytes"] + status["newest_stored_bytes"] + PACKAGE_RESERVE_BYTES
+        checks.append(_space_check("package-room", free < needed,
+                                   "下一份加密恢复包可能因空间不足而失败", "生成加密恢复包的空间已恢复"))
+    return checks
+
+
+def monitor_health(database, backup_directories, now, *, disk_usage=shutil.disk_usage, offsite_status=OFFSITE_STATUS):
+    """Check free space, the local backups and the recovery packages. Snapshots are never opened.
+
+    ``wait`` in a check is how long its problem has to last before it counts.
+    """
+    checks, free = [], None
     try:
         usage = disk_usage(Path(database).parent)
-        low = usage.free < max(1024 ** 3, usage.total * .1)
-        checks.append({"key": "capacity", "status": "low" if low else "ok",
-                       "title": "磁盘可用空间不足" if low else "磁盘空间已恢复"})
+        free = usage.free
+        checks.append(_space_check("capacity", free < max(1024 ** 3, usage.total * .1), "磁盘可用空间不足",
+                                   "磁盘空间已恢复", wait=0 if free < 1024 ** 3 else SPACE_WAIT_SECONDS))
     except OSError:
         checks.append({"key": "capacity", "status": "unknown", "title": "无法核实磁盘容量"})
     for index, directory in enumerate(backup_directories, 1):
-        key = f"backup-{index}"
+        checked = {"key": f"backup-{index}", "directory": str(directory)}
         try:
-            latest = None
-            for count, path in enumerate(Path(directory).iterdir()):
-                if count >= 10000:
-                    raise OSError("directory scan limit")
-                if not re.fullmatch(r"live-\d{8}T\d{12}\.sqlite", path.name) or path.is_symlink() or not path.is_file():
-                    continue
-                stamp = datetime.strptime(path.stem[5:], "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc).timestamp()
-                if stamp <= now + 300 and path.stat().st_size > 0:
-                    latest = max(latest or stamp, stamp)
-            stale = latest is None or now - latest > 36 * 3600
-            checks.append({"key": key, "status": "stale" if stale else "ok",
-                           "title": "本机备份缺失或超过 36 小时" if stale else "本机备份已恢复"})
+            checks.append(_age_check(checked, "本机备份", 36, _newest_backup(directory, now), now))
         except (OSError, ValueError):
-            checks.append({"key": key, "status": "unknown", "title": "无法核实本机备份"})
+            checks.append({**checked, "status": "unknown", "title": "无法核实本机备份"})
+    return checks + _offsite_checks(offsite_status, free, now)
+
+
+def _joint_checks(config, now):
+    """A job that stands still has to report itself: nobody should have to open its page for that."""
+    from .joint_book import health
+    found = health(config, now)
+    if found is None:
+        return []  # There is no automatic update.
+    late, used = found
+    checks = [{"key": "joint-cases", "status": "late" if late else "ok", "wait": JOINT_WAIT_SECONDS,
+               "title": "联合案件超过 12 小时没有完成核对，请告知维护人员" if late else "联合案件已恢复核对"}]
+    if used is not None:  # A book that cannot be read says nothing about its room, also not that there is enough again.
+        checks.append(_space_check("joint-room", used >= .8, "联合案件簿已用八成空间，请告知维护人员",
+                                   "联合案件簿空间已恢复", wait=0))
     return checks
 
 
@@ -243,10 +441,21 @@ def tick(db, sources, heartbeat_timeout, now, *, health=(), deliver=deliver_cons
     for row in rows:
         incident(db, row[0], now)
     _set(db, "incident_cursor", rows[-1][0] if len(rows) == SCAN_LIMIT else "")
+    _set(db, "looking_since", _looking_since(db, now))
     _sources(db, sources, heartbeat_timeout, now)
+    # Kept in this value because an older release overwrites it: no waiting time outlives a rollback.
+    waiting = {check["key"]: check.get("waiting_since") for check in _get(db, "health", [])}
+    current = []
     for check in health:
-        _condition(db, "health:" + check["key"], "health", check["status"] != "ok", check, now)
-    _set(db, "health", list(health))
+        check, problem = dict(check), check["status"] != "ok"
+        wait = check.pop("wait", 0)
+        seen = min(waiting.get(check["key"]) or now, now)
+        since = _condition(db, "health:" + check["key"], "health", problem, check, now, seen=seen, wait=wait)
+        current.append({**check, "since": since, "waiting_since": seen if problem and wait else None})
+    _set(db, "health", current)
+    # No notice is put off by more than an hour. A much later time was set by a wrong clock.
+    db.execute("UPDATE notification_outbox SET due_at=? WHERE state='pending' AND due_at>?",
+               (now, now + 2 * COOLDOWN_SECONDS))
     sent = failed = 0
     due = db.execute("""SELECT * FROM notification_outbox WHERE state='pending' AND due_at<=?
         ORDER BY due_at,topic LIMIT ?""", (now, DELIVERY_LIMIT)).fetchall()
@@ -320,7 +529,8 @@ class NotificationWorker:
             delay = self.interval
             try:
                 now = time.time()
-                health = monitor_health(self.store.path, self.config.notification_backup_directories, now)
+                health = (monitor_health(self.store.path, self.config.notification_backup_directories, now)
+                          + _joint_checks(self.config, now))
                 result = self.store.run_notifications([s.id for s in self.config.sources], self.config.heartbeat_timeout_seconds,
                                                       now=now, health=health)
                 if result["briefing_pending"]:

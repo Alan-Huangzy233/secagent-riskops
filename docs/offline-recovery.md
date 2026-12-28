@@ -12,6 +12,7 @@
 | 网络存储 | application_id 0x4E455431、user_version 2、network_meta 的 schema_version 2、生产者标识、检查点、通知版本与控制台导入位置一致。固定两边 WAL 读快照前持有全部本地采集锁。释放写锁后开始备份，完成网络库复制就释放其读事务。 |
 | HTTP | 使用单独的 HTTP 恢复组、采集世代、控制台和 HTTP 通知检查点，不能与网络恢复组合并成一个原子组。已有独立 HTTP 组测试。若同一控制台连续参与两组，须停写或核对两个时间点之间的增量，不能从两包任取一个控制台快照。 |
 | 联合案件 | 专用 v2 快照与清单成对保管。核对 producer、资产映射、scope、limits、目录起点、版本、摘要和世代。restore_store 产生新查询世代，先进入待复核，再用恢复后的原库执行发现和刷新，确认内容摘要。两来源不是同一跨库事务。 |
+| 联合案件簿 | 网络库所在目录中若有 `joint-book.sqlite`，恢复包会自动附带为组件 `joint-book`，无需写入配置。与同一包的网络库和登录库一起放回，属主为服务账户，权限 0600，不需要任何命令；下一轮核对会对照两来源并重读有变化的案件。步骤见 [The book of the joint cases](#the-book-of-the-joint-cases)。 |
 | AI 队列与共享账本 | SSH 队列为费用所有者，联合共享队列标识 joint-shared-budget-v1。核对 ai_meta、ai_jobs、ai_attempts、ai_calls、ai_audit。所有者绑定包含路径、设备、inode、别名摘要、上限与周期版本，终身为 1、按月为 2。仅复制文件不会继承原身份。 |
 | 审计 | 核对事件数量、尾摘要及完整前缀，再独立运行 first_break。AI 审计是有序行，另查连续序号与事务持久性，不将其宣称为独立签名链。保留人工状态变化和原审核人。 |
 
@@ -48,3 +49,100 @@ python -m pytest -q backend/tests/test_recovery_exercise.py backend/tests/test_n
 | 故障 | 写入中断回滚，竞争写锁被拒绝，截断快照、异代通知组及账本副本均拒绝。原所有者仍在的分支恢复已付费回执，不重发未知任务 |
 
 本演练直接测试备份库、真实 SQLite 和恢复机制，加密包与 HTTP 由专项测试覆盖。远端保管确认、整机重建、实机恢复耗时、密钥轮换和真实账户对账均待授权。
+
+## The book of the joint cases
+
+A package with a `network_recovery` group takes [the book](joint-refresh.md#the-book) along
+if `joint-book.sqlite` lies in the folder of the network database. It is the component
+`joint-book` in `manifest.json`, and the configuration of the package needs no entry for it. It
+is copied last, after the network and the login database. The refresh job does not write
+meanwhile, because the package job holds the maintenance lock. Without a book nothing changes.
+The earlier store of the joint cases is in the package only if the configuration names it.
+
+To put the book back:
+
+1. Stop the API and the refresh timer, and wait until the refresh service has ended.
+2. Move the present `joint-book.sqlite` away together with its `-wal` and `-shm` files. Another
+   main file beside an old `-wal` file would be damaged.
+3. Put the file of the package in its place, owned by the service account and with mode 0600.
+   If the network and login databases are put back as well, take all three from the same
+   package.
+4. Start the API and the timer again. No other command is needed. The next runs compare the
+   book with both sources and read again what differs. Cases whose network record is missing
+   keep their versions.
+
+If the structure of the book is damaged, the build fails, as with any database, and the message
+names it. Put back the book of the last good package. If there is none, move the damaged files
+away: the next run begins a new book from the earlier store, and only the versions in between
+are gone.
+
+The build does not notice a wrong byte inside a saved text. Such a text is never shown: whoever
+opens this version in the console gets the error `joint_store_corrupt`, and all other versions
+stay readable. An older package can still have the good text.
+
+## Prune before the build
+
+The recovery package service prunes only after a successful build. While the backup node
+is away, unconfirmed packages pile up. Once a build fails for lack of space, that prune
+never runs again, so every later build fails too, even after the node has fetched and
+confirmed everything.
+
+The optional drop-in `deploy/systemd/recovery-package-prune-first.conf.example` runs the
+same prune, with the same lock and options, before the build as well. It still removes
+only confirmed packages and always keeps the newest two. If it fails, the build starts
+anyway.
+
+1. Compare it with the installed unit (`systemctl cat
+   secagent-riskops-recovery-package.service`). If another drop-in runs
+   `recovery_package.py` from another directory than `current`, put that path, and any stricter
+   prune options, into this file too. Otherwise a different version deletes the packages.
+2. Install it as `10-prune-first.conf` in
+   `/etc/systemd/system/secagent-riskops-recovery-package.service.d/`. Added
+   `ExecStartPre=` lines run in the order of the file names, and the prune has to come
+   before any other step that needs space.
+3. Run `systemd-analyze verify` on the unit, then `systemctl daemon-reload`.
+
+It cannot make room while nothing is confirmed. The console reports that case; see
+[off-site copies](console-notifications.md#off-site-copies).
+
+A build that is killed leaves its hidden folder `.incoming-rp-…` in the store. That folder
+holds a whole capture, and no later build can use it. `prune` deletes such a folder once
+nothing has changed in it for six hours, and lists it in its report under `leftovers`. Without
+the drop-in above this happens only after the next successful build, and that build may fail for
+lack of just this room.
+
+## Download on the backup node
+
+`scripts/pull_recovery_packages.py` is a single file that needs Python 3.8 or later and ssh.
+The node runs it once a day, after the control node has built its package:
+
+```sh
+cd <directory> && python3 pull_recovery_packages.py --target <ssh-destination> --destination .
+```
+
+- A package is fetched in parts of 16 MiB over up to eight connections (`--connections`).
+  On a line that loses packets every single connection is slow, so several carry far more.
+  One connection goes ahead, and the others follow when data flows.
+- What has arrived stays in `.rp-….parts`, and the progress beside it in `.rp-….parts.json`.
+  After a broken line, a stopped run or a restart of the node the download goes on from
+  there. Both disappear when the package is complete. To begin a package again, delete both.
+- While nothing arrives, the run keeps trying for 23 hours (`--patience`, in minutes) with
+  pauses of up to five minutes. A refused key or a changed host key ends it at once, because
+  repeated attempts could get the node banned.
+- Only one run works in a directory. A second one ends with `another run is still at work
+  here`. The first one asks for the list again when it is done, so it misses nothing.
+- The complete file is read back from the disk and compared with its SHA-256 before the
+  package is published and confirmed. If they differ, all of it is thrown away, and the next
+  run begins again.
+- A package that cannot be verified is reported, and the next one is tried. The exit code is
+  1 when anything has failed. The report goes to standard output, the progress to standard
+  error. The last line of the progress says in words how the run has ended.
+
+The control node must understand requests for a part (`fetch <backup-id> <file> <offset>
+<length>`, see `scripts/backup_export.py`). An older one is asked for the whole file over a
+single connection, as earlier versions of this program did. What arrived in that way is not
+lost either once the control node has been updated.
+
+The program never deletes a package, so the node needs a rule of its own for old ones. That
+rule must leave every package in place that the control node still offers (its two newest,
+and all that are not confirmed): a copy that is gone is fetched again.

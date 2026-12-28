@@ -1,7 +1,7 @@
 """Isolated durable network observations and immutable delivery receipts.
 
-This foundation has bounded fail-stop capacity. Event retention never deletes
-identities or batch receipts; safely compacting those is a later protocol change.
+This foundation has bounded fail-stop capacity. Identities and batch receipts
+outlive their events by one day; only network_trim removes them.
 """
 from __future__ import annotations
 
@@ -422,7 +422,9 @@ class NetworkStore:
         counts = self._counts(db)
         disk = self._disk_usage()
         page_size = db.execute("PRAGMA page_size").fetchone()[0]
-        page_count = db.execute("PRAGMA page_count").fetchone()[0]
+        # The file never shrinks, but SQLite fills its free pages before it grows.
+        page_count = (db.execute("PRAGMA page_count").fetchone()[0]
+                      - db.execute("PRAGMA freelist_count").fetchone()[0])
         page_limit = max(1, (self.max_storage_bytes // 3 - 65536) // page_size)
         exhausted = []
         for name, maximum in (("events", self.max_events), ("receipts", self.max_receipts), ("batches", self.max_batches)):
@@ -485,9 +487,13 @@ class NetworkStore:
 
     def sources(self):
         with self.connection() as db:
+            # A line dated ahead (more than five minutes after the upload) must not hide that a source went quiet.
             return [{**{key: row[key] for key in row.keys() if key != "last_report_json"},
                      "last_report": json.loads(row["last_report_json"])}
-                    for row in db.execute("SELECT * FROM network_sources ORDER BY source_id")]
+                    for row in db.execute("SELECT s.*,(SELECT MAX(journal_realtime_us) FROM network_events e "
+                        "WHERE e.source_id=s.source_id AND e.journal_realtime_us<=s.received_at_us+300000000 "
+                        "AND e.journal_realtime_us<=e.received_at_us+300000000) "
+                        "AS last_event_at_us FROM network_sources s ORDER BY source_id")]
 
     def status(self):
         try:
@@ -498,7 +504,7 @@ class NetworkStore:
             db.execute("BEGIN")
             quota = self._quota(db)
             return {"schema_version": SCHEMA_VERSION, "retention_days": self.retention_days,
-                    "receipt_retention": "until_capacity_stop", **quota,
+                    "receipt_retention": "one_day_after_events", **quota,
                     "empty_heartbeat_batches": network_totals.empty_heartbeats(db), "disk_free_bytes": free,
                     **self._retention_state(db, retained=quota["counts"]["events"])}
 

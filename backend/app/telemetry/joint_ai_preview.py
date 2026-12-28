@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .ai_summary import Aliases
 from .joint_ai_summary import SnapshotContext, build
-from .joint_case_query import open_query
+from .joint_book import open_cases
 from .joint_refresh_state import read_refresh_status, stamp, timestamp, utcnow
 
 
@@ -38,32 +38,49 @@ def _freshness(snapshot, refresh, now):
     return 'unknown'
 
 
+def _book_freshness(current, refresh, now):
+    """In the book ``last_success`` is when the last look found the case unchanged, or when it was read."""
+    if not refresh['enabled'] or refresh['error'] or current['error'] or not current['last_success']:
+        return 'unknown'
+    age = (now-timestamp(current['last_success'])).total_seconds()
+    if age < 0:
+        return 'unknown'
+    return 'current' if current['refresh_state'] == 'fresh' and age <= refresh['stale_after_seconds'] else 'stale'
+
+
 def preview(spec, case_id, revision, aliases: Aliases, *, now=None):
     """Build from one pinned DB read and reject changes detected by a second read.
 
-    Refresh checkpoints are separate files, so this is an optimistic stability
-    check, not a cross-store atomic snapshot. The result describes captured_at;
-    a later submission or result display must independently revalidate it.
+    The store before the book keeps its refresh checkpoints in a separate file, so
+    there this is an optimistic stability check, not a cross-store atomic snapshot.
+    The book holds everything in one file; only this case must stay the same, while
+    the job may go on with others. The result describes captured_at; a later
+    submission or result display must independently revalidate it.
     """
     captured = now or utcnow()
-    query = open_query(spec.database_path, spec.scope, spec.limits,
-                       catalog_min_seq=spec.catalog_min_seq)
+    query = open_cases(spec, now=captured.timestamp())
     first = query.ai_snapshot(case_id, revision)
     if first is None:
         return None
-    refresh = read_refresh_status(spec, first.status, now=captured)
     current, status = first.detail['current'], first.status
+    in_book = 'refresh' in status
+    refresh = status['refresh'] if in_book else read_refresh_status(spec, status, now=captured)
     context = SnapshotContext(
         store_id=status['store_id'], query_epoch=status['query_epoch'],
         case_id=case_id, case_revision=revision, current_revision=current['revision'],
         refresh_state=current['refresh_state'],
         refresh_error=bool(current['error'] or status['error'] or refresh['error']),
-        freshness=_freshness(first, refresh, captured),
+        freshness=(_book_freshness(current, refresh, captured) if in_book else
+                   _freshness(first, refresh, captured)),
         revalidation_pending=status['revalidation_pending'],
     )
-    result = build(first.observation, spec.scope, context, aliases)
+    result = build(first.observation, first.scope or spec.scope, context, aliases)
     second = query.ai_snapshot(case_id, revision)
-    if second != first or read_refresh_status(spec, second.status, now=captured) != refresh:
+    if in_book:
+        changed = second is None or second.detail != first.detail
+    else:
+        changed = second != first or read_refresh_status(spec, second.status, now=captured) != refresh
+    if changed:
         raise JointPreviewError()
     result['preview'] = {'version': 'joint-preview-v1', 'mode': 'local',
                          'external_calls': False, 'captured_at': stamp(captured)}

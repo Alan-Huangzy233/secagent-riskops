@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 
-from .network_parse import (STRONG_GUARDS, TERMINAL_GUARD, profile_parser_version,
+from .network_parse import (STRONG_GUARDS, VARIABLE_GUARDS, profile_parser_version,
                             MAX_CURSOR_BYTES, MAX_MONOTONIC_US, MAX_REALTIME_US,
                             NetworkEvent, SourceProfile, parse_ufw, validate_event)
 
@@ -222,7 +222,7 @@ def validate_batch(payload: dict, profile: SourceProfile) -> dict:
                     and event.journal_realtime_us < profile.profile_valid_from_us):
                 _fail("network_profile_mismatch")
             expected = {
-                "dynamic_terminal_filtering": profile.guard_version == TERMINAL_GUARD,
+                "dynamic_terminal_filtering": profile.guard_version in VARIABLE_GUARDS,
                 "logging_rate_limited": profile.logging_limit == "rate_limited",
                 "logging_limits_unknown": profile.logging_limit == "unknown",
                 "journal_retention_unknown": profile.retention == "unknown",

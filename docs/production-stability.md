@@ -34,6 +34,18 @@ primary key before reparenting evidence. Expired raw rows need no update, and
 identical event IDs on different sources remain distinct. No schema migration,
 index build or historical score backfill is needed for these changes.
 
+The incident of an address that does not stop grows with every line. If every delivery
+with one more line read all of them again, each would take longer than the one before.
+So the counts, user names, servers and qualifying logins of an incident with 500 lines
+or more are kept in `incident_evidence_base`, together with the last evidence row that
+they include.
+A delivery reads only later rows, for an incident with a login also the half
+hours around them, and writes only rows that are not linked yet. A merge, a new
+parse or a deletion that touches included rows drops what is kept, and the next
+refresh reads the whole evidence once more; the stored result is the same either
+way. An older release ignores the table. Its rows are found after an upgrade,
+because new evidence is always appended.
+
 ## Prepared summaries
 
 With `console_cache_enabled=true`, `/api/summary` and the summary portion of
@@ -49,9 +61,21 @@ while warming. Authentication and `Cache-Control: no-store` apply as before.
 When the cache is disabled, summary reads remain on demand. Detailed pages and
 mutations keep their own checks and database reads.
 
-The background source aggregation still scales with retained event counts.
 Reusing it removes duplicate foreground scans; it does not make arbitrary cold
 history reads constant-time or guarantee a particular public-network latency.
+
+The number of stored lines of each server and of the first log page comes from
+running totals. A database that is older than those has none, so every rebuild
+counts all retained lines twice. The service therefore counts them once, a
+minute after its start: first without a lock, which brings the index into memory,
+then with the write lock (it gives up after 20 seconds). If the host is too slow or busy
+at that moment, nothing changes and it tries again after ten minutes. With the
+totals a rebuild no longer reads every line for these numbers.
+`python scripts/collection_totals.py ssh check` compares the
+totals of a copy with its lines, and `disable` in the same place turns them off for
+good, see [collection performance](collection-performance.md#旧库回填对账与回退).
+A rebuild also runs less often
+[while nobody reads](console-workspace.md#prepared-first-page).
 
 ## Diagnose the next delay
 

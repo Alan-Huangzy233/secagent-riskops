@@ -122,7 +122,8 @@ process.stdout.write(JSON.stringify(output));
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is optional for the dashboard rendering check")
 def test_sources_show_online_completeness_and_delay_separately():
-    """A source tracked since the start, one tracked only since an upgrade, and one with a gap and a failing read."""
+    """A source tracked since the start, one tracked only since an upgrade, and one with a gap and a failing read.
+    The last one has sent no new line for too long, as the hub has found."""
     collection = {"tracking_since": "2026-09-24T13:00:00Z", "coverage_start": "2026-09-09T03:28:00Z",
                   "coverage_note": None, "gaps_since_coverage": 0, "last_gap": None, "open": [], "caught_up": True,
                   "last_delivery_lag_seconds": 3.0}
@@ -133,7 +134,9 @@ def test_sources_show_online_completeness_and_delay_separately():
         {"source_id": "c", "hostname": "host-c", "connection_status": "error",
          "collection": {**collection, "gaps_since_coverage": 1, "open": ["source_error"], "caught_up": False,
                         "last_gap": {"started_at": "2026-09-20T01:00:00Z", "ended_at": "2026-09-20T02:00:00Z"}}},
-        {"source_id": "d", "hostname": "host-d", "connection_status": "online"},
+        {"source_id": "d", "hostname": "host-d", "connection_status": "online", "quiet_since": None},
+        {"source_id": "e", "hostname": "host-e", "connection_status": "online", "collection": collection,
+         "last_event_at": "2026-09-24T06:00:00Z", "quiet_since": 1790229600},
     ]
     runner = r"""
 const vm=require('node:vm'),fs=require('node:fs');
@@ -158,7 +161,9 @@ process.stdout.write(JSON.stringify(rows));
                             capture_output=True, text=True, encoding="utf-8", check=True, timeout=10)
     rows = json.loads(result.stdout)
     assert all(len(row) == 7 for row in rows)
-    tracked, upgraded, broken, legacy = rows
+    tracked, upgraded, broken, legacy, silent = rows
+    assert silent[6]["text"].endswith(" · 超过 6 小时没有新的登录日志") and silent[6]["cls"] == "error"
+    assert not any("超过" in row[6]["text"] or row[6]["cls"] for row in rows[:4])
     assert tracked[3]["text"].startswith("完整：自覆盖起点") and tracked[3]["cls"] == "online"
     assert tracked[4]["text"] == "已追上"
     assert "开始记录以来无缺口" in upgraded[3]["text"] and "此前未记录缺口" in upgraded[3]["text"]

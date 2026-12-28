@@ -24,8 +24,8 @@ import threading
 import time
 import uuid
 
-from app.telemetry.network_parse import LEGACY_GUARD, STRONG_GUARDS, MAX_CURSOR_BYTES, MAX_REALTIME_US
-from app.telemetry.network_guard import TERMINAL_GUARD, NetworkGuardError, terminal_set_snapshot, validate_terminal_set_ids
+from app.telemetry.network_parse import TERMINAL_GUARDS, LEGACY_GUARD, STRONG_GUARDS, MAX_CURSOR_BYTES, MAX_REALTIME_US
+from app.telemetry.network_guard import LOG_RULE_GUARD, NetworkGuardError, log_rule_snapshot, terminal_set_snapshot, validate_terminal_set_ids
 from app.telemetry.network_protocol import (
     MAX_BATCH_BYTES, MAX_ENTRIES, encode, fingerprint, journal_entry,
     profile_from_dict, validate_batch,
@@ -349,9 +349,10 @@ def normalized_nft_rules(raw):
         raise ExportError('invalid_nft_rules_snapshot') from None
 
 
-def ruleset_fingerprint(*, deadline, run=run_command, guard_version=LEGACY_GUARD, dynamic_terminal_sets=()):
+def ruleset_fingerprint(*, deadline, run=run_command, guard_version=LEGACY_GUARD, dynamic_terminal_sets=(),
+                        log_labels=(), claimed_labels=()):
     try:
-        if guard_version == TERMINAL_GUARD:
+        if guard_version in TERMINAL_GUARDS:
             validate_terminal_set_ids(dynamic_terminal_sets)
         elif type(dynamic_terminal_sets) is not tuple or dynamic_terminal_sets:
             raise NetworkGuardError("unsafe_dynamic_terminal_set")
@@ -366,7 +367,7 @@ def ruleset_fingerprint(*, deadline, run=run_command, guard_version=LEGACY_GUARD
     if guard_version not in STRONG_GUARDS:
         raise ExportError('unsupported_profile_guard')
     snapshots = {'guard_version': guard_version}
-    if guard_version == TERMINAL_GUARD:
+    if guard_version in TERMINAL_GUARDS:
         snapshots['dynamic_terminal_sets'] = sorted(dynamic_terminal_sets)
     for name, command in FULL_RULE_COMMANDS:
         if not os.access(command[0], os.X_OK):
@@ -378,17 +379,24 @@ def ruleset_fingerprint(*, deadline, run=run_command, guard_version=LEGACY_GUARD
                 raise
             raise ExportError('firewall_guard_snapshot_failed') from None
         snapshots[name] = normalized_nft_rules(raw) if name == 'nft' else normalized_rules(raw, strict=True)
-        if name == 'nft' and guard_version == TERMINAL_GUARD:
+        if name == 'nft' and guard_version in TERMINAL_GUARDS:
             try:
                 snapshots[name] = terminal_set_snapshot(snapshots[name], dynamic_terminal_sets)
             except NetworkGuardError:
                 raise ExportError('unsafe_dynamic_terminal_set') from None
+    if guard_version == LOG_RULE_GUARD:
+        try:
+            snapshots = {'guard_version': guard_version,
+                         'log_rules': log_rule_snapshot(snapshots, log_labels, claimed_labels)}
+        except NetworkGuardError as exc:
+            return str(exc)  # Not a digest, so no profile can hold it: the exporter reports drift.
     return fingerprint(snapshots)
 
 
 def journal_command(profile, cursor, *, valid_cursor, since_us):
+    # journalctl ignores case if the pattern has no capital letter. (?-i: keeps it as exact as enrolled_message.
     command = [*JOURNAL_COMMAND_PREFIX,
-               '--grep=^(?:' + '|'.join(re.escape(label) for label in profile.log_labels) + ') ']
+               '--grep=^(?-i:' + '|'.join(re.escape(label) for label in profile.log_labels) + ') ']
     if cursor is not None and valid_cursor:
         command.append('--after-cursor=' + cursor)
     else:
@@ -442,8 +450,11 @@ def export_page(config, request, *, now_us=None, clock=time.monotonic,
              'batch_id': uuid.uuid4().hex, 'collected_at_us': now_us, 'cursor_before': cursor,
              'cursor_after': cursor, 'entries': [], 'reports': [], 'caught_up': False}
     guard_options = {'guard_version': profile.guard_version}
-    if profile.guard_version == TERMINAL_GUARD:
+    if profile.guard_version in TERMINAL_GUARDS:
         guard_options['dynamic_terminal_sets'] = profile.dynamic_terminal_sets
+    elif profile.guard_version == LOG_RULE_GUARD:
+        guard_options.update(log_labels=profile.log_labels,
+                             claimed_labels=(*profile.rejection_labels, *profile.local_input_labels))
     if config['profile_valid_from_us'] > now_us:
         raise ExportError('profile_not_yet_valid')
     if rules(deadline=deadline, **guard_options) != profile.ruleset_sha256:

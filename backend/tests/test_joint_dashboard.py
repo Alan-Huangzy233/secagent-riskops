@@ -120,6 +120,99 @@ assert.equal(jointLabel('constructor'),'更新遇到未识别的限制');
 """)
 
 
+def test_the_store_before_the_book_is_described_as_ever():
+    """Also what the page shows while its versions are being taken over."""
+    run_dashboard(FIXTURE + r"""
+jointStatus.capacity={registrations:30,registration_limit:1000,revisions:50,revision_limit:10000,payload_bytes:5,payload_byte_limit:9};
+jointStatus.refresh={...refreshMetadata,state:'running',phase:'refresh',stale:true,pending:20};jointHealth(jointStatus);
+const at=jointRefreshTime(refreshMetadata.last_success_at),lines=id=>$(id).textContent.split('\n');
+assert.deepEqual(lines('joint-health'),['可以查看已保存的观察','网络目录范围从序号 7 起；这不是完整历史或全部流量。','目录检查：本轮已结束 · 已检查 2 个候选',
+ '登记范围内本轮刷新完成；不代表来源覆盖完整。','保存范围：30 / 1000 个登记案件 · 50 / 10000 个观察版本']);
+assert.deepEqual(lines('joint-refresh-health'),['后台正在更新联合观察','正在刷新已登记案件','更新已延迟，以下观察可能已过时；不影响查阅已有历史。',
+ `最近尝试：${jointRefreshTime(refreshMetadata.last_attempt_at)}（本地时间）`,`最近完整成功：${at}（本地时间）`,'距上次完整成功：1 分 5 秒 · 待处理：20 · 失败：0',
+ `下次尝试：${jointRefreshTime(refreshMetadata.next_attempt_at)}（本地时间）`,'更新间隔约 1 分 0 秒 · 超过 5 分 0 秒 未完整成功会提示延迟。',
+ '页面每 15 秒只读取更新状态；有新观察时会提示，当前案件和分页不会自动替换。']);
+assert.equal($('joint-refresh-health').className,'error');
+jointStatus.refresh={...refreshMetadata,enabled:false};jointHealth(jointStatus);assert.match($('joint-refresh-health').textContent,/^持续更新未启用：当前使用人工更新。/);
+""")
+
+
+# What GET /api/joint/status says when the page reads the book (joint_book.BookQuery).
+BOOK = FIXTURE + r"""
+const bookRefresh={enabled:true,state:'waiting',error:null,age_seconds:130,stale:false,pending:0,last_attempt_at:'2026-01-01T12:01:02.000000Z',last_success_at:'2026-01-01T12:01:02.000000Z',stale_after_seconds:900};
+Object.assign(jointStatus,{begun_at:'2026-01-01T09:12:00.000000Z',discovery:null,cycle:null,revalidation_pending:false,left_out:[],unreadable:[],
+ capacity:{registrations:40,revisions:70,file_bytes:3145728,file_byte_limit:536870912},refresh:bookRefresh});
+const show=(refresh={},more={})=>{jointHealth({...jointStatus,...more,refresh:{...bookRefresh,...refresh}});return $('joint-refresh-health').textContent.split('\n');};
+const red=()=>$('joint-refresh-health').className==='error',box=()=>$('joint-health').textContent.split('\n');
+const last=age=>`最近一次完整核对：${jointRefreshTime(bookRefresh.last_success_at)}（本地时间，${age}前）`;
+const note='页面每 15 秒只读取更新状态；有新观察时会提示，当前案件和分页不会自动替换。';
+const late='超过 15 分钟没有完成核对，以下内容可能不是最新。夜间备份期间会暂停，属正常情况；备份结束后仍未恢复，请告知维护人员。';
+const never={stale:true,age_seconds:null,last_success_at:null},hours={stale:true,age_seconds:5400},full={state:'full',error:'joint_capacity_exceeded'};
+"""
+
+
+def test_book_says_in_every_state_what_is_going_on():
+    run_dashboard(BOOK + r"""
+const first=['首次核对尚未完成；若长时间没有进展，请告知维护人员。','最近一次完整核对：尚无记录',note],fine=[last('2 分 10 秒'),note],old=[late,last('1 小时 30 分'),note];
+const noRoom='已有内容不受影响，腾出空间后自动继续；请告知维护人员。';
+for(const [refresh,isRed,...lines] of [
+ [{},false,'全部案件已核对；没有变化的案件不需要重读。',...fine],
+ [hours,true,'后台核对没有按时进行。',...old],
+ [{state:'running',pending:12},false,'正在读取有变化的案件，还有 12 个。',...fine],
+ [{state:'running',pending:12,...hours},true,'正在读取有变化的案件，还有 12 个。',...old],
+ [{state:'running',pending:35,...never},true,'正在读取有变化的案件，还有 35 个。',...first],
+ [{state:'backoff',error:'source_busy',pending:3},true,'暂时无法核对（来源暂忙），稍后自动重试。',...fine],
+ [{state:'backoff',error:'joint_anchor_mismatch',...hours},true,'暂时无法核对（网络来源与登记不符），稍后自动重试。',...old],
+ [{state:'backoff',error:'source_unavailable',...never},true,'暂时无法核对（来源不可用），稍后自动重试。',...first],
+ [{...full,pending:7},true,'案件簿暂时写不下：7 个案件等待保存。'+noRoom,...fine],
+ [{...full,pending:7,...hours},true,'案件簿暂时写不下：7 个案件等待保存。'+noRoom,...old],
+ [full,true,'案件簿暂时写不下。'+noRoom,...fine],
+ [{enabled:false,state:'disabled',...hours,stale_after_seconds:null},false,'后台核对未启用，案件簿不会更新；已保存的内容仍可查看。',last('1 小时 30 分'),note],
+]){assert.deepEqual(show(refresh),lines);assert.equal(red(),isRed,lines[0]);}
+// Some cases cannot be read: the box above names them, so this line must not say that all of them were checked.
+const some={unreadable:[{reason:'evidence_invalid',cases:3}]},except='除上面列出的无法读取的案件外，其余已核对；没有变化的案件不需要重读。';
+assert.deepEqual(show({},some),[except,...fine]);assert.equal(red(),false);
+assert.equal(show(hours,some)[0],'后台核对没有按时进行。');assert.equal(show({state:'running',pending:2},some)[0],'正在读取有变化的案件，还有 2 个。');
+// A list that is open stays as it is, and the page says when there is something new.
+show();setWorkspace('joint');await loadJoint(2);const rows=$('joint-rows').textContent;
+jointStatus.generation=2;await pollJointStatus();assert.match($('joint-new').textContent,/有新观察/);assert.equal($('joint-rows').textContent,rows);
+""")
+
+
+def test_book_names_what_is_missing_and_how_large_it_is():
+    run_dashboard(BOOK + r"""
+const size=`已保存 40 个案件、70 个版本，占用 3.0 / 512 MiB；案件簿始于 ${jointRefreshTime(jointStatus.begun_at)}。`;
+const head=['可以查看已保存的观察','网络目录范围从序号 7 起；这不是完整历史或全部流量。'];
+show();assert.deepEqual(box(),[...head,size]);
+show({},{unreadable:[{reason:'adapter_limit_exceeded',cases:1},{reason:'network_revision_missing',cases:2},{reason:'network_observation_not_local_tcp',cases:4}],
+ left_out:[{source_id:'net-c',reason:'server_not_included',cases:3},{source_id:'net-a',reason:'address_not_listed',cases:1},{source_id:'net-a',reason:'registration_not_usable',cases:5},{source_id:'net-b',reason:'damaged_record',cases:1}]});
+assert.deepEqual(box(),[...head,'1 个案件现在无法读取（来源读取达到上限）；此前保存的版本（如有）仍可查看。','2 个案件现在无法读取（缺少所需网络版本）；此前保存的版本（如有）仍可查看。',
+ '4 个案件现在无法读取（不是本机入站 TCP 观察）；此前保存的版本（如有）仍可查看。','未纳入：net-c 的 3 个网络案件（该服务器未参加联合案件）。','未纳入：net-a 的 1 个网络案件（目的地址未登记）。',
+ '未纳入：net-a 的 5 个网络案件（该登记不在服务器的登记列表中，或没有可用的本机入站标记）。','未纳入：net-b 的 1 个网络案件（网络记录损坏）。',size]);
+show({},{not_taken_over:3});assert.deepEqual(box(),[...head,'原案件库后来又保存了 3 个版本（由旧版程序或人工命令），未纳入案件簿，此处不显示。',size]);
+show({},{not_taken_over:0});assert.deepEqual(box(),[...head,size]);
+show({},{state:'empty',capacity:{registrations:0,revisions:0,file_bytes:53248,file_byte_limit:536870912}});
+assert.equal(box()[0],'尚未生成联合观察');assert.match(box()[2],/^已保存 0 个案件、0 个版本，占用 0\.1 \/ 512 MiB；/);
+const words={joint_store_busy:'案件库暂忙',joint_store_unavailable:'案件库暂不可用',joint_store_corrupt:'案件库内容校验未通过',joint_store_schema_mismatch:'案件库格式不符',joint_anchor_mismatch:'网络来源与登记不符',joint_scope_mismatch:'关联范围不符',joint_result_invalid:'结果校验未通过',evidence_invalid:'来源证据格式无效',network_observation_not_local_tcp:'不是本机入站 TCP 观察'};
+for(const [code,label] of Object.entries(words))assert.equal(jointLabel(code),label);
+""")
+
+
+def test_book_takes_strange_values_as_text_and_never_stops_the_page():
+    run_dashboard(BOOK + r"""
+const hostile='<img src=x onerror=alert(1)>';
+const lines=show({state:hostile,error:hostile,pending:hostile,age_seconds:-4,stale:true,last_success_at:hostile,stale_after_seconds:hostile},
+ {left_out:[{source_id:hostile,reason:'constructor',cases:hostile},null],unreadable:[{reason:'constructor',cases:-1},null],capacity:{registrations:hostile},begun_at:hostile});
+assert.deepEqual(lines,['后台更新状态未知。',late.replace('15','若干'),'最近一次完整核对：时间不可用',note]);assert(red());
+const unreadable='若干 个案件现在无法读取（更新遇到未识别的限制）；此前保存的版本（如有）仍可查看。';
+assert.deepEqual(box().slice(2),[unreadable,unreadable,`未纳入：${hostile} 的 若干 个网络案件（原因未知）。`,'未纳入：未知来源 的 若干 个网络案件（原因未知）。']);
+for(const state of ['constructor','running','full','backoff'])assert.doesNotMatch(show({state,error:hostile,pending:hostile}).join(),/<img|undefined|NaN|function/);
+for(const more of [{unreadable:hostile,capacity:null},{unreadable:null,capacity:hostile},{not_taken_over:hostile,capacity:null}]){show({},more);assert.equal(box().length,2);}
+show({},{begun_at:null});assert.match(box()[2],/案件簿始于 时间不可用。$/);
+assert.equal($('joint-health').children.length+$('joint-refresh-health').children.length,0);
+""")
+
+
 def test_waiting_between_steps_reports_continuation_instead_of_next_round():
     run_dashboard(FIXTURE + r"""
 for(const phase of ['discover','refresh']){
@@ -287,6 +380,14 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
   holdNext=true;await page.locator('#joint-refresh').click();for(let i=0;i<100&&!release;i++)await new Promise(resolve=>setTimeout(resolve,10));assert(release);
   await page.locator('#joint-ip').fill('203.0.113.9');await page.locator('#joint-search').getByRole('button',{name:'查询案件',exact:true}).click();await page.waitForFunction(()=>document.getElementById('joint-rows').textContent.includes('203.0.113.9'));
   release();await page.waitForTimeout(80);assert.match(await page.locator('#joint-rows').textContent(),/203.0.113.9/);assert.doesNotMatch(await page.locator('#joint-rows').textContent(),/198.51.100.23/);
+  // The same page over the book: long names stay in the box, and nothing becomes HTML.
+  const hostile='<img src=x onerror=alert(1)>'+'x'.repeat(100);
+  Object.assign(jointStatus,{discovery:null,cycle:null,begun_at:'2026-01-01T09:12:00.000000Z',unreadable:[{reason:'network_revision_missing',cases:2}],left_out:[{source_id:hostile,reason:'registration_not_usable',cases:3}],
+   capacity:{registrations:40,revisions:70,file_bytes:3145728,file_byte_limit:536870912},refresh:{enabled:true,state:'running',error:null,age_seconds:5400,stale:true,pending:12,last_success_at:'2026-01-01T12:01:02.000000Z',stale_after_seconds:900}});
+  await page.evaluate(()=>pollJointStatus());await page.waitForFunction(()=>document.getElementById('joint-refresh-health').textContent.startsWith('正在读取有变化的案件，还有 12 个。'));
+  assert.match(await page.locator('#joint-refresh-health').textContent(),/20:01:02（本地时间，1 小时 30 分前）/);assert.match(await page.locator('#joint-health').textContent(),/未纳入：<img.*x 的 3 个网络案件/);
+  assert.equal(await page.locator('#joint-health img').count(),0);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  assert.notEqual(await page.locator('#joint-refresh-health').evaluate(el=>getComputedStyle(el).color),await page.locator('#joint-health').evaluate(el=>getComputedStyle(el).color));
   disabled=true;await page.locator('#joint-refresh').click();await page.waitForFunction(()=>document.getElementById('joint-health').textContent.includes('尚未配置'));assert.equal(await page.locator('#joint-next').isDisabled(),true);
   assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);assert.deepEqual(external,[]);
   reports.push({viewport:name,passed:true,page_errors:errors.length,writes:writes.length,external_requests:external.length});await context.close();

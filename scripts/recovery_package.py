@@ -30,6 +30,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
 import shutil
 import sqlite3
@@ -45,7 +46,10 @@ TOOL_VERSION = 1
 NAME_RE = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}\Z')
 FINGERPRINT_RE = re.compile(r'[0-9A-F]{40}\Z')
 BACKUP_ID_RE = re.compile(r'rp-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\Z')
+INCOMING_PREFIX = '.incoming-'  # The folder of a build that is not finished yet.
+LEFTOVER_SECONDS = 6 * 3600
 KINDS = ('sqlite', 'state_dir', 'reference')
+JOINT_BOOK = 'joint-book.sqlite'  # The joint cases, beside the network database; see joint_book.py.
 READ_CHUNK = 1 << 20
 MAX_STATE_FILE_BYTES = 64 << 20
 STABLE_READ_ATTEMPTS = 5
@@ -483,10 +487,23 @@ def snapshot_database(spec: dict, contents: Path, census: bool, *, origin=None) 
                 raise PackageError('HTTP databases require an explicit http_recovery cohort')
             if origin.execute("SELECT 1 FROM sqlite_master WHERE name='network_receipts'").fetchone():
                 raise PackageError('Network databases require an explicit network_recovery cohort')
-        target.touch(mode=0o600, exist_ok=False)
-        with closing(sqlite3.connect(target)) as copy:
-            origin.backup(copy)
-            if copy.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+        sparse = os.environ.get('RISKOPS_SPARSE_SNAPSHOT') == '1'
+        if sparse:
+            helper = runpy.run_path(str(Path(__file__).resolve().with_name('sqlite_snapshot.py')))
+            try:
+                helper['new_sparse_backup'](origin, target.absolute())
+            except helper['SnapshotError'] as error:
+                raise PackageError(f'{spec["name"]}: {error}') from None
+        else:
+            target.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(target.absolute().as_uri() + '?mode=rw', uri=True)) as copy:
+            if not sparse:
+                origin.backup(copy)
+            try:
+                answer = copy.execute('PRAGMA quick_check').fetchone()[0]
+            except sqlite3.DatabaseError:  # Some damage ends the check itself.
+                answer = None
+            if answer != 'ok':
                 raise PackageError(f'{spec["name"]}: snapshot failed its integrity check')
             page_size = copy.execute('PRAGMA page_size').fetchone()[0]
             page_count = copy.execute('PRAGMA page_count').fetchone()[0]
@@ -512,6 +529,23 @@ def snapshot_database(spec: dict, contents: Path, census: bool, *, origin=None) 
             'freelist_count': freelist, 'schema_sha256': schema_sha256, 'table_rows': counts}
 
 
+def joint_book(config: dict) -> list[dict]:
+    """The book of the joint cases, if there is one: it lies beside the network database and needs no entry of its own.
+
+    It is copied after both databases that it was made from. The refresh job does not write meanwhile, because the
+    nightly job holds the maintenance lock, and its next run finds out what has changed since then.
+    """
+    policy = config.get('network_recovery')
+    if policy is None:
+        return []
+    network = next(item for item in config['components'] if item['name'] == policy['network_database'])
+    source = Path(network['path']).with_name(JOINT_BOOK)
+    if not source.exists() or any(Path(item['path']) == source for item in config['components']):
+        return []
+    return [{'name': 'joint-book', 'kind': 'sqlite', 'path': str(source), 'description': 'Joint cases',
+             'restore_path': str(Path(network['restore_path']).with_name(JOINT_BOOK))}]
+
+
 def capture_reference(spec: dict) -> dict:
     """Record where a deployment pointer aimed without copying the release."""
     source = Path(spec['path'])
@@ -525,16 +559,86 @@ def capture_reference(spec: dict) -> dict:
             'captured_at': utc_now(), 'exists': source.exists(), 'points_to': target}
 
 
+class _SpaceCheckedWriter:
+    """Check space during streaming, including when the input is mostly nonzero."""
+
+    def __init__(self, pipe, directory):
+        self.pipe, self.directory, self.left = pipe, directory, 0
+
+    def write(self, data):
+        self.left -= len(data)
+        if self.left <= 0:
+            if shutil.disk_usage(self.directory).free < 1152 * READ_CHUNK:
+                raise PackageError('archive_free_space')
+            self.left = 8 * READ_CHUNK
+        return self.pipe.write(data)
+
+
+def verify_staged_stream(path: Path, manifest: dict, zstd_binary: str) -> None:
+    """Prove the just-created zstd stream before releasing the only snapshots.
+
+    This check does not need an encryption key, a second staging area, or
+    permission to create files at any component's restore path. It supplements
+    the regular deep verification of the sealed package at the recovery host.
+    """
+    expected = {MANIFEST_NAME: (manifest['inner_manifest_sha256'], None)}
+    directories = set()
+    for part in manifest['components']:
+        if part['kind'] == 'sqlite':
+            expected[part['stored_as']] = (part['sha256'], part['bytes'])
+        elif part['kind'] == 'state_dir':
+            directories.add(part['stored_as'])
+            for entry in part['files']:
+                name = f'{part["stored_as"]}/{entry["name"]}'
+                expected[name] = (entry['sha256'], entry['bytes'])
+    try:
+        process = subprocess.Popen([zstd_binary, '-q', '-d', '-c', str(path)],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    except OSError as error:
+        raise PackageError('staged archive decoder unavailable') from error
+    try:
+        with tarfile.open(fileobj=process.stdout, mode='r|', bufsize=READ_CHUNK) as tar:
+            for member in _safe_members(tar, set()):
+                if member.isdir():
+                    if member.name not in directories:
+                        raise PackageError('staged archive directory mismatch')
+                    directories.remove(member.name)
+                    continue
+                if member.name not in expected:
+                    raise PackageError('staged archive unexpected member')
+                sha, length = expected.pop(member.name)
+                if length is not None and member.size != length:
+                    raise PackageError('staged archive length mismatch')
+                digest = hashlib.sha256()
+                with tar.extractfile(member) as contents:
+                    while block := contents.read(READ_CHUNK):
+                        digest.update(block)
+                if sha != digest.hexdigest():
+                    raise PackageError('staged archive digest mismatch')
+        while process.stdout.read(READ_CHUNK):
+            pass
+    except (OSError, EOFError, tarfile.TarError) as error:
+        raise PackageError('staged archive unreadable') from error
+    finally:
+        process.stdout.close()
+        status = process.wait()
+    if status != 0 or directories or expected:
+        raise PackageError('staged archive incomplete')
+
+
 def compress(contents: Path, archive: Path, zstd_binary: str, level: int) -> None:
     """Stream a tar into zstd so the uncompressed bundle never hits the disk."""
-    command = [zstd_binary, '-q', '-T0', f'-{level}', '-o', str(archive)]
+    sparse = os.environ.get('RISKOPS_SPARSE_SNAPSHOT') == '1'
+    threads = '--single-thread' if sparse else '-T0'
+    command = [zstd_binary, '-q', threads, f'-{level}', '-o', str(archive)]
     try:
         process = subprocess.Popen(command, stdin=subprocess.PIPE)
     except OSError as error:
         raise PackageError(f'cannot run {zstd_binary}: {error}') from error
     failure = None
     try:
-        with tarfile.open(fileobj=process.stdin, mode='w|') as tar:
+        sink = _SpaceCheckedWriter(process.stdin, archive.parent) if sparse else process.stdin
+        with tarfile.open(fileobj=sink, mode='w|') as tar:
             for path in sorted(contents.rglob('*')):
                 info = tar.gettarinfo(path, arcname=str(path.relative_to(contents)))
                 info.uid = info.gid = 0
@@ -659,7 +763,7 @@ def build(args: argparse.Namespace) -> int:
     store = args.output_dir
     store.mkdir(parents=True, exist_ok=True, mode=0o700)
     backup_id = f'rp-{datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")}-{secrets.token_hex(4)}'
-    package, workdir = store / backup_id, store / f'.incoming-{backup_id}'
+    package, workdir = store / backup_id, store / f'{INCOMING_PREFIX}{backup_id}'
     if package.exists() or workdir.exists():
         raise PackageError(f'{backup_id} already exists in {store}')
     workdir.mkdir(mode=0o700)
@@ -703,6 +807,11 @@ def build(args: argparse.Namespace) -> int:
             if spec['name'] not in captured:
                 components.append(snapshot_database(spec, contents, args.census) if spec['kind'] == 'sqlite'
                                   else capture_reference(spec))
+        for spec in joint_book(config):
+            try:
+                components.append(snapshot_database(spec, contents, args.census))
+            except sqlite3.Error as error:  # The configuration does not name this file, so the message has to.
+                raise PackageError(f'{spec["path"]}: {error}') from None
         manifest = {
             'manifest_version': MANIFEST_VERSION, 'backup_id': backup_id, 'host_id': config['host_id'],
             'description': config['description'], 'created_at': started_at,
@@ -734,6 +843,8 @@ def build(args: argparse.Namespace) -> int:
         manifest['inner_manifest_sha256'] = digest_file(inner)[0]
         archive = workdir / f'{backup_id}.tar.zst'
         compress(contents, archive, args.zstd_binary, args.compression_level)
+        if os.environ.get('RISKOPS_SPARSE_SNAPSHOT') == '1':
+            verify_staged_stream(archive, manifest, args.zstd_binary)
         sha, size = digest_file(archive)
         plain_bytes = sum(component.get('bytes', 0) for component in components)
         manifest['archive'] = {'name': archive.name, 'compression': f'zstd -{args.compression_level}',
@@ -1013,7 +1124,7 @@ def read_confirmations(package: Path, manifest: dict) -> dict[str, dict]:
             continue
         try:
             record = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
             continue
         if not isinstance(record, dict) or not isinstance(record.get('peer'), str):
             continue
@@ -1050,6 +1161,28 @@ def managed_contents(package: Path, manifest: dict) -> tuple[list[Path], list[st
     return managed, unexpected
 
 
+def remove_leftovers(store: Path, apply: bool) -> list[dict]:
+    """Delete what a killed build has left behind: a whole capture, and no later build can use it.
+
+    A build at work holds the maintenance lock and keeps writing. So a folder
+    in which nothing has changed for hours belongs to nobody any more.
+    """
+    rows = []
+    for folder in sorted(store.glob(f'{INCOMING_PREFIX}*')):
+        if folder.is_symlink() or not folder.is_dir() or not BACKUP_ID_RE.fullmatch(folder.name[len(INCOMING_PREFIX):]):
+            continue
+        try:
+            states = [path.lstat() for path in (folder, *folder.rglob('*'))]
+        except FileNotFoundError:  # Somebody is at work in there.
+            continue
+        if time.time() - max(state.st_mtime for state in states) < LEFTOVER_SECONDS:
+            continue
+        if apply:
+            shutil.rmtree(folder)
+        rows.append({'name': folder.name, 'bytes': sum(state.st_blocks * 512 for state in states), 'removed': apply})
+    return rows
+
+
 def prune(args: argparse.Namespace) -> int:
     """Delete local packages only where a confirmed independent copy exists.
 
@@ -1064,6 +1197,7 @@ def prune(args: argparse.Namespace) -> int:
         raise PackageError('--require-confirmations must be at least one')
     os.umask(0o077)
     store = args.store
+    leftovers = remove_leftovers(store, bool(args.apply))
     readable, unreadable = [], []
     for entry in sorted(store.iterdir() if store.is_dir() else []):
         if entry.is_symlink() or not entry.is_dir() or not BACKUP_ID_RE.fullmatch(entry.name):
@@ -1101,7 +1235,7 @@ def prune(args: argparse.Namespace) -> int:
         removed.append({**row, 'removed': args.apply})
     report = {'store': str(store), 'applied': bool(args.apply), 'keep': args.keep,
               'require_confirmations': args.require_confirmations, 'kept': kept, 'removed': removed,
-              'reclaimed_bytes': sum(row['stored_bytes'] for row in removed)}
+              'reclaimed_bytes': sum(row['stored_bytes'] for row in removed), 'leftovers': leftovers}
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0
 

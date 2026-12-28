@@ -155,6 +155,7 @@ const trafficMap=(()=>{
  const warnings=new Map(Object.entries({
   coverage_gap:'近期有日志缺口，或观测起点晚于所选时段',coverage_unknown:'所选时段的历史回执无法完整核实',
   collection_degraded:'部分采集异常或有延迟，请核对下方采集覆盖',database_unavailable:'部分日志库暂不可用',
+  source_quiet:'部分日志超过 6 小时没有新内容（见下方采集覆盖），请核对服务器的日志规则和日志服务',
   sample_limit:'已达到日志读取上限',geoip_unavailable:'离线属地库不可用',geoip_stale:'属地库可能已过期',
   geoip_limit:'部分来源超出定位上限',group_limit:'已达到分组上限',malformed_event:'部分记录无法解析',
   query_timeout:'查询超时，结果可能不全'
@@ -207,10 +208,11 @@ const trafficMap=(()=>{
   const row=document.createElement('tr');cell(row,source.id+' · '+cityName(source.id));
   for(const item of [source.ssh,source.network]){
    if(!item){cell(row,'未配置');continue;}
-   const status=states.get(item.status)||'未知',reason=states.get(item.reason)||item.reason;
-   const td=cell(row,[status,reason,item.recent_gap?'近期存在覆盖缺口':item.coverage==='unknown'?'覆盖未知':''].filter(Boolean).join(' · '));
-   if(item.status!=='current'||item.recent_gap)td.className='error';
-   td.append(element('small',item.id+' · 最近接收 '+time(item.last_us)));
+   const quiet=item.quiet_since_us?'超过 6 小时没有新日志（'+time(item.quiet_since_us)+' 起）':'';
+   const status=quiet&&item.status==='current'?'':states.get(item.status)||'未知',reason=states.get(item.reason)||item.reason;
+   const td=cell(row,[quiet,status,reason,item.recent_gap?'近期存在覆盖缺口':item.coverage==='unknown'?'覆盖未知':''].filter(Boolean).join(' · '));
+   if(quiet||item.status!=='current'||item.recent_gap)td.className='error';
+   td.append(element('small',item.id+(quiet?' · 最近应答 ':' · 最近接收 ')+time(item.last_us)));
   }
   $('traffic-coverage').append(row);
  }
