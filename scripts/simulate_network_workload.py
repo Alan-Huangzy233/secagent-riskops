@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 from app.telemetry.network_parse import FULL_GUARD, SourceProfile
 from app.telemetry.network_protocol import decode, encode, journal_entry
+from app.telemetry.network_scans import WAIT
 from app.telemetry.network_store import NetworkStore
 from app.telemetry.network_worker import NetworkWorker
 from app.telemetry.store import TelemetryStore
@@ -157,6 +158,7 @@ def simulate(*, records=3000, page_size=100, backlog_pages=3,
                 observe()
                 return result
 
+            tick()  # The first look at an empty store: a scan that begins later is told.
             for start in range(0, max(totals), page_size):
                 for source, profile in enumerate(selected):
                     stop = min(totals[source], start + page_size)
@@ -194,7 +196,16 @@ def simulate(*, records=3000, page_size=100, backlog_pages=3,
             state = observe()
             assert not state['pending'] and state['analyzed_input_records'] == records
             assert state['missing_raw_records'] == 0 and not state['coverage_issues']
-            console.run_notifications([], now=now)
+            def told():
+                """The senders that notices have named. The cases of a scan send none of their own."""
+                assert console.list_notifications(kind='network_incident')['total'] == 0
+                return sorted(scan['ip'] for notice in console.list_notifications(kind='network_scan')['items']
+                              for scan in notice['payload']['scans'])
+
+            # A scan is told once most scans are over.
+            tick_count += 1
+            worker.tick(now=now + WAIT)
+            console.run_notifications([], now=now + WAIT)
 
             cases, page = [], 1
             while True:
@@ -208,8 +219,8 @@ def simulate(*, records=3000, page_size=100, backlog_pages=3,
             assert all(case['source_id'] != SOURCE_IDS[2] and case['active'] and not case['stale']
                        for case in cases)
             assert all(case['src_ip'] in ('198.51.100.9', '2001:db8:1::9') for case in cases)
-            notices = console.list_notifications(kind='network_incident')['total']
-            assert notices == len(cases)
+            scans = told()
+            assert scans == ['198.51.100.9', '2001:db8:1::9']
 
             paged_counts = {}
             for profile, total in zip(selected, totals):
@@ -237,13 +248,14 @@ def simulate(*, records=3000, page_size=100, backlog_pages=3,
                 sources=tuple(SimpleNamespace(id=item.source_id) for item in selected))
             for profile in selected:
                 assert store.ingest(first_batches[profile.source_id], profile, now_us=now_us + 1) == acknowledgements[profile.source_id]
-            assert tick()['caught_up']
-            console.run_notifications([], now=now + 1)
+            assert worker.tick(now=now + WAIT + 1)['caught_up']
+            tick_count += 1
+            console.run_notifications([], now=now + WAIT + 1)
             assert store.status()['counts'] == before_replay['counts']
             assert store.sources() == source_before
             assert store.analysis_status()['analyzed_input_records'] == records
             assert [store.incident(case['incident_id']) for case in cases] == cases
-            assert console.list_notifications(kind='network_incident')['total'] == notices
+            assert told() == scans
             assert console.list_events() == []
             final = store.status()
             assert final['counts']['events'] == final['counts']['receipts'] == records
@@ -270,7 +282,7 @@ def simulate(*, records=3000, page_size=100, backlog_pages=3,
             'batch_growth': final['counts']['batches'] - baseline['counts']['batches']}
         return {'mode': 'isolated_synthetic_network_workload', 'input_records': records,
             'source_records': paged_counts, 'page_size': page_size, 'backlog_pages': backlog_pages,
-            'incidents': len(cases), 'console_incident_notifications': notices,
+            'incidents': len(cases), 'scans_told': len(scans),
             'udp_observation_incidents': 0, 'analysis_drained': True,
             'reopened_store_replay_identical': True, 'replay_added_receipts': 0,
             'replay_added_batches': 0, 'replay_added_notifications': 0,

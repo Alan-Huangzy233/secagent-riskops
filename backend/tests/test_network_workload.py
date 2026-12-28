@@ -21,7 +21,7 @@ def test_authored_workload_drains_three_sources_without_external_io(monkeypatch,
     monkeypatch.setattr(subprocess, 'Popen', forbidden)
     result = simulate(records=records, page_size=17, backlog_pages=4)
     assert result['input_records'] == sum(result['source_records'].values()) == records
-    assert result['incidents'] == result['console_incident_notifications'] == cases
+    assert result['incidents'] == cases and result['scans_told'] == 2
     assert result['udp_observation_incidents'] == 0
     assert result['analysis_drained'] and result['reopened_store_replay_identical']
     assert result['replay_added_receipts'] == result['replay_added_batches'] == result['replay_added_notifications'] == 0

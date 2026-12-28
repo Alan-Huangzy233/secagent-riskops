@@ -6,13 +6,15 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
+import random
 import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
-from app.telemetry import network_search, network_store
+from app.telemetry import network_incidents, network_search, network_store
 from app.telemetry.network_protocol import journal_entry
+from app.investigation import network as investigation
 from app.telemetry.network_search import NetworkSearchInvalid, NetworkSearchUnavailable, search_events
 from app.telemetry.network_store import NetworkStore
 from test_network_store import DAY, NOW, batch, profile
@@ -232,3 +234,121 @@ def test_protocol_search_uses_observed_numbers_and_filters_before_lookahead(stor
     assert next_page["items"][0]["observed_protocol"] == "UDP" and next_page["next_cursor"] is None
     assert search(store, protocol="unknown")["items"][0]["observed_protocol"] == "253"
     assert search(store, protocol="TCP")["items"][0]["observed_protocol"] == "6"
+
+
+def fill(store, plan, *, analyzed):
+    """Lines as (time, address, boot, port), in portions like a collector. The analysis has seen the first ``analyzed`` of them."""
+    selected, before = profile(), None
+    for start in range(0, len(plan), 200):
+        part = []
+        for index, (at, ip, boot, port) in enumerate(plan[start:start + 200], start):
+            part.append(journal_entry({
+                "_TRANSPORT": "kernel", "_BOOT_ID": boot * 32, "__CURSOR": f"search-cursor-{index}",
+                "__REALTIME_TIMESTAMP": str(at), "__MONOTONIC_TIMESTAMP": str(1000 + index),
+                "MESSAGE": (f"[UFW BLOCK] IN=eth0 OUT= SRC={ip} DST=192.0.2.15 LEN=60 PROTO={'TCP' if port % 3 else 'UDP'} SPT=40000 DPT={port}"
+                            + (" WINDOW=1024 RES=0x00 SYN URGP=0" if port % 3 else " LEN=40")),
+            }, selected))
+        before = ingest(store, part, number=start + 1, before=before)
+        if start + 200 == analyzed:
+            with store.write_connection() as db:
+                while not network_incidents.intake(db, NOW / 1e6, 1000):
+                    pass
+
+
+def everything(store, **kwargs):
+    items, cursor = [], None
+    while True:
+        page = search(store, cursor=cursor, **kwargs)
+        items += page["items"]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return items
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_the_index_by_address_finds_what_a_look_at_every_line_finds(store, monkeypatch, seed):
+    dice = random.Random(seed)
+    plan = [(START + dice.randrange(5000) * 2, dice.choice([PEER, OTHER, OTHER, "198.51.100.2"]), dice.choice("123"), dice.randrange(1, 60)) for _ in range(800)]
+    fill(store, plan, analyzed=dice.choice([0, 400, 600, 800]))
+    for ip in (PEER, OTHER, "198.51.100.2", "198.51.100.222"):
+        for protocol in (None, "UDP"):
+            ways = []
+            for pending in (network_search.MAX_PENDING, -1):    # the second one never uses the index
+                with monkeypatch.context() as patch:
+                    patch.setattr(network_search, "MAX_PENDING", pending)
+                    ways.append(everything(store, ip=ip, protocol=protocol, limit=dice.choice([7, 100]), start=stamp(START + 700)))
+            assert ways[0] == ways[1] and len(ways[0]) == len({item["seq"] for item in ways[0]})
+            if protocol is None:
+                assert len(ways[0]) == sum(at >= START + 700 and address == ip for at, address, _, _ in plan)
+
+
+def test_a_busy_source_can_be_searched_for_a_whole_week(store, monkeypatch):
+    plan = [(START + index, PEER if index % 400 == 0 else f"203.0.113.{index % 250}", "1", 80 + index % 9) for index in range(6000)]
+    fill(store, plan, analyzed=6000)
+    week = {"start": stamp(START - 3 * DAY), "end": stamp(START + 4 * DAY - 1)}
+    monkeypatch.setattr(network_search, "MAX_CANDIDATES", 1000)
+    assert len(everything(store, **week)) == 15
+    monkeypatch.setattr(network_search, "MAX_PENDING", -1)
+    with pytest.raises(NetworkSearchUnavailable):
+        everything(store, **week)
+    with store.connection() as db:
+        plans = [" ".join(row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + sql, parameters)) for sql, parameters in (
+            (network_search._NEXT_BOOT_SQL, ("synthetic-a", "")), (network_search._NEXT_REVISION_SQL, ("synthetic-a", "", "")),
+            (network_search._PEER_SQL, (0, 1, 1, "synthetic-a", "", "", PEER)), (network_search._PENDING_SQL, (0,)),
+            (network_search._EARLIER_SQL, (0, 1)))]
+    assert all("SCAN" not in plan and "TEMP" not in plan for plan in plans), plans
+
+
+@pytest.mark.parametrize("analyzed", [0, 400])
+def test_removed_and_lost_lines_do_not_hide_the_others(store, analyzed):
+    """The oldest lines go first and in small steps, so a step can end within one delivery."""
+    fill(store, [(START + index, PEER, "1", 80) for index in range(400)], analyzed=analyzed)
+    with store.write_connection() as db:
+        for left in (330, 200, 150):
+            db.execute("DELETE FROM network_events WHERE seq IN (SELECT seq FROM network_events ORDER BY received_at_us,seq LIMIT ?)", (left - 100,))
+            assert db.execute("SELECT count(*) FROM network_events").fetchone()[0] == {330: 170, 200: 70, 150: 20}[left]
+            db.commit()
+            assert len(everything(store)) == {330: 170, 200: 70, 150: 20}[left]
+    with sqlite3.connect(store.path) as db:
+        db.execute("DELETE FROM network_events WHERE seq=(SELECT max(seq)-3 FROM network_events)")
+    assert len(everything(store)) == 19
+    with sqlite3.connect(store.path) as db:     # Without its receipt a line cannot be found by the index.
+        db.execute("DELETE FROM network_receipts WHERE rowid=(SELECT max(rowid)-7 FROM network_receipts)")
+    assert len(everything(store)) == 19
+    with sqlite3.connect(store.path) as db:
+        db.execute("DELETE FROM network_receipts")
+    assert len(everything(store)) == 19
+    with sqlite3.connect(store.path) as db:
+        db.execute("DELETE FROM network_events")
+    assert everything(store) == []
+
+
+def test_the_work_for_one_address_does_not_grow_with_the_lines_of_all_others(store):
+    plan = [(START + index, PEER if index in (10, 3990) else f"203.0.113.{index % 250}", "12"[index > 2000], 80 + index % 9) for index in range(4000)]
+    fill(store, plan, analyzed=4000)
+    budget = network_search._Budget()
+    found = investigation.search(store, source_id="synthetic-a", ip=PEER, start=stamp(START), end=stamp(START + 5000), budget=budget)
+    assert len(found["items"]) == 2 and budget.steps <= 3 * network_search.PROGRESS_STEPS
+
+
+@pytest.mark.parametrize("left", [0, 700, 3999])
+def test_lines_that_only_the_analysis_has_forgotten_are_still_found(store, monkeypatch, left):
+    """It forgets its copy some moments before the line itself goes, and much earlier if no server delivers for days."""
+    plan = [(START + index, PEER if index % 100 == 0 else OTHER, "1", 80) for index in range(4000)]
+    fill(store, plan, analyzed=4000)
+    with store.write_connection() as db:
+        db.execute("DELETE FROM network_context WHERE receipt_seq IN (SELECT receipt_seq FROM network_context ORDER BY received_at_us,receipt_seq LIMIT ?)", (4000 - left,))
+    assert len(everything(store)) == 40
+    with store.write_connection() as db:
+        db.execute("DELETE FROM network_events WHERE seq IN (SELECT seq FROM network_events ORDER BY received_at_us,seq LIMIT 3000)")
+    assert len(everything(store)) == 10
+
+
+def test_an_address_with_very_many_lines_is_read_in_the_order_of_time(store, monkeypatch):
+    fill(store, [(START + index, PEER, "1", 80) for index in range(1200)], analyzed=1200)
+    monkeypatch.setattr(network_search, "MAX_PLACES", 1000)
+    monkeypatch.setattr(network_search, "MAX_CANDIDATES", 1150)
+    assert len(search(store, limit=100)["items"]) == 100
+    monkeypatch.setattr(network_search, "MAX_PLACES", 1200)
+    with pytest.raises(NetworkSearchUnavailable):
+        search(store, limit=100)

@@ -11,6 +11,7 @@ from .config import verify_operator_password
 
 _PROCESS_KEY = secrets.token_bytes(32)
 _SUCCESS_TTL_SECONDS = 60.0
+_WRONG_SECONDS, _WRONG_KEPT = 600.0, 100
 
 
 class OperatorVerifier:
@@ -25,6 +26,7 @@ class OperatorVerifier:
         self._lock = threading.Lock()
         self._digest: bytes | None = None
         self._expires_at = 0.0
+        self._wrong: dict[bytes, float] = {}
 
     @staticmethod
     def _credential_digest(username: str, password: str, cfg_username: str, cfg_hash: str) -> bytes:
@@ -53,6 +55,7 @@ class OperatorVerifier:
             # request must not delay requests with already verified credentials.
             password_ok = verify_operator_password(password, cfg_hash)
             if not (username_ok and password_ok):
+                self._remember(candidate)
                 return False
             with self._lock:
                 expires_at = time.monotonic() + _SUCCESS_TTL_SECONDS
@@ -62,3 +65,16 @@ class OperatorVerifier:
         except Exception:
             # Authentication fails closed, without logging any supplied secret.
             return False
+
+    def _remember(self, candidate: bytes) -> None:
+        """Keep the keyed digest of a wrong name or password. A page that repeats an old one is one attempt."""
+        with self._lock:
+            self._wrong.pop(candidate, None)
+            self._wrong[candidate] = time.monotonic()
+            while len(self._wrong) > _WRONG_KEPT:
+                del self._wrong[next(iter(self._wrong))]
+
+    def wrong_logins(self) -> int:
+        """How many different wrong attempts there were in the last ten minutes, _WRONG_KEPT at most."""
+        with self._lock:
+            return sum(time.monotonic() - at < _WRONG_SECONDS for at in self._wrong.values())

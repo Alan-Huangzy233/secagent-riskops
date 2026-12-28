@@ -86,8 +86,9 @@ pending, so this code change alone does not authorize real enrollment.
 
 ## Console and notifications
 
-The independent **网络检测** tab has source/filter controls, a paginated case
-table and a nearby drawer for the selected revision and paginated evidence.
+The independent **网络检测** page begins with the list of scans ([how a scan is
+recognised](scan-detection.md)). Its second tab has source/filter controls, a paginated
+case table and a nearby drawer for the selected revision and paginated evidence.
 Monotonic windows are labelled as elapsed boot time, not calendar dates.
 Collection health, historical gaps, analysis backlog, context failures and
 storage limits are separate from case scores. Loading, disabled, empty and
@@ -96,6 +97,8 @@ read-failure states are explicit; source-controlled text is rendered as text.
 Authenticated operator read endpoints:
 
 - `GET /api/network/status`: ingestion, source health and `analysis` status.
+- `GET /api/network/scans`: `ip`, `source_id`, `page`, `limit` (at most 100). One item for
+  each scan, and for every source what its log can show.
 - `GET /api/network/incidents`: `source_id`, `focus`, `page`, `limit` (at most 100).
   Focus is `all`, `attention`, `low`, `retracted` or `stale`.
 - `GET /api/network/incidents/{id}?revision=N`: current or immutable revision.
@@ -107,14 +110,14 @@ batch APIs retain their independent cursor/snapshot pagination. Missing or
 unknown revisions return 404; read failures return an explicit error rather
 than an empty success response.
 
-When console notifications are enabled, network cases use `network_incident`
+When console notifications are enabled, scans use `network_scan`
 and current source-health changes use `network_collection`. They are separate
-from SSH/HTTP notices. The bridge commits the imported producer revision in the
-console before acknowledging its source outbox, making a crash in between safe
-to retry. It never holds both database write locks together. Existing console
-coalescing/cooldown applies; newer revisions can replace a pending notice, and
-delivered history remains. Stale candidates cancel pending case notices. The
-notification links to the version that generated it.
+from SSH/HTTP notices. Cases send no notice of their own: a scan of some hours is
+several cases with many revisions, and one notice covers them all. Notices of the kind
+`network_incident` that an earlier release has delivered stay in the inbox. The bridge
+commits the imported producer revision in the console before acknowledging its source
+outbox, making a crash in between safe to retry. It never holds both database write locks
+together.
 
 Source-health notices describe the latest sampled condition; they do not
 promise one notification for every intermediate report. Historical reports and

@@ -32,6 +32,7 @@ from app.telemetry.joint_config import JointRuntimeSpec
 from app.telemetry.joint_evidence import AssetMapping, NetworkBinding
 from app.telemetry.joint_reader import read_joint_evidence
 from app.telemetry.network_protocol import encode, journal_entry
+from app.telemetry.network_scans import WAIT, advance
 from app.telemetry.network_worker import NetworkWorker
 import recovery_package as package
 import telemetry_collector as ssh_collector
@@ -125,8 +126,9 @@ def deliver(net, console, network, ssh, *, lose_ack):
             break
     else:
         raise AssertionError("analysis backlog")
-    console.run_notifications([], now=NOW)
-    return console.list_notifications(kind="network_incident")["total"]
+    worker.tick(now=NOW + WAIT)  # A scan is told once most scans are over.
+    console.run_notifications([], now=NOW + WAIT)
+    return console.list_notifications(kind="network_scan")["total"]
 
 
 def publish_case(root, net, console):
@@ -265,6 +267,7 @@ def simulate():
         network, ssh, specs = fixture(root)
         net = network_store.NetworkStore(root / "network.sqlite")
         console = store.TelemetryStore(root / "console.sqlite")
+        advance(net, NOW)  # The first look at an empty store: a scan that begins later is told.
         notices = deliver(net, console, network, ssh, lose_ack=True)
         require(notices == 1, "expected one notification")
         incident, = console.list_incidents()
@@ -297,7 +300,8 @@ def simulate():
         for component in manifest["components"]:
             require(package.inspect_component(component, restored)["ok"], "failed component check")
         cohort = package.inspect_network_recovery(manifest, restored)
-        require(cohort["imported_topics"] == 1 and cohort["checkpoints"][0]["pending"], "pair mismatch")
+        # The case, which sends no notice of its own, and its scan.
+        require(cohort["imported_topics"] == 2 and cohort["checkpoints"][0]["pending"], "pair mismatch")
         restored_audit = json.loads((restored / "history" / "audit.json").read_text())
         require(first_break(restored_audit) is None and restored_audit == audit, "audit mismatch")
         net = network_store.NetworkStore(restored / "network.sqlite")

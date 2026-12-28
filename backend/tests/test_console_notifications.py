@@ -47,20 +47,117 @@ def test_delivery_survives_restart_replay_and_read_is_not_triage(store):
     assert reopened.read_notifications([item["id"]]) == {"changed": 0}
 
 
-def test_coalesces_new_evidence_until_cooldown_and_does_not_repeat_unchanged(store):
+def test_an_incident_that_goes_on_is_told_once_a_day_and_not_when_nothing_is_new(store):
+    def latest(hour):       # The made-up lines have to lie close together to be one incident, so its end is written by hand.
+        with store._connection(write=True) as db:
+            db.execute("UPDATE incidents SET last_ts=?", (NOW.timestamp() + 3600 * hour,))
     activity(store)
     tick(store)
+    for hour in range(1, 24):
+        activity(store, offset=10 * hour)
+        latest(hour)
+        tick(store, 3600 * hour)
+        assert len(inbox(store)) == 1
+    tick(store, 86400)
+    again, first = inbox(store)
+    assert first["payload"]["title"] == "需要关注的 SSH 事件" and again["payload"]["title"] == "SSH 事件仍在继续"
+    assert again["payload"]["evidence_count"] > first["payload"]["evidence_count"]
+    latest(3 * 24)
+    tick(store, 3 * 86400)
+    assert len(inbox(store)) == 2       # Nothing new has come.
+
+
+def test_an_attack_that_is_over_brings_no_reminder(store):
+    activity(store)
+    tick(store)
+    activity(store, offset=300)         # It goes on for some minutes after the notice.
+    for hour in range(1, 50):
+        tick(store, 3600 * hour)
+    assert len(inbox(store)) == 1
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_a_handled_incident_that_comes_back_is_told_again(store, monkeypatch, by_hand):
+    """Perhaps the block does not work. Who puts an incident back by hand knows about it."""
+    def at(seconds):
+        monkeypatch.setattr(module, "_now", lambda: NOW + timedelta(seconds=seconds))
+    activity(store, offset=7200 - 60)
+    tick(store)
+    incident = store.list_incidents()[0]["incident_id"]
+    at(60)
+    store.set_triage([incident], "resolved", actor="operator")
+    if by_hand:
+        store.set_triage([incident], "pending", actor="operator")
+    tick(store, 90)
+    assert len(inbox(store)) == 1
+    for hour in range(20):      # Lines from after the handling. The incident is told after the cooldown, and once.
+        at(100 + 3600 * hour)
+        activity(store, offset=7200 + 100 + hour)
+        assert store.triage_counts()["pending"] == 1
+        tick(store, 100 + 3600 * hour)
+    assert [item["payload"]["title"] for item in inbox(store)] == ([] if by_hand else ["处理过的 SSH 事件又有新日志"]) + ["需要关注的 SSH 事件"]
+
+
+def test_lines_from_before_a_block_do_not_say_that_it_does_not_work(store, monkeypatch):
+    """They can arrive after it, make an incident of their own and be joined with the handled one, which then comes back."""
+    activity(store, offset=7200 - 60)
+    tick(store)
+    incident = store.list_incidents()[0]["incident_id"]
+    monkeypatch.setattr(module, "_now", lambda: NOW + timedelta(seconds=60))
+    store.set_triage([incident], "resolved", actor="operator")
+    with store._connection(write=True) as db:
+        store._set_triage(db, incident, "pending", (NOW + timedelta(seconds=90)).isoformat(), actor="system", cause="merge")
+    for hour in range(1, 5):
+        tick(store, 3600 * hour)
+    assert "处理过的 SSH 事件又有新日志" not in [item["payload"]["title"] for item in inbox(store)]
+
+
+def test_an_incident_that_came_back_and_got_worse_still_says_so(store, monkeypatch):
+    activity(store, user="root", offset=7200 - 60)
+    tick(store)
+    incident = store.list_incidents()[0]["incident_id"]
+    for seconds in (60, 200):       # Handled twice before the notice could go out.
+        monkeypatch.setattr(module, "_now", lambda seconds=seconds: NOW + timedelta(seconds=seconds))
+        store.set_triage([incident], "resolved", actor="operator")
+        monkeypatch.setattr(module, "_now", lambda seconds=seconds: NOW + timedelta(seconds=seconds + 60))
+        activity(store, offset=7200 + seconds + 10, user="root" if seconds == 60 else "amara")
+        assert store.triage_counts()["pending"] == 1
+    tick(store, 4000)
+    titles = [item["payload"]["title"] for item in inbox(store)]
+    assert titles == ["处理过的 SSH 事件又有新日志", "需要关注的 SSH 事件"] and inbox(store)[0]["payload"]["back"] is True
+
+
+def test_lines_that_wait_while_a_notice_goes_out_bring_no_second_one(store, monkeypatch):
+    activity(store)
+    tick(store)
+    monkeypatch.setattr(module, "_now", lambda: NOW - timedelta(seconds=2))
     activity(store, offset=10)
-    tick(store, 30)
-    assert len(inbox(store)) == 1
-    activity(store, offset=20)
-    tick(store, 3599)
-    assert len(inbox(store)) == 1
-    tick(store, 3600)
-    assert len(inbox(store)) == 2
-    assert inbox(store)[0]["payload"]["evidence_count"] > inbox(store)[1]["payload"]["evidence_count"]
     tick(store, 7200)
-    assert len(inbox(store)) == 2
+    assert len(inbox(store)) == 1
+
+
+def test_a_further_server_is_told_once(store):
+    activity(store)
+    tick(store)
+    activity(store, source="source-b", offset=5)
+    # At once if the incidents of both servers go on under the name of the new one, else after the cooldown.
+    for seconds in (30, 3600, 7200, 80_000):
+        tick(store, seconds)
+    assert [item["payload"]["source_ids"] for item in inbox(store)] == [["source-a", "source-b"], ["source-a"]]
+    assert {(item["payload"]["priority"], item["payload"]["title"]) for item in inbox(store)} == {("P1", "需要关注的 SSH 事件")}
+
+
+def test_a_successful_login_is_told_even_if_the_priority_stays(store):
+    for number, user in enumerate(("amara", "bruno", "chidi", "amara")):     # so many that it is P1 already
+        activity(store, user=user, success=False, offset=1900 * number - 900, count=170, source="source-b" if number == 1 else "source-a")
+    tick(store)
+    before, = inbox(store)
+    activity(store, user="root", offset=6900)
+    tick(store, 3600)
+    after = inbox(store)[0]
+    assert len(inbox(store)) == 2 and after["payload"]["title"] == before["payload"]["title"]
+    assert before["payload"]["priority"] == after["payload"]["priority"]
+    assert [any("login succeeded" in reason for reason in item["payload"]["reasons"]) for item in (before, after)] == [False, True]
 
 
 def test_priority_escalation_bypasses_cooldown(store):

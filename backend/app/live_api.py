@@ -231,9 +231,15 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
         totals_worker = FillWorker(live_store)
         totals_worker.start()
         from .telemetry.notifications import NotificationWorker
+
+        def own_address(address):
+            return application.state.control.source_context(address)["management_protected"]
+
         notification_worker = None
         if application.state.config.notifications_enabled:
-            notification_worker = NotificationWorker(live_store, application.state.config)
+            notification_worker = NotificationWorker(live_store, application.state.config, protected=own_address,
+                                                     wrong_logins=application.state.operator_verifier.wrong_logins,
+                                                     network=application.state.network_store)
             notification_worker.start()
         from .telemetry.ai_triage import Service as AIService
         application.state.ai = ai if ai is not None else AIService.from_environment(live_store)
@@ -268,7 +274,8 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
                 sources=network_config.sources,
                 heartbeat_timeout=application.state.config.heartbeat_timeout_seconds,
                 notify=application.state.config.notifications_enabled,
-                failures=application.state.network_failures)
+                failures=application.state.network_failures,
+                protected=own_address)
             network_worker.start()
         application.state.network_worker = network_worker
         application.state.console_cache = ConsoleCache(
@@ -546,8 +553,8 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
     @application.get("/api/notifications", dependencies=[Depends(operator)])
     def notification_inbox(request: Request, page: int = Query(1, ge=1, le=1_000_000_000),
                            limit: int = Query(20, ge=1, le=100), unread: bool = False,
-                           kind: Literal["incident", "http_incident", "network_incident", "network_collection",
-                                         "collection", "health", "briefing"] | None = None):
+                           kind: Literal["incident", "http_incident", "network_incident", "network_scan", "access", "network_collection",
+                                         "collection", "health", "briefing", "not_scans"] | None = None):
         result = request.app.state.store.list_notifications(page=page, limit=limit, unread=unread, kind=kind)
         return {**result, "enabled": request.app.state.config.notifications_enabled,
                 "backup_monitor_configured": bool(request.app.state.config.notification_backup_directories)}

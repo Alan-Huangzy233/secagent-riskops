@@ -522,19 +522,41 @@ class Reconciliation:
                     "missing_incident",
                 )
             expected = {r["incident_id"]: "incident" for r in ssh_rows}
-            expected.update({r["incident_id"]: "network_incident" for r in net_rows})
+            # The earlier release told each network case. This one only marks a case as seen.
+            untold = {r["incident_id"] for r in net_rows}
+            # Every address is a stranger once, except the one from before the first look.
+            strangers, met = peers - {peer(0)}, 0
             source = {
                 r["topic"]: r
                 for r in net.execute("SELECT * FROM network_notice_outbox")
             }
             require(len(source) == n, "network_notice_count")
+            for topic, original in source.items():
+                imported = db.execute(
+                    "SELECT value FROM notification_meta WHERE name=?",
+                    ("network-import:" + topic,),
+                ).fetchone()
+                require(
+                    original["pending"] == original["cancelled"] == 0
+                    and imported is not None
+                    and json.loads(imported["value"]) == original["revision"] == 1,
+                    "notice_import",
+                )
             inbox = db.execute("SELECT * FROM notification_inbox").fetchall()
             keys = set()
             for row in inbox:
                 topic = row["topic"]
                 payload = json.loads(row["payload_json"])
                 identity = payload.get("incident_id")
-                if identity is None:
+                if row["kind"] == "access":
+                    require(
+                        topic == "ssh-new:" + payload["ip"]
+                        and payload["ip"] in strangers,
+                        "unexpected_visitor",
+                    )
+                    strangers.remove(payload["ip"])
+                    kind, met = "access", met + 1
+                elif identity is None:
                     require(
                         topic == "briefing:2026-10-14" and payload["log_count"] == 0,
                         "unexpected_briefing",
@@ -542,6 +564,9 @@ class Reconciliation:
                     kind = "briefing"
                 else:
                     kind = expected.pop(identity, None)
+                    if self.cross and identity in untold:
+                        untold.remove(identity)
+                        kind = "network_incident"
                 out = db.execute(
                     "SELECT * FROM notification_outbox WHERE topic=?", (topic,)
                 ).fetchone()
@@ -554,23 +579,17 @@ class Reconciliation:
                     "notification_reconciliation",
                 )
                 if kind == "network_incident":
-                    original = source[topic]
-                    imported = db.execute(
-                        "SELECT value FROM notification_meta WHERE name=?",
-                        ("network-import:" + topic,),
-                    ).fetchone()
                     require(
-                        original["pending"] == original["cancelled"] == 0
-                        and json.loads(original["payload_json"]) == payload
-                        and json.loads(imported["value"]) == original["revision"] == 1,
+                        json.loads(source[topic]["payload_json"]) == payload,
                         "notice_import",
                     )
                 keys.add((topic, row["revision"]))
             require(
                 not expected
-                and len(inbox) == len(keys) == 2 * n + 1
+                and (self.cross or not strangers)
+                and len(inbox) == len(keys) == 2 * n + 1 - len(untold) + met
                 and db.execute("SELECT count(*) FROM notification_outbox").fetchone()[0]
-                == 2 * n + 1,
+                == len(keys),
                 "notice_loss_or_repeat",
             )
         self.report["notifications"] = len(keys)
@@ -595,8 +614,8 @@ class Reconciliation:
             ).fetchall()
             require(
                 json.loads(imported[0]) == revision
-                and out[0] == "pending"
-                and [row[0] for row in awaiting] == ["incident", "network_incident"]
+                and out is None
+                and [row[0] for row in awaiting] == ["incident"]
                 and not db.execute(
                     "SELECT 1 FROM notification_inbox WHERE topic=?", (topic,)
                 ).fetchone(),

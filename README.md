@@ -181,6 +181,7 @@ raw logs ─► detection rules ─► alerts ─► dedup ─► correlate ─�
 | Alert reduction: dedup, correlation, explainable score, measured in [EVALUATION.md](./EVALUATION.md) | Approval service with a second approver and authenticated approvers |
 | Configurable model triage APIs with a shared budget; historical Claude results recorded and replayable ([guide](./docs/model-triage.md)) | Typed executors on real hosts (SSH, GitHub); only lab copies today |
 | SSH/auth detection rules: burst, slow scan, multiple accounts, cross-source, success after failures | Web console (SOC inbox, approval queue); `frontend/` is a placeholder |
+| Scan recognition from firewall logs: one row and one notice for each scan, with what every log can and cannot show; notices about first logins and unknown addresses ([guide](./docs/scan-detection.md)) | |
 | HTTP request-pattern rules, opt-in durable collection, versioned/scored cases, console notifications and daily briefings ([guide](./docs/http-ingestion.md)), plus a [same-host recovery drill and console restore history](./docs/http-recovery.md) | HTTP real-source acceptance and remote/whole-host recovery |
 | Evidence-grounded triage agent and skeptic gate | |
 | Fail-closed policy engine that refuses blank and ambiguous scope; hash-bound scope; approvals bound to the plan hash | |

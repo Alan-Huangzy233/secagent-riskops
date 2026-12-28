@@ -7,7 +7,7 @@ Cursors are checksummed navigation state, not an authorization boundary.
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -34,6 +34,9 @@ PROGRESS_STEPS = 1000
 DEADLINE_SECONDS = 2.0
 BUSY_SECONDS = 0.25
 MAX_WINDOW_US = 7 * 86_400_000_000
+MAX_PENDING = 500       # lines that are not in the index by address; with more of them the search reads the time range
+MAX_PLACES = 9_000      # lines of one address; with more of them the time range usually fills a page soon
+MAX_BOOTS = 256         # starts and registrations of one source
 MAX_SEQUENCE = (1 << 63) - 1
 LIMITATIONS = (
     "retained_observations_only", "history_may_be_incomplete", "logging_coverage_limited",
@@ -60,6 +63,29 @@ _SAME_TIME_SQL = (_SEARCH_COLUMNS + "WHERE source_id=? AND journal_realtime_us=?
                   "ORDER BY journal_realtime_us,seq LIMIT ?")
 _SEARCH_SQL = (_SEARCH_COLUMNS + "WHERE source_id=? AND journal_realtime_us>? AND journal_realtime_us<=? "
                "AND seq<=? ORDER BY journal_realtime_us,seq LIMIT ?")
+_ONE_SQL = _SEARCH_COLUMNS.replace(" INDEXED BY network_events_source_time", "") + "WHERE seq=?"
+# The analysis keeps a copy of each line in an index by address. It leads to the line itself through the receipt.
+_NEXT_SQL = "SELECT boot_id,source_profile_revision FROM network_context INDEXED BY network_context_peer WHERE source_id=? AND "
+# Two questions: for (boot_id,source_profile_revision)>(?,?) SQLite would read every line of the first boot.
+_NEXT_REVISION_SQL = _NEXT_SQL + "boot_id=? AND source_profile_revision>? ORDER BY source_profile_revision LIMIT 1"
+_NEXT_BOOT_SQL = _NEXT_SQL + "boot_id>? ORDER BY boot_id,source_profile_revision LIMIT 1"
+_PEER = "c.source_id=? AND c.boot_id=? AND c.source_profile_revision=? AND c.src_ip=?"
+_COUNT_SQL = f"SELECT count(*) FROM (SELECT 1 FROM network_context c INDEXED BY network_context_peer WHERE {_PEER} LIMIT ?)"
+# A line without a time has been removed: rightly, if nothing is left that came in before it, because the oldest go first.
+_LINE = "SELECT r.source_id,e.journal_realtime_us,e.seq,r.received_at_us,r.rowid AS place FROM "
+_JOIN = " LEFT JOIN network_events e ON e.source_id=r.source_id AND e.event_id=r.event_id WHERE r.kind='event' AND "
+_PEER_SQL = (_LINE + "network_context c INDEXED BY network_context_peer LEFT JOIN network_receipts r ON r.rowid=c.receipt_seq "
+             "LEFT JOIN network_events e ON e.source_id=r.source_id AND e.event_id=r.event_id WHERE (r.rowid IS NULL OR r.kind='event' "
+             "AND r.journal_realtime_us BETWEEN ? AND ? AND (e.seq IS NULL OR e.seq<=?)) AND " + _PEER)
+_OLDEST_SQL = ("SELECT e.received_at_us,r.rowid AS place FROM network_events e INDEXED BY network_events_expiry "
+               "LEFT JOIN network_receipts r ON r.source_id=e.source_id AND r.event_id=e.event_id ORDER BY e.received_at_us,e.seq LIMIT 1")
+# What the index does not know: lines that the analysis has not reached yet, and lines whose copy it has forgotten before
+# they went themselves. It forgets in the order in which they came in, so these came in before the first copy that is left.
+_PENDING_SQL = _LINE + "network_receipts r" + _JOIN + "r.rowid>?"
+_FIRST_SQL = "SELECT received_at_us,receipt_seq FROM network_context INDEXED BY network_context_expiry ORDER BY received_at_us,receipt_seq LIMIT 1"
+_EARLIER_SQL = ("SELECT source_id,journal_realtime_us,seq FROM network_events INDEXED BY network_events_expiry "
+                "WHERE received_at_us<? ORDER BY received_at_us,seq LIMIT ?")
+_SAME_MOMENT_SQL = _LINE + "(SELECT rowid,* FROM network_receipts WHERE rowid<? ORDER BY rowid DESC LIMIT ?) r" + _JOIN + "r.received_at_us=?"
 
 
 class NetworkSearchInvalid(ValueError):
@@ -280,38 +306,91 @@ def _event(row, source_id, budget):
     return {**result, **{key: row[key] for key in ("seq", "collected_at_us", "received_at_us")}}
 
 
-def _page(db, budget, query, first, last, limit, binding, snapshot, boundary):
-    lower_time, lower_seq = boundary if boundary is not None else (first, 0)
-    items = []
+def _by_address(db, budget, query, start, last, snapshot):
+    """Time and number of every line that can come from this address, in order. None: reading the time range is the better way."""
+    source = query["source_id"]
+    row = db.execute("SELECT CASE WHEN length(CAST(value AS BLOB))<=20 THEN value END FROM network_analysis_meta WHERE name='cursor'").fetchone()
+    reached = decode((row[0] or "null").encode()) if row else 0
+    if type(reached) is not int or not 0 <= reached <= MAX_SEQUENCE:
+        raise NetworkSearchUnavailable()
+    newest = db.execute("SELECT rowid FROM network_receipts ORDER BY rowid DESC LIMIT 1").fetchone()
+    if newest is None or not 0 <= newest[0] - reached <= MAX_PENDING:
+        return None
+    first = db.execute(_FIRST_SQL).fetchone()
+    forgotten = db.execute(_EARLIER_SQL, (first[0] if first else MAX_SEQUENCE, MAX_PENDING + 1)).fetchall()
+    if first:
+        forgotten += db.execute(_SAME_MOMENT_SQL, (first[1], MAX_PENDING + 1, first[0])).fetchall()
+    if len(forgotten) > MAX_PENDING:
+        return None
+    found, place, seen = [], None, 0
+    for _ in range(MAX_BOOTS + 1):
+        budget.check()
+        place = (place and db.execute(_NEXT_REVISION_SQL, (source, *place)).fetchone()
+                 or db.execute(_NEXT_BOOT_SQL, (source, place["boot_id"] if place else "")).fetchone())
+        if place is None:
+            break
+        seen += db.execute(_COUNT_SQL, (source, *place, query["ip"], MAX_PLACES + 1 - seen)).fetchone()[0]
+        if seen > MAX_PLACES:
+            return None
+        found += db.execute(_PEER_SQL, (start, last, snapshot, source, *place, query["ip"])).fetchall()
+        if any(row["place"] is None for row in found):
+            return None         # A copy whose receipt is lost leads nowhere.
+    else:
+        return None
+    found += [row for row in [*db.execute(_PENDING_SQL, (reached,)), *forgotten] if row["source_id"] == source]
+    missing = [(row["received_at_us"], row["place"]) for row in found if row["seq"] is None]
+    oldest = db.execute(_OLDEST_SQL).fetchone() if missing else None
+    if oldest and (oldest["place"] is None or max(missing) > tuple(oldest)):
+        return None         # The store is damaged. One lost line must not hide the others.
+    places = {(row["journal_realtime_us"], row["seq"]) for row in found
+              if row["seq"] is not None and start <= row["journal_realtime_us"] <= last and row["seq"] <= snapshot}
+    if len(places) > MAX_CANDIDATES:
+        raise NetworkSearchUnavailable()
+    return sorted(places)
+
+
+def _in_time(db, budget, query, last, snapshot, boundary):
+    """Every line of the source in this time."""
     candidates = 0
     seeks = (
-        (_SAME_TIME_SQL, (query["source_id"], lower_time, lower_seq, snapshot)),
-        (_SEARCH_SQL, (query["source_id"], lower_time, last, snapshot)),
+        (_SAME_TIME_SQL, (query["source_id"], *boundary, snapshot)),
+        (_SEARCH_SQL, (query["source_id"], boundary[0], last, snapshot)),
     )
     for sql, parameters in seeks:
         budget.check()
         rows = db.execute(sql, (MAX_RECORD_BYTES, *parameters, MAX_CANDIDATES + 1))
         try:
-            while True:
+            while (row := rows.fetchone()) is not None:
                 budget.check()
-                row = rows.fetchone()
-                if row is None:
-                    break
                 candidates += 1
                 if candidates > MAX_CANDIDATES:
                     raise NetworkSearchUnavailable()
-                event = _event(row, query["source_id"], budget)
-                if event["src_ip"] != query["ip"]:
-                    continue
-                if "protocol" in query and classify_event(event)["transport"] != query["protocol"]:
-                    continue
-                if len(items) == limit:
-                    previous = items[-1]
-                    token = _cursor(binding, snapshot, [previous["journal_realtime_us"], previous["seq"]])
-                    return items, token
-                items.append(event)
+                yield row
         finally:
             rows.close()
+
+
+def _page(db, budget, query, first, last, limit, binding, snapshot, boundary):
+    boundary = tuple(boundary) if boundary is not None else (first, 0)
+    places = _by_address(db, budget, query, boundary[0], last, snapshot)
+    if places is None:
+        rows = _in_time(db, budget, query, last, snapshot, boundary)
+    else:
+        rows = (db.execute(_ONE_SQL, (MAX_RECORD_BYTES, seq)).fetchone() for at, seq in places if (at, seq) > boundary)
+    items = []
+    with closing(rows):     # An error must not leave a reader open until after the database is closed.
+        for row in rows:
+            budget.check()
+            event = _event(row, query["source_id"], budget)
+            if event["src_ip"] != query["ip"]:
+                continue
+            if "protocol" in query and classify_event(event)["transport"] != query["protocol"]:
+                continue
+            if len(items) == limit:
+                previous = items[-1]
+                token = _cursor(binding, snapshot, [previous["journal_realtime_us"], previous["seq"]])
+                return items, token
+            items.append(event)
     return items, None
 
 

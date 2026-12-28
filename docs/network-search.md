@@ -50,8 +50,16 @@ not provide continuity guarantees across database restoration.
 
 ## Bounded, read-only access
 
-Lookup uses the existing source/time index and keyset pagination. It does not
-initialize, migrate or checkpoint a source database, run a detector or call a
+Lookup uses the index by address of the analysis copy, which leads to the retained line
+through its receipt, and keyset pagination by time. So the work for one address does not grow
+with the lines of all others, and a source with many lines can be searched for a whole week.
+Lines that this copy does not hold, because the analysis has not reached them yet or has
+forgotten them a moment before they went, are read one by one. The whole time range is read
+as before if there are more than 500 of them, if the address itself has more than 9,000
+lines, or if the store has lost a line or a receipt. The results are the same either way,
+but a look at the time range can need a shorter one.
+
+Lookup does not initialize, migrate or checkpoint a source database, run a detector or call a
 model. Read-only SQLite access can still use the normal WAL shared-memory
 sidecars; source rows and schema are not changed by lookup.
 

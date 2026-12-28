@@ -52,11 +52,11 @@ console notifications and UTC daily briefings are implemented. Current position:
   governance remain in #120 and [#152](https://github.com/Alan-Huangzy233/secagent-riskops/issues/152). Repository defaults
   remain opt-in.
 - **Recognise scans and attempts to get in** ([#151](https://github.com/Alan-Huangzy233/secagent-riskops/issues/151),
-  planned; [facts and stages](./docs/scan-detection.md)). The console shall show scans, for
-  example with nmap, and attempts to get in as such:
-  1. *Console only.* One row and one notice for each scan, however long it goes on, notices
-     about unknown addresses at SSH, and beside every result what the logs behind it cannot
-     show.
+  stage 1 implemented; [facts and stages](./docs/scan-detection.md)). The console shows scans,
+  for example with nmap, and attempts to get in as such:
+  1. *Console only, implemented.* One row and one notice for each scan, however long it goes
+     on, notices about unknown addresses at SSH, and beside every result what the logs behind
+     it cannot show.
   2. *An optional log rule with a limit for each sender.* It only writes, and the number of
      lines for one scan stays bounded.
   3. *More kinds of sources*, for example the logs of offered services.

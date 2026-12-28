@@ -18,8 +18,14 @@ SECTION = f"""<section id="network-section" aria-busy="false"><h2>网络检测</
 <p>每 15 分钟采样，至少需要连续一小时。仅估算稳定增长的项目，未知项可能更早耗尽。空心跳指已追平、没有记录或报告的批次。磁盘可用空间也受其他文件影响。</p>
 <p>用量达到 70% 时预警，各项均低于 65% 后解除。数据库页和文件总量分别限额，数据库页不含可重复使用的空页。日志过期一天后，对应的去重凭据与批次回执分批清理，累计数不变。达到上限可能中断采集，请核对存储与配额，保留游标和待发批次。</p></details>
 <details id="network-source-quality"><summary id="network-quality-summary">采集来源与覆盖限制</summary><p>采集问题与检测结果分开显示。采集心跳正常不代表覆盖完整；来源未接入或日志缺失时不能据此判断没有异常。</p><div class="table-wrap"><table><thead><tr><th>来源</th><th>最近采集</th><th>累计接收 / 拒收</th><th>历史覆盖限制</th></tr></thead><tbody id="network-sources"></tbody></table></div><p id="network-coverage"></p></details>
-<div class="detail-tabs" role="tablist" aria-label="网络内容"><button id="network-view-findings" type="button" role="tab" aria-controls="network-findings" aria-selected="true">检测事件</button><button id="network-view-logs" type="button" role="tab" aria-controls="network-logs" aria-selected="false" tabindex="-1">原始日志</button></div>
-<div id="network-findings" role="tabpanel" aria-labelledby="network-view-findings"><div class="actions"><label for="network-source">网络来源</label><select id="network-source"><option value="">全部</option></select><label for="network-focus">事件筛选</label><select id="network-focus"><option value="all">全部事件</option><option value="attention">优先核查</option><option value="low">低分事件</option><option value="stale">待重新核验</option><option value="retracted">已撤回</option></select><button id="network-refresh" type="button">刷新网络检测</button></div>
+<div class="detail-tabs" role="tablist" aria-label="网络内容"><button id="network-view-scans" type="button" role="tab" aria-controls="network-scans" aria-selected="true">扫描</button><button id="network-view-findings" type="button" role="tab" aria-controls="network-findings" aria-selected="false" tabindex="-1">检测事件</button><button id="network-view-logs" type="button" role="tab" aria-controls="network-logs" aria-selected="false" tabindex="-1">原始日志</button></div>
+<div id="network-scans" role="tabpanel" aria-labelledby="network-view-scans" aria-busy="false">
+<p id="network-scan-boundary">一次扫描一行，最近开始的在最前面：同一地址停顿不到 6 小时都算同一次，不论扫了几台服务器。端口数是下限，只统计写进防火墙日志的连接。名单为空不代表没有人扫描；被扫描不等于被入侵；来源地址可以伪造。</p>
+<ul id="network-sight" aria-label="各服务器能看到什么"></ul>
+<form id="network-scan-form" class="actions" novalidate><label for="network-scan-ip">来源 IP</label><input id="network-scan-ip" type="text" maxlength="64" autocomplete="off" placeholder="完整 IPv4 / IPv6，留空显示全部"><button type="submit">查询</button></form>
+<div class="table-wrap"><table aria-describedby="network-scan-boundary"><thead><tr><th>时间</th><th>来源</th><th>服务器</th><th>判断</th><th>问过的端口（至少）</th><th>查证</th></tr></thead><tbody id="network-scan-rows"></tbody></table></div>
+<div class="pager"><button id="network-scan-prev" type="button" disabled>上一页</button><span id="network-scan-page"></span><button id="network-scan-next" type="button" disabled>下一页</button></div><p id="network-scan-status" class="list-status" role="status" aria-live="polite"></p></div>
+<div id="network-findings" role="tabpanel" aria-labelledby="network-view-findings" hidden><div class="actions"><label for="network-source">网络来源</label><select id="network-source"><option value="">全部</option></select><label for="network-focus">事件筛选</label><select id="network-focus"><option value="all">全部事件</option><option value="attention">优先核查</option><option value="low">低分事件</option><option value="stale">待重新核验</option><option value="retracted">已撤回</option></select><button id="network-refresh" type="button">刷新网络检测</button></div>
 <div class="table-wrap"><table aria-describedby="network-boundary"><thead><tr><th>最近证据</th><th>来源</th><th>源 IP → 目的 IP</th><th>检测模式</th><th>评分 / 状态</th><th>详情</th></tr></thead><tbody id="network-rows"></tbody></table></div>
 <div class="pager"><button id="network-prev" type="button" disabled>上一页</button><span id="network-page"></span><button id="network-next" type="button" disabled>下一页</button></div><p id="network-status" class="list-status" role="status" aria-live="polite"></p></div>
 <div id="network-logs" role="tabpanel" aria-labelledby="network-view-logs" aria-busy="false" hidden>
@@ -53,7 +59,7 @@ STYLE = """
 #network-evidence td:nth-child(4),#network-log-rows td:nth-child(4){white-space:pre-line;min-width:154px}
 #network-sources td:nth-child(2){white-space:pre-line}
 @media(min-width:801px){#network-log-form>.search-fields:first-child{grid-template-columns:repeat(4,minmax(0,1fr))}}
-#network-logs table{min-width:760px}#network-log-dates{margin-top:12px;grid-template-columns:repeat(2,minmax(0,1fr))}#network-log-scope,#network-log-coverage,#network-log-timezone{font-size:13px;overflow-wrap:anywhere}#network-log-scope{white-space:pre-line}#network-logs [hidden],#network-findings[hidden],#network-logs[hidden]{display:none!important}#network-log-rows td{white-space:pre-line}#network-log-search{margin-top:8px}
+#network-scans table{min-width:860px}#network-scan-rows td{white-space:pre-line}#network-scan-rows td:nth-child(3){white-space:pre}#notification-rows p{white-space:pre-line}#network-scan-ip{min-width:min(25em,100%)}#network-sight{list-style:none;margin:8px 0;padding:0;color:#a9bacd;font-size:13px}#network-sight li{padding:3px 0;overflow-wrap:anywhere}#network-scans[hidden]{display:none!important}#network-logs table{min-width:760px}#network-log-dates{margin-top:12px;grid-template-columns:repeat(2,minmax(0,1fr))}#network-log-scope,#network-log-coverage,#network-log-timezone{font-size:13px;overflow-wrap:anywhere}#network-log-scope{white-space:pre-line}#network-logs [hidden],#network-findings[hidden],#network-logs[hidden]{display:none!important}#network-log-rows td{white-space:pre-line}#network-log-search{margin-top:8px}
 #network-dialog{position:fixed;inset:0 0 0 auto;margin:0;width:min(920px,100vw);max-width:100vw;height:100dvh;max-height:100dvh;border:0;border-left:1px solid #385475;background:#101d2e;color:#e7edf5;padding:22px}#network-dialog::backdrop{background:#030b17a6}.network-detail-body{height:100%;display:flex;flex-direction:column;gap:12px;min-width:0}.network-detail-scroll{min-height:0;overflow:auto;flex:1}#network-dialog .actions{margin:0;flex-shrink:0}#network-dialog .detail-tabs{margin:0;padding:0 0 10px;flex-shrink:0}#network-pane-evidence{display:flex;flex-direction:column;overflow:hidden}.network-detail-scroll .table-wrap{overflow:auto;min-height:0;flex:1}.network-detail-scroll .table-wrap table{min-width:720px}.network-detail-scroll .pager{flex-shrink:0}.network-detail-scroll p{font-size:13px}.network-detail-scroll details>summary{cursor:pointer;margin:12px 0}#network-detail-status:empty,#network-evidence-status:empty{display:none}#network-detail-status,#network-evidence-status{font-size:13px;margin:0}#network-provenance{margin-top:16px}
 @media(max-width:480px){#network-log-dates{grid-template-columns:1fr}#network-logs .pager{gap:8px}}
 @media(max-width:850px){#network-dialog{padding:16px}#network-dialog .drawer-heading h2{font-size:17px}#network-dialog .actions,#network-dialog .pager{gap:6px;font-size:12px}#network-dialog button{font-size:12px;padding:7px 9px}#network-section .actions{gap:8px}#network-source-quality .table-wrap{max-height:180px}}
@@ -292,11 +298,55 @@ function clearNetworkDetail(){++networkDetailRequest;++networkEvidenceRequest;ne
 function setNetworkDetailTab(name){if(!['overview','evidence'].includes(name))return;for(const key of ['overview','evidence']){$('network-pane-'+key).hidden=key!==name;$('network-tab-'+key).setAttribute('aria-selected',String(key===name));$('network-tab-'+key).tabIndex=key===name?0:-1;}}
 
 let networkLogSourceList=[],networkLogEnabled=false,networkLogQuery=null,networkLogPages=[],networkLogIndex=-1,networkLogRequest=0,networkLogController=null,networkLogLoading=false;
+const networkViews=['scans','findings','logs'];
 const networkLogRetention='仅查询当前保留的日志；采集缺口、日志限速与过期记录可能限制覆盖。';
 const networkLogLimitations={retained_observations_only:'仅包括已保留的观测记录',history_may_be_incomplete:'历史记录可能不完整',logging_coverage_limited:'采集与日志覆盖有限',observed_source_ip_only:'仅匹配观测到的源 IP，不能确认人员身份',late_receipts_excluded:'翻页沿用首次查询范围，之后收到的日志需刷新查询'};
 function setNetworkView(name){
- if(!['findings','logs'].includes(name))return;
- for(const key of ['findings','logs']){$('network-'+key).hidden=key!==name;$('network-view-'+key).setAttribute('aria-selected',String(key===name));$('network-view-'+key).tabIndex=key===name?0:-1;}
+ if(!networkViews.includes(name))return;
+ for(const key of networkViews){$('network-'+key).hidden=key!==name;$('network-view-'+key).setAttribute('aria-selected',String(key===name));$('network-view-'+key).tabIndex=key===name?0:-1;}
+}
+const scanSigns={inside:'来自内部网络',os:'nmap 的系统探测',nmap:'方式与 nmap 一致',odd:'发来正常程序不会发的数据包',fast:'短时间内试了多个端口',wide:'一天内试了多个端口'};
+const scanSight={
+ never:()=>'没有在看：还没有收到过防火墙日志。',
+ stopped:since=>`没有在看：自 ${when(since)} 起没有收到防火墙日志，这段时间有没有扫描无法判断。`,
+ sensor:()=>'能看到普通的端口扫描。看不到：只试开放端口或很少几个端口的来访、很慢的扫描、UDP 和 ACK 扫描。',
+ limited:()=>'只能看到一部分：防火墙日志有总量限制，扫描越短，越可能看不到。',
+ open:()=>'能看到被拦下的 TCP 连接。看不到：只试开放端口的来访、UDP 和 ACK 扫描。',
+ none:()=>'看不到扫描：登记的日志不包含被拦下的连接。'
+};
+function scanWhy(signs){return Object.keys(scanSigns).filter(sign=>signs.includes(sign)&&!(sign==='wide'&&signs.includes('fast'))).map(sign=>scanSigns[sign]);}
+let scanPage=1,scanPages=1,scanRequest=0,scanAddress='';
+function scanSpan(first,last){const from=when(first/1000),to=when(last/1000);return from===to?from:`${from}\n至 ${to}`;}
+function scanPorts(server){const some=(server.some||server.ports||[]).slice(0,12);return some.length?`至少 ${server.asked}${server.more?'+':''} 个端口：${some.join('、')}${server.asked>some.length?'…':''}`:`${server.odd} 个异常数据包`;}
+function scanValid(data,page){return networkPageValid(data,page)&&Array.isArray(data.sight)&&data.items.every(scan=>scan&&typeof scan.ip==='string'&&Number.isSafeInteger(scan.first)&&Number.isSafeInteger(scan.last)&&Array.isArray(scan.signs)&&scan.servers&&typeof scan.servers==='object'&&Object.values(scan.servers).every(server=>Array.isArray(server.ports)));}
+async function loadScans(page=scanPage,address=scanAddress){
+ const request=++scanRequest;$('network-scan-prev').disabled=$('network-scan-next').disabled=true;$('network-scans').setAttribute('aria-busy','true');text('network-scan-status','正在读取扫描名单…');
+ try{
+  const data=await get('/api/network/scans?'+new URLSearchParams({page:String(page),limit:'50',...(address?{ip:address}:{})}));if(request!==scanRequest)return;
+  if(data?.enabled===false){$('network-sight').replaceChildren();$('network-scan-rows').replaceChildren();empty($('network-scan-rows'),6,'网络来源尚未配置，看不到扫描。');text('network-scan-page','');text('network-scan-status','');return;}
+  if(!scanValid(data,page))throw new Error('扫描名单返回异常，请刷新重试。');
+  scanAddress=address;
+  $('network-sight').replaceChildren(...data.sight.map(item=>{const line=document.createElement('li');line.textContent=`${item.hostname||item.source_id}：${(scanSight[item.state]||scanSight.none)(item.since)}`;return line;}));
+  const names=new Map(data.sight.map(item=>[item.source_id,item.hostname||item.source_id])),rows=[];
+  for(const scan of data.items){
+   const tr=document.createElement('tr'),servers=Object.entries(scan.servers);cell(tr,scanSpan(scan.first,scan.last));
+   cell(tr,`${scan.ip}${scan.management_protected?'\n管理白名单':''}${scan.place?'\n'+scan.place:''}`);cell(tr,servers.map(([id])=>names.get(id)||id).join('\n'));
+   cell(tr,scanWhy(scan.signs).join('\n'));
+   cell(tr,servers.map(([id,server])=>(servers.length>1?(names.get(id)||id)+' ':'')+scanPorts(server)).join('\n'));
+   const action=cell(tr,'');for(const [id,server] of servers){
+    // The search takes seven days at most, half an hour before and after included. Of a longer scan it shows the end.
+    const last=server.last/1000,first=Math.max(server.first/1000,last-597600000),name=names.get(id)||id;
+    const button=networkLogAction({source_id:id,src_ip:scan.ip,first_seen:new Date(first).toISOString(),last_seen:new Date(last).toISOString()});
+    button.textContent=`查${servers.length>1?` ${name} `:''}${first>server.first/1000?'最后 7 天的':servers.length>1?'':'网络'}日志`;button.setAttribute('aria-label',`${button.textContent}：${scan.ip} → ${name}`);
+    action.append(button);
+   }
+   rows.push(tr);
+  }
+  $('network-scan-rows').replaceChildren(...rows);
+  if(!rows.length)empty($('network-scan-rows'),6,scanAddress?'没有记录到这个地址的扫描。很快结束的扫描、只试了几个端口的来访，日志里往往不够判断，所以不能说它没来过。':'还没有记录到扫描；没有记录不代表没有人扫描。');
+  scanPage=data.page;scanPages=data.total_pages;text('network-scan-page',`${scanAddress?`仅 ${scanAddress} · `:''}第 ${data.page} / ${data.total_pages} 页 · 共 ${data.total} 次扫描`);text('network-scan-status',data.pending?'还有未归并的日志，名单稍后更新。':'');
+ }catch(error){if(request===scanRequest)text('network-scan-status',error.message+' 已保留上次读取的名单。');}
+ finally{if(request===scanRequest){$('network-scans').setAttribute('aria-busy','false');$('network-scan-prev').disabled=scanPage<=1;$('network-scan-next').disabled=scanPage>=scanPages;}}
 }
 function networkLogSourceAvailable(){return networkLogEnabled&&networkLogSourceList.some(source=>source.source_id===$('network-log-source').value);}
 function networkLogPager(){
@@ -391,8 +441,8 @@ function networkLogAction(item){
  });return button;
 }
 function initializeNetworkLogs(){
- setNetworkView('findings');$('network-log-window').value='24h';text('network-log-timezone',`时间按浏览器时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone} 输入并转换为 UTC 查询；夏令时重复时刻使用浏览器的较早偏移。`);
- for(const name of ['findings','logs']){$('network-view-'+name).addEventListener('click',()=>setNetworkView(name));$('network-view-'+name).addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();const next=event.key==='Home'?'findings':event.key==='End'?'logs':name==='findings'?'logs':'findings';setNetworkView(next);$('network-view-'+next).focus?.();}});}
+ setNetworkView('scans');$('network-log-window').value='24h';text('network-log-timezone',`时间按浏览器时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone} 输入并转换为 UTC 查询；夏令时重复时刻使用浏览器的较早偏移。`);
+ for(const name of networkViews){$('network-view-'+name).addEventListener('click',()=>setNetworkView(name));$('network-view-'+name).addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();const place=networkViews.indexOf(name),next=event.key==='Home'?networkViews[0]:event.key==='End'?networkViews.at(-1):networkViews.at((place+(event.key==='ArrowRight'?1:-1))%networkViews.length);setNetworkView(next);$('network-view-'+next).focus?.();}});}
  for(const id of ['network-log-source','network-log-ip','network-log-start','network-log-end'])$(id).addEventListener(id==='network-log-source'?'change':'input',()=>invalidateNetworkLogs());
  $('network-log-protocol').addEventListener('change',()=>invalidateNetworkLogs());
  $('network-log-window').addEventListener('change',()=>{$('network-log-dates').hidden=$('network-log-window').value!=='custom';invalidateNetworkLogs();});
@@ -403,6 +453,8 @@ function initializeNetworkLogs(){
 
 function initializeNetwork(){
  setNetworkDetailTab('overview');initializeNetworkLogs();
+ $('network-scan-form').addEventListener('submit',event=>{event.preventDefault();return loadScans(1,$('network-scan-ip').value.trim());});
+ $('network-scan-prev').addEventListener('click',()=>loadScans(scanPage-1));$('network-scan-next').addEventListener('click',()=>loadScans(scanPage+1));
  for(const id of ['network-source','network-focus'])$(id).addEventListener('change',()=>loadNetwork(1));
  $('network-refresh').addEventListener('click',()=>loadNetwork());$('network-prev').addEventListener('click',()=>loadNetwork(networkPage-1));$('network-next').addEventListener('click',()=>loadNetwork(networkPage+1));
  $('network-close').addEventListener('click',()=>{const dialog=$('network-dialog');if(typeof dialog.close==='function')dialog.close();else{dialog.removeAttribute('open');clearNetworkDetail();}});$('network-dialog').addEventListener('close',clearNetworkDetail);

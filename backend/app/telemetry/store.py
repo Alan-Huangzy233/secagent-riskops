@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import collection, evidence_base, notifications, scoring, source_totals
+from . import collection, evidence_base, notifications, scoring, source_totals, visitors
 from .detection import MAX_WINDOW_SECONDS, RuleMatch, detect_matches
 from .event_batch import EventBatch
 from .sshd_parse import FAILURE_KINDS, parse_sshd
@@ -452,7 +452,8 @@ class TelemetryStore:
         except sqlite3.Error:
             return False
 
-    def run_notifications(self, sources, heartbeat_timeout=300, *, now=None, health=(), **kwargs):
+    def run_notifications(self, sources, heartbeat_timeout=300, *, now=None, health=(), protected=lambda address: False,
+                          wrong_logins=0, **kwargs):
         moment = _now().timestamp() if now is None else now
         pending = False
         try:
@@ -461,7 +462,15 @@ class TelemetryStore:
             # A slow/unavailable historical query must not stall urgent delivery.
             with self._connection(write=True) as db:
                 notifications._set(db, "briefing_error", "简报汇总暂时失败，将自动重试")
+        failed = False
+        try:    # On its own: trouble with the login lines must not hold up a notice about a full disk.
+            with self._connection(write=True) as db:
+                visitors.tick(db, moment, protected=protected, wrong_logins=wrong_logins)
+        except Exception as error:
+            logger.warning("notifications step=visitors error=%s", type(error).__name__)
+            failed = True
         with self._connection(write=True) as db:
+            health = [*health, *notifications.visitors_check(db, failed)]
             return {**notifications.tick(db, sources, heartbeat_timeout, moment, health=health, **kwargs),
                     "briefing_pending": pending}
 
@@ -469,8 +478,8 @@ class TelemetryStore:
         if isinstance(page, bool) or not isinstance(page, int) or page < 1:
             raise ValueError("page must be a positive integer")
         self._page(limit, 0)
-        if kind not in (None, "incident", "http_incident", "network_incident", "network_collection",
-                        "collection", "health", "briefing"):
+        if kind not in (None, "incident", "http_incident", "network_incident", "network_scan", "access", "network_collection",
+                        "collection", "health", "briefing", "not_scans"):
             raise ValueError("invalid notification kind")
         with self._connection() as db:
             return notifications.snapshot(db, page=page, limit=limit, unread=unread, kind=kind)

@@ -184,7 +184,7 @@ async function loadWorkspaceView(force=false){
   if(view==='incidents'){await cachedOrLiveList('incident',force);if(!controlsData&&!controlsPromise){controlsPromise=loadControls();try{await controlsPromise;}finally{controlsPromise=null;}}}
   else if(view==='events')await cachedOrLiveList('event',force);
   else if(view==='http')await loadHttp();
-  else if(view==='network')await loadNetwork();
+  else if(view==='network')await Promise.all([loadNetwork(),loadScans()]);
   else if(view==='joint')await loadJoint();
   else if(view==='notifications')await loadNotifications();
   else if(view==='collection')await loadCollection();
