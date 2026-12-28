@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 import pytest
 
-from app.telemetry import capacity, network_incidents as analysis, network_trim, network_worker
+from app.telemetry import capacity, network_incidents as analysis, network_scans, network_trim, network_worker
 from app.telemetry import notifications
 from app.telemetry.network_store import NetworkStore
 from app.telemetry.network_worker import NetworkWorker, publish, source_health
@@ -38,60 +38,85 @@ def stores(tmp_path):
     return NetworkStore(tmp_path/'network.sqlite'), TelemetryStore(tmp_path/'console.sqlite')
 
 
-def test_notification_import_survives_destination_commit_and_process_restart(stores):
-    store, console = stores
-    now = time.time()
+def scanned(store, now):
+    """The first start, then lines that are a scan, and the time until its notice is due."""
+    network_scans.advance(store, now)
     store.ingest(batch(), profile())
     drain(store, now)
-    case = store.incidents()['items'][0]
+    network_scans.advance(store, now)
+    network_scans.advance(store, now+network_scans.WAIT)
+    return now+network_scans.WAIT
+
+
+def told(console):
+    return [item for item in console.list_notifications()['items'] if item['kind'] != 'briefing']
+
+
+def test_the_notice_about_a_scan_survives_destination_commit_and_process_restart(stores):
+    store, console = stores
+    now = scanned(store, time.time())
     def crash():
         raise RuntimeError('simulated destination commit loss')
     with pytest.raises(RuntimeError):
-        publish(store, console, now, after_import=crash)
+        for _ in range(3):
+            publish(store, console, now, after_import=crash)
     restarted = NetworkStore(store.path)
-    assert publish(restarted, console, now) == 1
-    assert publish(restarted, console, now) == 0
+    while publish(restarted, console, now):
+        pass
     console.run_notifications([], now=now)
-    inbox = console.list_notifications(kind='network_incident')
-    assert inbox['total'] == 1
-    assert inbox['items'][0]['payload'] == case
-    assert console.list_notifications(kind='incident')['total'] == 0
-    assert console.list_notifications(kind='http_incident')['total'] == 0
+    notice, = told(console)
+    scan, = store.scans()['items']
+    assert notice['kind'] == 'network_scan' and notice['payload']['scans'][0]['ip'] == scan['ip'] and scan['told']
     assert console.list_events() == []
 
 
-def test_new_revision_race_is_not_acknowledged_by_previous_delivery(stores):
+def test_one_tick_looks_at_many_portions_of_a_first_start(stores, monkeypatch):
     store, console = stores
     now = time.time()
     store.ingest(batch(), profile())
-    drain(store, now)
+    monkeypatch.setattr(network_scans, 'LINES', 2)
+    real, steps = network_scans.advance, []
+    monkeypatch.setattr(network_scans, 'advance', lambda *args, **kwargs: steps.append(1) or real(*args, limit=2, **kwargs))
+    worker = NetworkWorker(store, console)
+    for _ in range(20):
+        if worker.tick(now=now)['caught_up']:
+            break
+    assert len(steps) > 5 and len(store.scans()['items']) == 1 and not store.scans()['pending']
+    steps.clear()
+    monkeypatch.setattr(network_worker, 'SCAN_SECONDS', 0)
+    worker.tick(now=now)
+    assert len(steps) == 1
+
+
+def test_the_cases_of_a_scan_send_no_notice_of_their_own(stores):
+    """One scan of some hours is several cases, and each of them changes all the time."""
+    store, console = stores
+    now = scanned(store, time.time())
     def revise():
-        store.ingest(batch(10, 11, before='opaque-cursor-9'), profile())
-        drain(store, now+1)
-    publish(store, console, now, after_import=revise)
-    assert publish(store, console, now+1) == 1
+        if store.incidents()['items'][0]['revision'] == 1:
+            store.ingest(batch(10, 11, before='opaque-cursor-9'), profile())
+            drain(store, now+1)
+    while publish(store, console, now, after_import=revise):
+        pass
     console.run_notifications([], now=now+1)
-    inbox = console.list_notifications(kind='network_incident')
-    assert inbox['total'] == 1 and inbox['items'][0]['payload']['revision'] == 2
+    assert store.incidents()['items'][0]['revision'] == 2
+    assert [notice['kind'] for notice in told(console)] == ['network_scan']
+    with store.connection() as db, console._connection() as other:
+        for topic, revision, pending in db.execute('SELECT topic,revision,pending FROM network_notice_outbox'):
+            assert not pending and notifications._get(other, 'network-import:'+topic) == revision
 
 
-def test_stale_revision_cancels_pending_notice_but_preserves_delivered_history(stores, monkeypatch):
+def test_a_waiting_notice_about_a_case_goes_with_the_update(stores):
     store, console = stores
-    now = time.time()
-    store.ingest(batch(), profile())
-    drain(store, now)
-    publish(store, console, now)
+    now = scanned(store, time.time())
+    with console._connection(write=True) as db:     # An earlier release has made it.
+        with store.connection() as source:
+            topic = source.execute("SELECT topic FROM network_notice_outbox WHERE topic NOT LIKE '%:scan:%'").fetchone()[0]
+        notifications.enqueue(db, topic, 'network_incident', store.incidents()['items'][0], now, priority=1)
+    while publish(store, console, now):
+        pass
     console.run_notifications([], now=now)
-    first = console.list_notifications(kind='network_incident')['items'][0]
-    monkeypatch.setattr(analysis, 'MAX_CONTEXT_RECORDS', 10)
-    store.ingest(batch(10, 11, before='opaque-cursor-9'), profile())
-    drain(store, now+1)
-    assert store.incidents()['items'][0]['stale']
-    publish(store, console, now+1)
-    console.run_notifications([], now=now+4000)
-    assert console.list_notifications(kind='network_incident')['items'] == [first]
-    with console._connection() as db:
-        assert db.execute("SELECT count(*) FROM notification_outbox WHERE kind='network_incident' AND state='pending'").fetchone()[0] == 0
+    assert [notice['kind'] for notice in told(console)] == ['network_scan']
 
 
 def test_collection_health_is_separate_deduplicated_and_recovers(stores):

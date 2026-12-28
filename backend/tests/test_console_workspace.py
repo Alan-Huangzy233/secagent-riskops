@@ -104,7 +104,7 @@ def test_views_that_do_not_need_the_overview_do_not_wait_for_it():
     run_dashboard(FIXTURE + r"""
 fixture.state='warming';fixture.data=null;const direct=route;
 route=path=>path.startsWith('/api/notifications')?response({items:[],page:1,total_pages:1,total:0,unread:0,health:[]}):path==='/api/network/status'?response({enabled:false}):direct(path);
-for(const event of [undefined,{manual:true}])for(const [view,reads] of [['notifications',1],['network',1],['events',0],['incidents',0],['overview',0]]){
+for(const event of [undefined,{manual:true}])for(const [view,reads] of [['notifications',1],['network',2],['events',0],['incidents',0],['overview',0]]){
  setWorkspace(view);calls.length=0;await refreshWorkspace(event);
  assert.equal(calls.filter(call=>call.path!=='/api/console/bootstrap').length,reads,view);
  assert.equal(timers[timers.length-1].ms,2000);assert.match($('console-sync').textContent,/正在准备数据/);
@@ -112,7 +112,7 @@ for(const event of [undefined,{manual:true}])for(const [view,reads] of [['notifi
 }
 // Nor do they when it cannot be prepared at all.
 const others=route;route=path=>path==='/api/console/bootstrap'?{ok:false,status:503,json:async()=>({detail:'unavailable'})}:others(path);
-for(const [view,reads] of [['notifications',1],['network',1],['events',0],['incidents',0],['overview',0]]){
+for(const [view,reads] of [['notifications',1],['network',2],['events',0],['incidents',0],['overview',0]]){
  setWorkspace(view);calls.length=0;await refreshWorkspace();
  assert.equal(calls.filter(call=>call.path!=='/api/console/bootstrap').length,reads,view);assert.equal(timers[timers.length-1].ms,15000);
 }

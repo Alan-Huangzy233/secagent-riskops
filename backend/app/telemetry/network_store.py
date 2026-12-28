@@ -18,7 +18,7 @@ import time
 
 from .network_parse import SourceProfile
 from .network_protocol import encode, fingerprint, validate_batch
-from . import network_coverage, network_incidents, network_totals
+from . import network_coverage, network_incidents, network_scans, network_totals
 
 
 SCHEMA_VERSION = 2
@@ -525,6 +525,11 @@ class NetworkStore:
         with self.connection() as db:
             db.execute("BEGIN")
             return network_incidents.list_cases(db, **kwargs)
+
+    def scans(self, **kwargs):
+        with self.connection() as db:
+            db.execute("BEGIN")
+            return network_scans.listing(db, **kwargs)
 
     def incident(self, identity, revision=None):
         with self.connection() as db:

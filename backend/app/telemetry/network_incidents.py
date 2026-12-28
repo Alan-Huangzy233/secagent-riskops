@@ -12,7 +12,7 @@ import json
 import math
 import uuid
 
-from .network_detection import detect_network, RULE_ID, RULE_VERSION
+from .network_detection import detect_network, RULE_ID, RULE_VERSION, SCAN_LABELS
 from .network_protocol import encode, event_from_dict, fingerprint
 
 
@@ -220,7 +220,7 @@ def intake(db, now, limit):
                    (cursor, event.source_id, event.boot_id, event.source_profile_revision,
                     event.src_ip, event.dst_ip, event.journal_monotonic_us, row["received_at_us"], raw[0]))
         _source_coverage(db, event.source_id, event.coverage)
-        for hour in _buckets(event.journal_monotonic_us):
+        for hour in () if event.log_label in SCAN_LABELS else _buckets(event.journal_monotonic_us):
             _dirty(db, (event.source_id, event.boot_id, event.source_profile_revision,
                         event.src_ip, event.dst_ip, hour), now)
     set_meta(db, "cursor", cursor)

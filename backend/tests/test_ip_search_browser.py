@@ -54,6 +54,7 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
     return jsonReply(route,{...envelope([{source_id:'source-a',event_id:'event-'+page,src_ip:canonical,event_type:'auth_failure',timestamp:'2026-01-01T12:00:00Z',message:'synthetic retained SSH evidence page '+page}],page),snapshot:q.get('snapshot')||'r1:77'});
    }
    if(path==='/api/network/status')return jsonReply(route,networkFixture);
+   if(path==='/api/network/scans')return jsonReply(route,{enabled:true,pending:false,items:[],sight:[],page:1,total_pages:1,total:0});
    if(path==='/api/network/incidents')return jsonReply(route,{items:[networkRecord],page:1,total_pages:1,total:1});
    if(path==='/api/network/incidents/NET-example')return jsonReply(route,networkRecord);
    if(path==='/api/network/incidents/NET-example/evidence')return jsonReply(route,{incident_id:networkRecord.incident_id,revision:2,items:[networkEvent],page:1,total_pages:1,total:1});
@@ -105,7 +106,7 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
   await page.locator('#event-search-options summary').click();await page.locator('#search-username').fill('previous-user');await page.locator('#search-q').fill('previous-keyword');
   await search('event','192.0.2.17');assert.equal(last('event').username,'previous-user');
   // Keyboard activation of a network list pivot clears unrelated filters.
-  await page.locator('#workspace-tab-network').click();await page.locator('#network-rows').getByRole('button',{name:'查 SSH 告警：198.51.100.23',exact:true}).waitFor();
+  await page.locator('#workspace-tab-network').click();await page.locator('#network-view-findings').click();await page.locator('#network-rows').getByRole('button',{name:'查 SSH 告警：198.51.100.23',exact:true}).waitFor();
   q=await act('incident',async()=>{const pivot=page.locator('#network-rows').getByRole('button',{name:'查 SSH 告警：198.51.100.23',exact:true});await pivot.focus();await pivot.press('Enter');});
   assert.equal(q.source_id,undefined);assert.equal(q.triage,'all');assert.equal(q.focus,'all');assert.equal(q.ip,networkRecord.src_ip);
   assert.equal(Date.parse(q.start),Date.parse(networkRecord.first_seen)-1800000);assert.equal(Date.parse(q.end),Date.parse(networkRecord.last_seen)+1800000);

@@ -1,6 +1,7 @@
 """Opt-in authenticated network ingestion and operator-only inspection."""
 import hashlib
 import hmac
+import ipaddress
 import time
 from typing import Literal
 
@@ -8,7 +9,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
 
-from . import capacity, network_failures, notifications
+from . import capacity, network_failures, network_scans, notifications
 from .network_classify import with_protocols
 from .network_protocol import MAX_BATCH_BYTES, decode, validate_batch
 from .network_store import NetworkStoreError
@@ -171,6 +172,29 @@ def register_routes(application, operator):
         except Exception:
             raise HTTPException(503, "Network storage status unavailable") from None
 
+
+    @application.get("/api/network/scans", dependencies=[Depends(operator)])
+    def scans(request: Request, page: int = Query(1, ge=1, le=1_000_000), limit: int = Query(50, ge=1, le=100),
+              source_id: str | None = Query(None, max_length=64), ip: str | None = Query(None, min_length=1, max_length=64)):
+        config = request.app.state.config.network_ingest
+        if config is None:
+            return {"enabled": False}
+        if source_id is not None and not any(source.id == source_id for source in config.sources):
+            raise HTTPException(404, "Network source is not configured")
+        try:
+            address = None if ip is None else str(ipaddress.ip_address(ip.strip()))
+        except ValueError:
+            raise HTTPException(422, "请输入完整的 IPv4 或 IPv6 地址。") from None
+        try:
+            result = request.app.state.network_store.scans(page=page, limit=limit, source_id=source_id, address=address)
+            status = {item["source_id"]: item for item in source_status(request)}
+        except Exception:
+            raise HTTPException(503, "扫描名单暂时无法读取。") from None
+        for scan in result["items"]:
+            scan["management_protected"] = request.app.state.control.source_context(scan["ip"])["management_protected"]
+            place = request.app.state.geoip.lookup(scan["ip"])
+            scan["place"] = " · ".join(filter(None, (place["country"], place["network_name"])))
+        return {**result, "enabled": True, "sight": [network_scans.sight(source, status[source.id]) for source in config.sources]}
 
     @application.get("/api/network/incidents", dependencies=[Depends(operator)])
     def incidents(request: Request, page: int = Query(1, ge=1, le=1_000_000),

@@ -20,6 +20,9 @@ RULE_ID = "network_tcp_multi_port_probe"
 RULE_VERSION = 1
 WINDOW_SECONDS = 300
 MIN_DISTINCT_PORTS = 10
+# An optional log rule with a limit for each sender writes these labels, from the eighth port of a sender within an hour on.
+# Each line speaks for itself, so network_scans reads them and the cases leave them out.
+SCAN_LABELS = frozenset({"[SCAN]"})
 MAX_INPUT_RECORDS = 10_000
 MAX_INPUT_BYTES = 16 * 1024 * 1024
 MAX_MAINTENANCE_WINDOWS = 64

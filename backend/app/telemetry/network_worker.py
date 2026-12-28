@@ -4,11 +4,12 @@ import logging
 import threading
 import time
 
-from . import capacity, network_incidents, network_trim, notifications
+from . import capacity, network_incidents, network_scans, network_trim, notifications
 
 logger = logging.getLogger(__name__)
 CAPACITY_STEPS = (70, 80, 90, 95, 100)  # Percent.
 CAPACITY_END = 65  # An open problem ends below this: usage may settle around the first step.
+SCAN_SECONDS = 1.0  # Steps of the scan detection in a row. The first start has the lines of weeks to look at.
 
 
 def publish(store, console, now, *, limit=50, after_import=None):
@@ -24,12 +25,12 @@ def publish(store, console, now, *, limit=50, after_import=None):
             previous = notifications._get(db, key, 0)
             if row["revision"] > previous:
                 payload = json.loads(row["payload_json"])
-                if row["cancelled"]:
+                if "scans" in payload:
+                    notifications.enqueue(db, row["topic"], "network_scan", payload, now, priority=1)
+                else:
+                    # The notice about the scan covers its cases, however many hours it goes on.
                     db.execute("UPDATE notification_outbox SET state='cancelled' "
                                "WHERE topic=? AND state='pending'", (row["topic"],))
-                else:
-                    notifications.enqueue(db, row["topic"], "network_incident", payload, now,
-                        priority=1, object_id=payload["incident_id"])
                 notifications._set(db, key, row["revision"])
         if after_import:
             after_import()
@@ -132,8 +133,8 @@ def capacity_health(store, console, now):
 
 class NetworkWorker:
     def __init__(self, store, console, *, sources=(), heartbeat_timeout=180,
-                 notify=True, interval=5, failures=None):
-        self.store, self.console, self.failures = store, console, failures
+                 notify=True, interval=5, failures=None, protected=lambda address: False):
+        self.store, self.console, self.failures, self.protected = store, console, failures, protected
         self.sources, self.heartbeat_timeout = sources, heartbeat_timeout
         self.notify, self.interval = notify, interval
         self.last_sample = self.last_trim = None
@@ -189,6 +190,16 @@ class NetworkWorker:
                     self._log("trim", error)
                     capacity_error = capacity_error or "过期投递记录清理暂时失败，将自动重试"
             result = network_incidents.process(self.store, moment)
+            try:
+                until = time.monotonic() + SCAN_SECONDS
+                while (behind := network_scans.advance(self.store, moment, protected=self.protected)) and time.monotonic() < until:
+                    if self.stop.wait(.1):      # A delivery that waits looks every tenth of a second whether it can go on.
+                        break
+                result["caught_up"] = not behind and result["caught_up"]
+            except Exception as error:   # The cases are saved already.
+                result["caught_up"] = False
+                self._log("scans", error)
+                capacity_error = capacity_error or "扫描名单暂时无法更新，将自动重试"
             if self.notify:
                 try:
                     publish(self.store, self.console, moment)

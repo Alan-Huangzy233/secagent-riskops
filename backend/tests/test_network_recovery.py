@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.telemetry import network_store
+from app.telemetry import network_scans, network_store
 from app.telemetry.network_protocol import encode, fingerprint
 from app.telemetry.network_store import NetworkStore
 from app.telemetry.network_worker import publish
@@ -382,11 +382,17 @@ def test_cross_database_notification_mismatch_rejected(deployment, checkpoint):
 def test_encrypted_restore_retries_notice_once_and_rejects_mixed_state(
     deployment, signing_key, tmp_path
 ):
+    network_scans.advance(deployment["network"], NOW)
     seed(deployment)
     drain(deployment["network"])
+    for wait in (0, network_scans.WAIT):
+        network_scans.advance(deployment["network"], NOW + wait)
+    imported = []
 
     def crash():
-        raise RuntimeError("test crash after console commit")
+        imported.append(1)
+        if len(imported) == 2:      # after the case the notice about the scan
+            raise RuntimeError("test crash after console commit")
 
     with pytest.raises(RuntimeError):
         publish(deployment["network"], deployment["console"], NOW, after_import=crash)
@@ -398,11 +404,11 @@ def test_encrypted_restore_retries_notice_once_and_rejects_mixed_state(
     assert saved.incidents()["total"] == 1
     assert publish(saved, console, NOW + 1) == 1
     console.run_notifications([], now=NOW + 1000)
-    total = console.list_notifications(kind="network_incident")["total"]
+    total = console.list_notifications(kind="network_scan")["total"]
     assert total == 1
     assert publish(saved, console, NOW + 1001) == 0
     console.run_notifications([], now=NOW + 2000)
-    assert console.list_notifications(kind="network_incident")["total"] == total
+    assert console.list_notifications(kind="network_scan")["total"] == total
     # Verification is performed before starting writers. Check a separately
     # extracted set, then prove a foreign cursor cannot pass the cohort check.
     untouched = tmp_path / "untouched"

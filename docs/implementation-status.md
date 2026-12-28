@@ -85,6 +85,7 @@ Run it: `make install && make test && make demo`.
 | sshd 完整对端解析、认证前断开/协议探测、受保护的历史派生字段回填 | `backend/app/telemetry/sshd_parse.py`, `scripts/reparse_ssh_telemetry.py` |
 | 分视图表格与详情抽屉、按需查询及可选 1/5/15 分钟刷新；可选服务器首屏预载与后台同步，显示更新时间，保留分页查询边界 | `backend/app/telemetry/dashboard.py`, `console_workspace.py`, `console_cache.py`, [说明](console-workspace.md) |
 | 主动触发 AbuseIPDB 风险分、5 分钟缓存、服务端 Key 与限额处理 | `backend/app/telemetry/abuseipdb.py` |
+| 扫描识别：从防火墙日志归并，每次扫描一行、通知一次，并说明每台服务器的日志能看到什么；访问提醒：新地址首次登录、陌生内网地址、首个公网来源、扫描脚本痕迹、控制台多次登录失败 | `backend/app/telemetry/network_scans.py`, `visitors.py`, [说明](scan-detection.md) |
 | SSH 短时/慢速、多账号、跨来源、失败后成功关联；共享证据合并、按参与来源筛选 | `backend/app/telemetry/detection.py`, `backend/app/telemetry/store.py` |
 | 历史告警预览、独立备份后重评估、原始记录与回执完整性校验 | `scripts/rebuild_ssh_detections.py`, `docs/ssh-detection.md` |
 | 日志组合检索（来源 / IP / 账号 / 类型 / 关键字 / 时间范围）、按回执 rowid 固定的分页快照、告警详情与完整证据分页 | `backend/app/telemetry/store.py`, `backend/app/live_api.py`, `backend/app/telemetry/dashboard.py` |

@@ -236,3 +236,26 @@ def test_rejected_record_duplicate_stays_visible_as_degraded(config):
         assert ack['rejected'] == 0 and ack['duplicates'] == 1
         source = read(client, 'sources').json()['items'][0]
         assert source['status'] == 'degraded' and source['rejected_total'] == 1
+
+
+def test_the_list_of_scans_marks_own_addresses_and_never_hides_a_silent_server(config):
+    control = SimpleNamespace(block_listener=None, source_context=lambda address: {'management_protected': address == '198.51.100.9'})
+    with TestClient(create_app(config, control=control, ai=SimpleNamespace())) as client:
+        assert client.get('/api/network/scans').status_code == 401
+        assert client.get('/api/network/scans', headers={'Authorization': 'Bearer '+NET_TOKEN}).status_code == 401
+        empty = read(client, 'scans').json()
+        assert (empty['items'], [item['state'] for item in empty['sight']]) == ([], ['never'])
+        for index in range(8):
+            assert post(client, payload(index, before=f'opaque-cursor-{index-1}' if index else None)).status_code == 200
+        deadline = time.monotonic() + 30
+        while not (found := read(client, 'scans').json())['items'] and time.monotonic() < deadline:
+            time.sleep(.2)
+        scan, = found['items']
+        assert (scan['ip'], scan['management_protected'], scan['place'], scan['signs']) == ('198.51.100.9', True, '', ['fast', 'wide'])
+        assert found['sight'][0]['state'] in ('limited', 'stopped')
+        assert read(client, 'scans', ip='198.51.100.9', source_id='net-a').json()['total'] == 1
+        assert read(client, 'scans', ip='198.51.100.99').json()['total'] == 0
+        assert read(client, 'scans', ip='198.51.100.0/24').status_code == 422
+        assert read(client, 'scans', source_id='not-enrolled').status_code == 404
+    with TestClient(app(config.model_copy(update={'network_ingest': None}))) as client:
+        assert read(client, 'scans').json() == {'enabled': False}
