@@ -45,6 +45,9 @@ OFFSITE_FIELDS = {"format", "checked_at", "newest_package_at", "newest_captured_
                   "newest_confirmed_at", "packages", "unreadable"}
 SPACE_WAIT_SECONDS = 6 * 3600  # The nightly jobs need a lot of space for a while and give it back.
 JOINT_WAIT_SECONDS = 12 * 3600  # The nightly jobs stop the joint cases while they run.
+NETWORK_WAIT_SECONDS = 2 * 3600  # The first start after an update can have a lot to read.
+VISITORS_WAIT_SECONDS = 3600
+ONGOING_SECONDS = 6 * 3600  # An incident without a new line for so long does not go on.
 RECORD_WAIT_SECONDS = 70 * 60  # The timer renews an old record two minutes after boot or on the next full hour.
 QUIET_SECONDS = 6 * 3600  # The log of a server on the Internet hardly ever pauses for so long by itself.
 CALM_SECONDS = 3600  # Silence says nothing until a server, and the hub that asks it, have worked for so long.
@@ -93,7 +96,10 @@ def enqueue(db, topic, kind, payload, now, *, priority=0, object_id=None, cooldo
 
 
 def incident(db, incident_id, now):
-    row = db.execute("""SELECT i.incident_id,i.src_ip,i.last_seen,s.score,s.priority,s.reasons_json,d.evidence_count
+    # ``back_at``: when lines from after its latest handling brought it back.
+    row = db.execute("""SELECT i.incident_id,i.src_ip,i.last_seen,s.score,s.priority,s.reasons_json,d.evidence_count,i.last_ts,
+        CASE WHEN t.actor='system' AND i.last_ts>(SELECT max(l.ts) FROM incident_triage_log l
+            WHERE l.incident_id=i.incident_id AND l.to_state!='pending') THEN t.state_ts END AS back_at
         FROM incidents i JOIN incident_scores s USING(incident_id) JOIN incident_details d USING(incident_id)
         LEFT JOIN incident_triage t USING(incident_id)
         WHERE i.incident_id=? AND i.status!='merged' AND coalesce(t.state,'pending')='pending'
@@ -107,9 +113,25 @@ def incident(db, incident_id, now):
                "reasons": json.loads(row["reasons_json"]),
                "source_ids": [r[0] for r in db.execute(
                    "SELECT source_id FROM incident_sources WHERE incident_id=? ORDER BY source_id", (incident_id,))]}
-    del payload["reasons_json"]
-    enqueue(db, topic, "incident", payload, now, priority={"P1": 3, "P2": 2, "P3": 1}[row["priority"]],
-            object_id=incident_id)
+    del payload["reasons_json"], payload["last_ts"], payload["back_at"]
+    rank = {"P1": 3, "P2": 2, "P3": 1}[row["priority"]]
+    old = db.execute("SELECT payload_json,priority,state,last_delivered_at FROM notification_outbox WHERE topic=?", (topic,)).fetchone()
+    if old and old["last_delivered_at"] is not None and row["back_at"] is not None and row["back_at"] > old["last_delivered_at"]:
+        payload.update(title="处理过的 SSH 事件又有新日志", back=True)       # Perhaps the block does not work.
+    elif old and old["state"] in ("pending", "delivered"):
+        before = json.loads(old["payload_json"])
+        succeeded = [any("login succeeded" in reason for reason in some["reasons"]) for some in (before, payload)]
+        worse = rank > old["priority"] or not set(payload["source_ids"]) <= set(before["source_ids"]) or succeeded == [False, True]
+        if old["state"] == "pending":
+            payload["title"] = payload["title"] if worse else before["title"]
+        elif not worse:
+            # It goes on and only its numbers change. The list shows them, and a reminder comes once a day. A delivery of
+            # lines can have begun a moment before the notice went out, so its ``now`` can be the earlier one.
+            if (payload["evidence_count"] == before["evidence_count"] or now - row["last_ts"] > ONGOING_SECONDS
+                    or abs(now - old["last_delivered_at"]) < REMINDER_SECONDS):
+                return
+            payload["title"] = "SSH 事件仍在继续"
+    enqueue(db, topic, "incident", payload, now, priority=rank, object_id=incident_id)
 
 
 def last_payload(db, topic):
@@ -360,6 +382,28 @@ def _joint_checks(config, now):
     return checks
 
 
+def _network_checks(store, now):
+    """Network lines that nobody looks at would be scans that nobody hears of."""
+    if store is None:
+        return []
+    from .network_scans import oldest_waiting
+    check = {"key": "network-analysis", "wait": NETWORK_WAIT_SECONDS}
+    try:
+        oldest = oldest_waiting(store)
+    except Exception:   # Whatever it is: this must not hold up the other notices.
+        return [{**check, "status": "unknown", "title": "无法核实网络日志是否在检测，请告知维护人员"}]
+    late = oldest is not None and now - oldest > 3600
+    return [{**check, "status": "late" if late else "ok", "title": "网络日志超过 3 小时没有检测，期间的扫描要等恢复后才会提醒，请告知维护人员" if late else "网络日志已恢复检测"}]
+
+
+def visitors_check(db, failed):
+    """A look at the login lines that fails in every round must not look like peace. ``ok`` is only there to end a problem."""
+    if not failed and not _get(db, "condition:health:visitors"):
+        return []
+    return [{"key": "visitors", "status": "unknown" if failed else "ok", "wait": VISITORS_WAIT_SECONDS,
+             "title": "登录日志里的新访客无法检查，期间的陌生登录要等恢复后才会提醒，请告知维护人员" if failed else "新访客检查已恢复"}]
+
+
 def advance_briefing(store, now, *, batch_size=1000):
     """Read one bounded page without a write lock; checkpoint with compare-and-set.
 
@@ -457,8 +501,10 @@ def tick(db, sources, heartbeat_timeout, now, *, health=(), deliver=deliver_cons
     db.execute("UPDATE notification_outbox SET due_at=? WHERE state='pending' AND due_at>?",
                (now, now + 2 * COOLDOWN_SECONDS))
     sent = failed = 0
-    due = db.execute("""SELECT * FROM notification_outbox WHERE state='pending' AND due_at<=?
-        ORDER BY due_at,topic LIMIT ?""", (now, DELIVERY_LIMIT)).fetchall()
+    # Most places go to the important ones, because many small ones must not hold them up, and the rest to the oldest.
+    places = [db.execute(f"SELECT * FROM notification_outbox WHERE state='pending' AND due_at<=? ORDER BY {order} LIMIT ?", (now, limit)).fetchall()
+              for order, limit in (("priority DESC,due_at,topic", DELIVERY_LIMIT * 4 // 5), ("due_at,topic", DELIVERY_LIMIT))]
+    due = list({row["topic"]: row for rows in places for row in rows}.values())[:DELIVERY_LIMIT]
     for row in due:
         if row["kind"] == "incident":
             incident(db, row["object_id"], now)
@@ -490,7 +536,9 @@ def snapshot(db, *, page=1, limit=20, unread=False, kind=None):
     where, params = ["1=1"], []
     if unread:
         where.append("read_at IS NULL")
-    if kind:
+    if kind == "not_scans":     # On the Internet somebody scans all the time. The rest must stay easy to find.
+        where.append("kind!='network_scan'")
+    elif kind:
         where.append("kind=?")
         params.append(kind)
     clause = " AND ".join(where)
@@ -512,8 +560,9 @@ def snapshot(db, *, page=1, limit=20, unread=False, kind=None):
 
 
 class NotificationWorker:
-    def __init__(self, store, config, *, interval=30):
-        self.store, self.config, self.interval = store, config, interval
+    def __init__(self, store, config, *, interval=30, protected=lambda address: False, wrong_logins=lambda: 0, network=None):
+        self.store, self.config, self.interval, self.protected = store, config, interval, protected
+        self.wrong_logins, self.network = wrong_logins, network
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._run, name="console-notifications", daemon=True)
 
@@ -530,9 +579,10 @@ class NotificationWorker:
             try:
                 now = time.time()
                 health = (monitor_health(self.store.path, self.config.notification_backup_directories, now)
-                          + _joint_checks(self.config, now))
+                          + _joint_checks(self.config, now) + _network_checks(self.network, now))
                 result = self.store.run_notifications([s.id for s in self.config.sources], self.config.heartbeat_timeout_seconds,
-                                                      now=now, health=health)
+                                                      now=now, health=health, protected=self.protected,
+                                                      wrong_logins=self.wrong_logins())
                 if result["briefing_pending"]:
                     delay = min(self.interval, 1)
             except Exception:

@@ -1,10 +1,11 @@
 # Console notifications and daily briefings
 
 The live SSH console has a persistent, shared operator inbox. It shows
-attention-worthy incidents, collection failures and recovery, recent collection
-gaps, disk capacity, backup, off-site copy and joint-case warnings and UTC daily
-briefings. The notification section also names every current disk, backup, off-site and
-joint-case problem, whether its notice has been read or not. Problems with network collection
+attention-worthy incidents, scans and visitors, collection failures and recovery, recent
+collection gaps, disk capacity, backup, off-site copy and joint-case warnings, a detection
+that stands still, and UTC daily briefings. The notification section also names every
+current problem of the disk, the backups, the off-site copies, the joint cases and the two
+detections, whether its notice has been read or not. Problems with network collection
 or its storage appear as notices and on the network page. This is the first
 production notification channel; no email, webhook, external API or model is
 called. Reading a notification never acknowledges, resolves or blocks an
@@ -23,15 +24,20 @@ incident scores as their value when the notification was generated. Open the
 incident for its current assessment after a score correction or new evidence.
 
 The outbox coalesces updates by topic. Unchanged evidence never produces another
-notification, including after replay or restart. New evidence of the same
-priority has a one-hour cooldown; the pending payload contains the latest
-summary. A priority increase bypasses the cooldown. Condition recovery and a
-fresh failure after recovery are visible immediately. Collection alerts include
-source read failure, a heartbeat timeout, a prolonged backlog and gaps recorded
-in the last 24 hours. Older gaps remain in the existing collection timeline.
+notification, including after replay or restart. An incident that goes on is told
+again when it gets worse: a higher priority at once, a further server or a successful
+login after the one-hour cooldown. It is also told again, with the title 处理过的 SSH
+事件又有新日志, when lines from after the handling bring it back: perhaps the block does
+not work. If only its numbers change, a reminder with the title SSH 事件仍在继续
+comes once a day as long as there are lines from the last six hours. An incident that is
+marked as known or handled sends nothing. A pending payload contains the latest summary.
 
-A problem that lasts (disk capacity, backups, off-site copies, joint cases, SSH or
-network collection, network storage) is reported again 24 hours after its last notice,
+Condition recovery and a fresh failure after recovery are visible immediately. Collection
+alerts include source read failure, a heartbeat timeout, a prolonged backlog and gaps
+recorded in the last 24 hours. Older gaps remain in the existing collection timeline.
+
+A problem that lasts (disk capacity, backups, off-site copies, joint cases, detection of
+network lines or visitors, SSH or network collection, network storage) is reported again 24 hours after its last notice,
 until it ends. Every notice says since when the problem lasts. A change in
 between, such as another failure code, follows the one-hour cooldown as before.
 Recovery is reported once. A restart or a second worker does not duplicate a
@@ -61,10 +67,13 @@ its login log look old, and it gets this notice, too. A clock of the console its
 is hours ahead does so to all servers, and one that is hours behind ends such a notice
 until it is right again.
 
-Three kinds of problem only count once they have lasted for a while: too little disk
+Five kinds of problem only count once they have lasted for a while: too little disk
 space after 6 hours, because the nightly jobs need a lot of it for a while, an outdated
-off-site record after 70 minutes, because the next hourly run renews it, and joint cases
-that are not checked after 12 hours, because the nightly jobs stop them while they run.
+off-site record after 70 minutes, because the next hourly run renews it, joint cases
+that are not checked after 12 hours, because the nightly jobs stop them while they run,
+network lines that nobody has looked at for 3 hours, because the first start after an
+update can have a lot to read, and a look for visitors that fails in every round for an
+hour.
 Before that there is no notice, and the console does not name a problem. The waiting
 time survives a restart and starts again after every check without the problem. Less
 than 1 GiB of free space is reported at once.
@@ -77,7 +86,7 @@ usage is ten points lower. Such a fall is one more notice, with the step and nam
 that moment. The database counts as full (100%) when less than 0.05% of its pages are
 left, because a full batch no longer fits. The network page shows the exact values.
 
-A cycle delivers at most 50 items. Inbox insertion and delivery acknowledgement
+A cycle delivers at most 50 items: 40 by importance and the rest by age. Inbox insertion and delivery acknowledgement
 are one SQLite transaction, with a unique topic/revision pair. Failed local
 writes roll back and retry from 30 seconds up to one hour; retries and errors
 survive restart. This guarantee covers the local console channel. A future
@@ -87,6 +96,20 @@ The console displays unread counts, pending/retrying counts, the worker's last
 successful run and any error. An API health response alone does not prove that
 the notification worker is current. Read state is shared by the existing single
 operator identity; this does not implement per-user inboxes or multi-tenancy.
+
+## Scans and visitors
+
+Every scan is told once by a notice of the kind `network_scan`, however long it goes on. Scans
+that follow within ten minutes share the next one, which names each of them. The filter
+除扫描外 (`kind=not_scans`) shows everything else and stays chosen after a reload.
+
+Notices of the kind `access` tell of a first login from an address, of a private address that
+the retained lines do not know, of the first public address at a server, of the trail of a
+scanner's scripts at SSH and of several wrong logins at the console. The rules are in
+[scan detection](scan-detection.md).
+
+An earlier release shows a waiting notice about scans as one about a network case. Delivered
+ones stay in the inbox, but only their titles say something there: address and server.
 
 ## Daily briefings
 
@@ -225,7 +248,8 @@ holds back the notices about the disk or the backups.
 ## API and rollout
 
 - `GET /api/notifications?page=1&limit=20&unread=false&kind=briefing` lists the
-  inbox. `kind` is optional and accepts incident, collection, health or briefing.
+  inbox. `kind` is optional and accepts incident, http_incident, network_incident,
+  network_scan, access, network_collection, collection, health, briefing or not_scans.
 - `POST /api/notifications/read` takes `{"ids":[1,2]}` (1–100 IDs). It requires
   operator authentication, the existing CSRF header and same-origin checks.
 - Both reading and writing require operator authentication; collector bearer
@@ -242,8 +266,8 @@ Reminders, waiting times and off-site checks add neither configuration nor schem
 The beginning of a problem and the details of a backup check are extra fields inside
 existing notices, and a waiting time is an extra field in the stored health state, so
 switching the release back is enough for a rollback. An older release describes
-off-site and joint-case notices as an ordinary backup directory and does not repeat or end
-them. It shows the word `no_recent_records` as it is and reports the end of that problem
+off-site, joint-case and detection notices as an ordinary backup directory and does not
+repeat or end them. It shows the word `no_recent_records` as it is and reports the end of that problem
 at once, although the log is still silent; after the next upgrade the notice comes again,
 an hour after that end at the earliest. The
 off-site units and the release can be installed in either order: a release without the
