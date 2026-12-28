@@ -43,7 +43,7 @@ journal `_TRANSPORT=kernel`; the dedicated exporter must obtain that field
 from the journal and source credentials authenticate its delivery. Arbitrary
 JSON supplied by an untrusted client cannot establish kernel origin. The
 legacy exporter guards only the iptables/ip6tables snapshot. New real sources
-require the [full Netfilter guard](network-source-guard.md); native prefixes are
+require a [reviewed Netfilter guard](network-source-guard.md); native prefixes are
 observation-only, and local-input attribution still requires operator review.
 
 The normalized immutable event retains opaque journal cursor, boot identity,
@@ -69,6 +69,8 @@ a `NetworkReport`. A candidate requires **10 distinct destination ports within
 300 seconds**, with verified local-input provenance, an enrolled rejection-
 related label, both ports, and TCP SYN without ACK/RST/FIN. This is an
 uncalibrated threshold describing an observed probing pattern, not compromise.
+The rejection flag counts only together with local input, because a forwarded
+packet can carry the same label and still be let through.
 Neither a log label nor a finding establishes the final firewall/session outcome.
 
 Groups are isolated by source, boot, profile revision, apparent source address

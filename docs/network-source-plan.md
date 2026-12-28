@@ -28,8 +28,8 @@ profile covering effective rules, hooks, labels, address families, journal
 retention and logging limits. Fingerprint stable configuration, excluding
 dynamic packet/byte counters. Revalidate it after firewall changes. The legacy exporter mode fingerprints only `iptables-save` and
 `ip6tables-save`; it cannot justify mixed/native source enrollment. New sources
-must explicitly use the [full Netfilter guard](network-source-guard.md). Even
-that equality guard is not automatic effective-firewall or historical attestation. Before enrollment, verify no unmanaged
+must explicitly select a [reviewed Netfilter guard](network-source-guard.md). None
+of them is automatic effective-firewall or historical attestation. Before enrollment, verify no unmanaged
 or native producers can reuse prefixes or invalidate attribution, and establish
 `profile_valid_from_us` from trusted operator context.
 
@@ -112,8 +112,8 @@ pages or 20 seconds per run, and 16 MiB of spool file content including crash
 temporaries and state-write reserve. Default store caps are 100,000 event
 receipts, 10,000 batch receipts and 256 MiB of database/WAL/SHM accounting.
 Normalized events expire after 14 days by server receipt time, with bounded
-cleanup. Receipts remain retained until hard capacity fail-stop; safe compaction
-is a later gate. See the [ingestion guide](network-ingestion.md) for exact limits
+cleanup. Receipts and batch answers follow them one day later.
+See the [ingestion guide](network-ingestion.md) for exact limits
 and expiry reports. Validate these limits with the actual source; they are not
 measured capacity.
 Bound line size, API pagination, analysis windows, database growth and worker

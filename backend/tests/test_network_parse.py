@@ -334,6 +334,8 @@ def test_strong_guard_and_validity_time_are_bound_to_new_revision():
     {'guard_version': 'guessed'}, {'guard_version': 'netfilter-full-v1'},
     {'guard_version': 'netfilter-full-v1', 'profile_valid_from_us': True},
     {'guard_version': 'netfilter-full-v1', 'profile_valid_from_us': -1},
+    {'guard_version': 'netfilter-log-rules-v4'}, {'guard_version': 'netfilter-log-rules-v4', 'profile_valid_from_us': True},
+    {'guard_version': 'netfilter-log-rules-v4', 'profile_valid_from_us': -1},
     {'profile_valid_from_us': 0},
 ])
 def test_guard_context_is_explicit_and_cannot_be_mixed_with_legacy(changes):
@@ -341,7 +343,7 @@ def test_guard_context_is_explicit_and_cannot_be_mixed_with_legacy(changes):
         profile(**changes)
 
 
-@pytest.mark.parametrize('guard_version', ['netfilter-full-v1', 'netfilter-terminal-v2'])
+@pytest.mark.parametrize('guard_version', ['netfilter-full-v1', 'netfilter-terminal-v2', 'netfilter-log-rules-v4'])
 def test_native_prefix_preserves_observations_without_becoming_tcp_scan_evidence(guard_version):
     from app.telemetry.network_detection import detect_network
     enrolled = strong_profile(log_labels=('sample-observation:',), rejection_labels=(),
@@ -383,6 +385,10 @@ def terminal_profile(**changes):
     return strong_profile(**values)
 
 
+def log_rule_profile(**changes):
+    return strong_profile(guard_version='netfilter-log-rules-v4', **changes)
+
+
 def test_full_v1_profile_keeps_exact_persisted_revision_with_new_empty_field():
     from app.telemetry.network_protocol import profile_from_dict
     enrolled = strong_profile()
@@ -406,9 +412,26 @@ def test_terminal_policy_and_exact_sorted_allowlist_are_revision_bound():
     validate_event(event)
 
 
+def test_log_rule_policy_has_its_own_revision_without_an_allowlist_field():
+    from app.telemetry.network_protocol import profile_from_dict
+    enrolled = log_rule_profile()
+    assert enrolled.revision == '5abf23f8d47239e2c270cea647c237e52e4840bd85d92770d99a8d117572c166'
+    assert enrolled.revision not in (strong_profile().revision, terminal_profile().revision)
+    assert replace(enrolled, profile_valid_from_us=enrolled.profile_valid_from_us + 1).revision != enrolled.revision
+    assert replace(enrolled, rejection_labels=()).revision != enrolled.revision
+    stored = asdict(enrolled)
+    del stored['dynamic_terminal_sets']
+    assert profile_from_dict(stored) == enrolled
+    event = parse_ufw(record(), profile=enrolled)
+    assert event.parser_version == 'netfilter-kernel-v3' and 'dynamic_terminal_filtering' in event.coverage
+    assert event.direction == 'local_input' and event.rejection_related and event.final_outcome == 'unknown'
+    validate_event(event)
+
+
 @pytest.mark.parametrize('guard,identities', [
     ('iptables-v1', ('inet/synthetic/denied_sources',)),
     ('netfilter-full-v1', ('inet/synthetic/denied_sources',)),
+    ('netfilter-log-rules-v4', ('inet/synthetic/denied_sources',)),
     ('netfilter-terminal-v2', ()), ('netfilter-terminal-v2', []),
     ('netfilter-terminal-v2', ('inet/synthetic/denied_sources',) * 2),
     ('netfilter-terminal-v2', ('inet/synthetic/bad name',)),
@@ -419,7 +442,7 @@ def test_terminal_set_policy_is_explicit_and_cannot_be_used_in_older_modes(guard
                 profile_valid_from_us=None if guard == 'iptables-v1' else 1789999999000000)
 
 
-@pytest.mark.parametrize('factory', [profile, strong_profile, terminal_profile])
+@pytest.mark.parametrize('factory', [profile, strong_profile, terminal_profile, log_rule_profile])
 def test_normalized_event_requires_coverage_exactly_for_new_parser_even_with_recomputed_hash(factory):
     from app.telemetry.network_parse import _content, _digest
     event = parse_ufw(record(), profile=factory())

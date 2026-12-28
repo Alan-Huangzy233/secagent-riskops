@@ -1,7 +1,10 @@
 """Synthetic journal/export boundary checks; no source host is contacted."""
 from dataclasses import asdict
+import functools
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import time
 
@@ -59,6 +62,17 @@ def test_first_page_is_normalized_and_explicitly_limited_to_profile_context(conf
     assert not any(arg == '-n' or arg.startswith('--lines') for arg in command)
     assert '--since=' in ' '.join(command)
     assert any(arg.startswith('--grep=^') and r'\[UFW\ BLOCK\]' in arg for arg in command)
+
+
+@pytest.mark.parametrize('labels', [('sample-seen:',), ('sample-seen:', 'other-seen:'), ('sample-seen:', '[UFW BLOCK]')])
+def test_the_journal_is_searched_for_the_exact_case_of_a_label(labels):
+    # journalctl ignores case if the whole pattern has no capital letter. A line it finds that way ends the run.
+    profile = SourceProfile(source_id='synthetic-network', ruleset_sha256='a' * 64, log_labels=labels,
+                            guard_version='netfilter-log-rules-v4', profile_valid_from_us=NOW)
+    pattern, = [word.split('=', 1)[1] for word in exporter.journal_command(profile, None, valid_cursor=False, since_us=NOW) if word.startswith('--grep=')]
+    found = re.compile(pattern, 0 if re.search('[A-Z]', pattern) else re.IGNORECASE)
+    for message in [f'{label} IN=eth0' for label in labels] + ['Sample-Seen: IN=eth0', 'SAMPLE-SEEN: IN=eth0', '[ufw block] IN=eth0', 'sample-seen:IN=eth0', 'x sample-seen: IN=eth0']:
+        assert bool(found.search(message)) is exporter.enrolled_message(message, labels), message
 
 
 def test_exact_cursor_resume_and_vacuum_restart_have_distinct_visible_reports(config):
@@ -590,3 +604,154 @@ def test_empty_journal_exception_rejects_nonfixed_command_shapes(command):
     with pytest.raises(exporter.ExportError, match='^invalid_journal_command$'):
         list(exporter.command_chunks(command, deadline=time.monotonic() + 2,
                                      maximum=1024, _empty_journal=True))
+
+
+def log_rule_config(config):
+    from copy import deepcopy
+    config = deepcopy(config)
+    config['profile'].update(guard_version='netfilter-log-rules-v4', profile_valid_from_us=config['profile_valid_from_us'])
+    return config
+
+
+def test_log_rule_export_binds_the_start_time(config, monkeypatch):
+    config = log_rule_config(config)
+    monkeypatch.setattr(exporter, 'secure_file', lambda *a, **k: encode(config))
+    assert exporter.load_config()[1].guard_version == 'netfilter-log-rules-v4'
+    config['profile_valid_from_us'] += 1
+    with pytest.raises(exporter.ExportError, match='profile_validity_mismatch'):
+        page(config)
+    with pytest.raises(exporter.ExportError, match='invalid_export_config'):
+        exporter.load_config()
+
+
+@pytest.mark.parametrize('rejection,local', [(['[UFW BLOCK]'], ['[UFW BLOCK]']), ([], ['[UFW BLOCK]']), (['[UFW BLOCK]'], []),
+                                             (['[UFW BLOCK]'], ['[OTHER]']), ([], [])])
+def test_log_rule_guard_passes_labels_and_claims_to_both_checks_and_marks_every_event(config, rejection, local):
+    calls = []
+    config['profile'].update(log_labels=['[UFW BLOCK]', '[OTHER]'], rejection_labels=rejection, local_input_labels=local,
+                             local_input_interfaces=['eth0'] if local else [])
+    def rules(**kwargs):
+        calls.append({key: kwargs[key] for key in kwargs if key != 'deadline'})
+        return 'a' * 64
+    result = page(log_rule_config(config), [record()], rules=rules)
+    assert [(call['guard_version'], call['log_labels'], set(call['claimed_labels'])) for call in calls] == [
+        ('netfilter-log-rules-v4', ('[UFW BLOCK]', '[OTHER]'), {*rejection, *local})] * 2 and all(len(call) == 3 for call in calls)
+    event = result['entries'][0]['event']
+    assert event['parser_version'] == 'netfilter-kernel-v3' and event['rejection_related'] is bool(rejection)
+    assert event['direction'] == ('local_input' if '[UFW BLOCK]' in local else 'unknown')
+    assert 'dynamic_terminal_filtering' in event['coverage']
+
+
+@pytest.mark.parametrize('first', [[], ['a' * 64]])
+@pytest.mark.parametrize('code', ['log_rule_missing', 'log_rule_unsupported', 'log_rule_unreadable'])
+def test_a_log_rule_code_instead_of_a_digest_is_drift_and_keeps_the_cursor(config, first, code):
+    answers = [*first, code]
+    result = page(log_rule_config(config), [record()], cursor='previous', rules=lambda **_: answers.pop(0))
+    assert not answers and result['reports'] == ['profile_drift'] and result['entries'] == [] and result['caught_up'] is False
+    assert result['cursor_after'] == result['cursor_before'] == 'previous'
+
+
+def firewall_commands(firewall, seen=0):
+    """Answer the seven fixed commands with an authored firewall."""
+    from test_network_guard import printed
+    output, names = printed(firewall, seen), {command: name for name, command in exporter.FULL_RULE_COMMANDS}
+    return lambda command, **_: output[names[tuple(command)]]
+
+
+def test_log_rule_guard_through_all_fixed_views(monkeypatch):
+    monkeypatch.setattr(exporter.os, 'access', lambda *a: True)
+    prefix = {'log': {'prefix': 'sample-seen: '}}
+    def nft(*extra, expr=prefix):
+        chain = {'family': 'ip', 'table': 'nat', 'name': 'pre', 'handle': 4, 'type': 'nat', 'hook': 'prerouting', 'prio': -100, 'policy': 'accept'}
+        return encode({'nftables': [{'metainfo': {'json_schema_version': 1}}, *extra, {'chain': chain},
+                                    {'rule': {'family': 'ip', 'table': 'nat', 'chain': 'pre', 'handle': 9, 'expr': [{'counter': {'packets': 5, 'bytes': 9}}, expr]}}]})
+    def value(raw, **kwargs):
+        return exporter.ruleset_fingerprint(deadline=time.monotonic() + 5, guard_version='netfilter-log-rules-v4', log_labels=('sample-seen:',),
+                                            run=lambda command, **_: raw if command[0].endswith('/nft') else b'', **kwargs)
+    baseline = value(nft())
+    assert baseline == '15788886169fdcecc9715c1923be6844f05400cc7e727bb2702057e6aa6262a8' and value(nft({'table': {'family': 'inet', 'name': 'new'}})) == baseline
+    changed = value(nft(expr={'log': {'prefix': 'sample-seen: ', 'level': 'debug'}}))
+    assert len(changed) == 64 and changed != baseline
+    assert value(nft(expr={'accept': None})) == 'log_rule_missing'
+    assert value(nft(expr={'xt': {'type': 'target', 'name': 'LOG'}})) == 'log_rule_unreadable'
+    assert value(nft(), claimed_labels=('sample-seen:',)) == 'log_rule_unsupported'
+    with pytest.raises(exporter.ExportError, match='unsafe_dynamic_terminal_set'):
+        value(nft(), dynamic_terminal_sets=('inet/synthetic/blocked',))
+    with pytest.raises(exporter.ExportError, match='invalid_nft_rules_snapshot'):
+        value(b'{')
+
+
+def test_log_rule_guard_reads_all_seven_listings_and_ignores_unrelated_changes(monkeypatch):
+    from test_network_guard import BLOCK, FILTER, LOG, NATIVE, change, nft_table, raw_table, six, views
+    monkeypatch.setattr(exporter.os, 'access', lambda *a: True)
+    ran = []
+    def value(firewall, seen=0):
+        answer = firewall_commands(firewall, seen)
+        def run(command, **limits):
+            assert limits['maximum'] == 4 * 1024 * 1024 and limits['deadline'] <= time.monotonic() + 2
+            ran.append(command)
+            return answer(command)
+        return exporter.ruleset_fingerprint(deadline=time.monotonic() + 5, run=run, guard_version='netfilter-log-rules-v4',
+                                            log_labels=(NATIVE, BLOCK), claimed_labels=(BLOCK,))
+    baseline = value(views())
+    assert baseline == '6638682020395e2dccdfe0e8493fc00efb996a673489f8ab3a6060f2991d1946'
+    assert ran == [list(command) for _, command in exporter.FULL_RULE_COMMANDS]
+    # Handles and counters have moved on, too.
+    for harmless in (views(), change('user', '-p tcp --dport 8443 -j ACCEPT'), views(after=nft_table('tool', [{'drop': None}]))):
+        assert value(harmless, seen=70) == baseline
+    others = [value(firewall) for firewall in (change('track', '-j ACCEPT'), six(), views(legacy=f'*filter\n:INPUT DROP\n-A INPUT {LOG}\nCOMMIT'),
+                                               views(legacy6=f'*filter\n:INPUT DROP\n-A INPUT {LOG}\nCOMMIT'))]
+    assert len({baseline, *others}) == 5 and all(len(other) == 64 for other in others)
+    assert value(views({**FILTER, 'INPUT': []})) == 'log_rule_missing'
+    assert value(views(legacy=raw_table('-A PREROUTING ' + LOG))) == 'log_rule_unsupported'
+    assert value({**views(), 'iptables-nft': []}) == 'log_rule_unreadable'
+
+
+@pytest.mark.parametrize('name,answer,code', [
+    ('ip6tables-legacy', None, 'firewall_guard_tool_unavailable'), ('iptables-legacy', 'subprocess_failed', 'firewall_guard_snapshot_failed'),
+    ('ip6tables-nft', 'subprocess_deadline', 'subprocess_deadline'), ('iptables-nft', 'subprocess_output_limit', 'subprocess_output_limit'),
+    ('nft', b'{', 'invalid_nft_rules_snapshot'), ('iptables-nft', b'*filter\n:INPUT DROP [0:0]\n', 'invalid_rules_snapshot'),
+])
+def test_a_listing_that_cannot_be_read_is_an_error_and_no_changed_log_rule(config, monkeypatch, name, answer, code):
+    from test_network_guard import views
+    broken = dict(exporter.FULL_RULE_COMMANDS)[name]
+    monkeypatch.setattr(exporter.os, 'access', lambda path, mode: answer is not None or path != broken[0])
+    complete = firewall_commands(views())
+    def run(command, **limits):
+        if tuple(command) != broken:
+            return complete(command)
+        if isinstance(answer, str):
+            raise exporter.ExportError(answer)
+        return answer
+    with pytest.raises(exporter.ExportError, match='^' + code + '$'):
+        page(log_rule_config(config), [record()], cursor='previous', rules=functools.partial(exporter.ruleset_fingerprint, run=run))
+
+
+def test_the_time_limit_stays_an_error_while_the_log_rules_are_selected(config, monkeypatch):
+    # The alarm can come at any line. As a code word it would look like a changed rule and lift the limit.
+    from app.telemetry import network_guard
+    from test_network_guard import views
+    monkeypatch.setattr(exporter.os, 'access', lambda *a: True)
+    monkeypatch.setattr(network_guard, '_save_tables', lambda view: time.sleep(5))
+    began = time.monotonic()
+    with pytest.raises(exporter.ExportError, match='^run_deadline$'), exporter.wall_deadline(.1):
+        page(log_rule_config(config), [record()], cursor='previous',
+             rules=functools.partial(exporter.ruleset_fingerprint, run=firewall_commands(views())))
+    assert time.monotonic() - began < 2
+
+
+def test_the_exporter_runs_from_its_own_files_alone(tmp_path):
+    # A source gets only these files. Anything else that one of them imports would be missing there.
+    root = Path(exporter.__file__).resolve().parents[1]
+    files = ['scripts/network_export.py', 'scripts/journal_export.py', 'backend/app/__init__.py', 'backend/app/telemetry/__init__.py',
+             *(f'backend/app/telemetry/network_{name}.py' for name in ('guard', 'parse', 'protocol'))]
+    for name in files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes((root / name).read_bytes())
+    program = ('import sys; sys.path[:0] = sys.argv[1:]; import network_export; '
+               'print(*(module.__file__ for name, module in list(sys.modules.items()) '
+               'if name.split(".")[0] in ("app", "network_export", "journal_export")), sep="\\n")')
+    done = subprocess.run([sys.executable, '-I', '-B', '-c', program, str(tmp_path / 'scripts'), str(tmp_path / 'backend')],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert sorted(done.stdout.split()) == sorted(str(tmp_path / name) for name in files)
