@@ -2,8 +2,8 @@
 
 The console says when somebody scans a server, for example with nmap, or tries to get in
 ([#151](https://github.com/Alan-Huangzy233/secagent-riskops/issues/151)). Stage 1 of the
-four stages below is implemented. This page holds the facts, what stage 1 does and what is
-planned.
+four stages below is implemented, and stage 2 is there for hosts with UFW. This page holds the
+facts, what stage 1 does and what is planned.
 
 ## What a firewall log can show
 
@@ -33,7 +33,7 @@ if the retained lines of blocked TCP packets show
 | a tool | three packets within 15 minutes that no TCP program sends: no flag, FIN without ACK, or two of SYN, FIN and RST together |
 | nmap's system detection | during the scan also one without any flag and one with SYN, FIN, PSH and URG |
 | from inside | a private address with any of the other signs, or with three different ports within ten minutes; also through the interface of a VPN that is not enrolled |
-| a line with the label `[SCAN]` | the log rule of stage 2 writes it from the eighth port of a sender on; if 11 of its first 12 ports, counted anew after an hour's pause, are among those that nmap always asks for first, the way is that of nmap |
+| a line with the label `[SCAN]` | [the log rule of stage 2](scan-log-rule.md) writes it for a sender who asks for more than seven closed ports, or more than six an hour; if 11 of its first 12 ports, counted anew after an hour's pause, are among those that nmap always asks for first, the way is that of nmap |
 
 Each scan is one row of the list on the page 网络检测, the latest beginning first, and every
 scan is told once. The notice waits two minutes, because most scans are over by then. Scans that
@@ -92,8 +92,8 @@ networks, so the mark does not say that a device is an own one.
 
 1. **Console only.** Implemented, see above.
 2. **An optional log rule with a limit for each sender.** It only writes and decides
-   nothing. The number of lines for one scan stays bounded. A source needs a new enrolment
-   for it.
+   nothing. The number of lines for one scan stays bounded. A program puts it in and takes
+   it out, see [the log rule](scan-log-rule.md). A source needs a new enrolment for it.
 3. **More kinds of sources**, for example the logs of offered services.
 4. **Memory and tuning.** Visitors that come back, known survey scanners folded away, and
    thresholds that are tested with recorded lines.

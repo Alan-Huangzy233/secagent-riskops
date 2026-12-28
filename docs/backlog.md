@@ -83,7 +83,7 @@ The grouped #146 view includes analyzed cases only. Raw HTTP lookup remains open
 
 | Issue | Work | Stage |
 | --- | --- | --- |
-| [#151](https://github.com/Alan-Huangzy233/secagent-riskops/issues/151) | Expand network detections using verified source coverage and baselines | [held-out defensive signal replay](defensive-quality.md) passed locally. Real baselines and staffing remain unmeasured. [Recognising scans and attempts to get in](scan-detection.md): the first of four stages is implemented |
+| [#151](https://github.com/Alan-Huangzy233/secagent-riskops/issues/151) | Expand network detections using verified source coverage and baselines | [held-out defensive signal replay](defensive-quality.md) passed locally. Real baselines and staffing remain unmeasured. [Recognising scans and attempts to get in](scan-detection.md): the first of four stages and the program of the second are implemented |
 | [#149](https://github.com/Alan-Huangzy233/secagent-riskops/issues/149) | Qualify optional automatic AI analysis with bounded cost and throughput | [scheduled job reliability and recovery](reliability-review.md) tested offline. Real cost and throughput still need approval |
 | [#152](https://github.com/Alan-Huangzy233/secagent-riskops/issues/152) | Bound telemetry receipt growth and validate long-term capacity | [incremental counts, reconciliation and forecast](collection-performance.md) passed offline. Review sustained growth and write cost |
 | [#153](https://github.com/Alan-Huangzy233/secagent-riskops/issues/153) | Complete deferred recovery, remote backup and key-lifecycle acceptance | [same-copy component recovery](offline-recovery.md) exercised. Remote backup, rebuild and key rotation deferred |
@@ -96,7 +96,7 @@ The grouped #146 view includes analyzed cases only. Raw HTTP lookup remains open
 | Issue | Work | Stage |
 | --- | --- | --- |
 | [#197](https://github.com/Alan-Huangzy233/secagent-riskops/issues/197) | Recognise scans, stage 1: one row and one notice for every scan | [implemented](scan-detection.md) |
-| [#213](https://github.com/Alan-Huangzy233/secagent-riskops/issues/213) | Recognise scans, stage 2: a log-only firewall rule with a limit for each sender | planned |
+| [#213](https://github.com/Alan-Huangzy233/secagent-riskops/issues/213) | Recognise scans, stage 2: a log-only firewall rule with a limit for each sender | [program and document](scan-log-rule.md) implemented. Two measurements are open |
 | [#214](https://github.com/Alan-Huangzy233/secagent-riskops/issues/214) | Recognise scans, stage 3: every kind of source, and the private network | planned |
 | [#215](https://github.com/Alan-Huangzy233/secagent-riskops/issues/215) | Show refused logins of offered services from their own logs | planned |
 | [#201](https://github.com/Alan-Huangzy233/secagent-riskops/issues/201) | Recognise scans, stage 4: returning visitors, known survey scanners, tuning | later |
