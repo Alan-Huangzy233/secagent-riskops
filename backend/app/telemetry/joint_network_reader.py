@@ -61,7 +61,7 @@ _EVENT_FIELDS = {
         ('protocol', 16), ('direction', 32))},
     'journal_realtime_us': _integer('e.event_json', '$.journal_realtime_us', 0, MAX_TIME_US),
     'journal_monotonic_us': _integer('e.event_json', '$.journal_monotonic_us', 0, 2**63-1),
-    'dst_port': _integer('e.event_json', '$.dst_port', 1, 65535),
+    'dst_port': _integer('e.event_json', '$.dst_port', 0, 65535),
 }
 # Select the bounded revision membership first. Otherwise SQLite can prefer the
 # ordering index and walk every historical event of a heavily revised incident.

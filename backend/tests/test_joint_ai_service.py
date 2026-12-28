@@ -11,6 +11,7 @@ import pytest
 from app.telemetry import joint_ai_service as module
 from app.telemetry.ai_jobs import Jobs
 from app.telemetry.joint_ai_service import Service, Settings
+from app.telemetry.joint_book import book_path
 from app.telemetry.joint_refresh_state import reserved_paths
 from test_joint_ai_preview_state import (
     AT,
@@ -290,6 +291,8 @@ def test_expired_offline_lease_retries_and_late_worker_is_fenced(world):
         "derived",
         "refresh",
         "refresh_lock",
+        "book",
+        "book_lock",
         "wal",
         "shm",
         "journal",
@@ -307,6 +310,8 @@ def test_protected_paths_rejected_before_any_queue_creation(saved, tmp_path, pat
         "derived": spec.database_path,
         "refresh": reserved_paths(spec)[1],
         "refresh_lock": reserved_paths(spec)[0],
+        "book": book_path(spec),
+        "book_lock": str(book_path(spec)) + ".refresh.lock",
     }
     excluded = tmp_path / "private-config.json"
     excluded.write_text("{}")
@@ -411,7 +416,7 @@ def test_twenty_distinct_history_revisions_need_at_most_one_preview(world, monke
         return {"current": {"revision": 25}}
 
     monkeypatch.setattr(
-        module, "open_query", lambda *a, **kw: SimpleNamespace(case_detail=detail)
+        module, "open_cases", lambda *a, **kw: SimpleNamespace(case_detail=detail)
     )
 
     def current(case_id, revision):

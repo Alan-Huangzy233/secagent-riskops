@@ -43,8 +43,8 @@ def test_preview_is_read_only_aliased_bounded_and_never_calls_model_or_queue(set
         def forbidden(*a, **kw):
             pytest.fail('local preview attempted a write, source read, job or model call')
         monkeypatch.setattr('app.telemetry.joint_reader.read_joint_evidence', forbidden)
-        monkeypatch.setattr('app.telemetry.joint_reconcile.read_joint_evidence', forbidden)
-        monkeypatch.setattr('app.telemetry.joint_refresh.tick', forbidden)
+        monkeypatch.setattr('app.telemetry.joint_book.read_joint_evidence', forbidden)
+        monkeypatch.setattr('app.telemetry.joint_book.tick', forbidden)
         monkeypatch.setattr('app.telemetry.joint_refresh_state.save_state', forbidden)
         monkeypatch.setattr('app.telemetry.joint_refresh_state.writer_lock', forbidden)
         monkeypatch.setattr(JointCaseStore, 'open', forbidden)

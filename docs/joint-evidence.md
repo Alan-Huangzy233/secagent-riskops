@@ -22,7 +22,8 @@ A mapping lists an asset's SSH sources and exact network source, destination
 addresses and accepted profile revisions. Names and prefixes do not imply an
 asset identity. Ambiguous ownership, invalid addresses and inconsistent evidence
 provenance fail validation. Unmapped observations return an explicit rejected
-projection. The contract currently supports local-input TCP evidence only.
+projection. The contract currently supports local-input TCP evidence only. A scan
+can also ask for port 0; a case with such a record is rejected the same way.
 
 The network case identifies its producer, incident, revision, boot and profile.
 SSH evidence references retain original and resolved incident IDs. Repeated event
@@ -226,9 +227,36 @@ them into a cross-database atomic snapshot or a durable upstream SSH revision.
 
 The [console guide](joint-console.md) describes the optional validated
 configuration, explicit discovery/refresh CLI, v2 typed summaries, read-only
-routes, paginated view and derived recovery. There is no scheduler, joint
+routes, paginated view and derived recovery. This explicit workflow has no scheduler,
 notification, AI or response-control integration. Production activation remains
 separate; the default configuration creates no joint store or refresh job.
+
+## The book of the automatic update
+
+The optional [automatic update](joint-refresh.md) does not use the interfaces above. Its
+module `joint_book` takes the versions of the derived store over once and then keeps all
+cases in one file, the book. It reads each case with the same readers, limits and
+validation as before. Three things are different:
+
+- **A version is judged with the scope that it was made with**, not with that of the
+  configuration. The book saves the scope beside every version and validates the text with
+  it whenever it is read; with another one the version counts as damaged. So versions of
+  several scopes lie side by side. Neither a new registration nor a changed
+  configuration makes an earlier version unreadable.
+- **The numbers in `StoreLimits` do not hold for the book.** There is no limit on the number
+  of cases, versions or stored bytes of text, only one on the size of the file, 512 MiB. A
+  single projection may still have 4 MiB and its metadata 32 KiB.
+- **Not every case is read in every round.** A short look finds the cases whose sources have
+  changed, and only these are read again.
+
+Rules for every later release:
+
+1. It may add tables to the book, but never change one that is there. So each release that
+   knows the book can use it, also after a step back.
+2. It goes on reading the scopes and texts of the versions that are in the book.
+3. The look relies on two facts: network cases and login evidence are never deleted, and an
+   unchanged case keeps its text. A release that ends the first one has to change the look
+   before. A release that gives cases another text has to mark all of them.
 
 ## Reproduce the fixture
 

@@ -28,8 +28,8 @@ from .ai_summary import Aliases, canonical
 from . import ai_policy, joint_ai_recorded
 from .joint_ai_preview import preview as saved_preview
 from .joint_ai_summary import ENVELOPE_VERSION, VERSION
+from .joint_book import book_path, open_cases
 from .joint_config import JointRuntimeSpec
-from .joint_case_query import open_query
 
 
 class JointAIPausedError(RuntimeError):
@@ -69,12 +69,12 @@ def _family(path):
 
 
 def _validate_paths(path, spec, excluded_paths):
-    protected = []
-    for source in (spec.database_path, spec.network_database_path, spec.ssh_database_path,
+    protected, derived = [], (spec.database_path, book_path(spec))
+    for source in (*derived, spec.network_database_path, spec.ssh_database_path,
                    spec.http_database_path, *excluded_paths):
         if source is not None:
             protected.extend(_family(source))
-    protected.extend(Path(str(spec.database_path) + suffix)
+    protected.extend(Path(str(store) + suffix) for store in derived
                      for suffix in (".refresh.json", ".refresh.lock"))
     protected_resolved = {p.resolve() for p in protected}
     protected_inodes = {(p.stat().st_dev, p.stat().st_ino) for p in protected if p.exists()}
@@ -337,8 +337,7 @@ class Service:
         current_revision = None
         if rows:
             try:
-                query = open_query(self.spec.database_path, self.spec.scope, self.spec.limits,
-                                   catalog_min_seq=self.spec.catalog_min_seq)
+                query = open_cases(self.spec)
                 # One bounded projection read finds the current revision. Only
                 # that revision needs a complete preview; old history is stale.
                 detail = query.case_detail(case_id, rows[0]["case_revision"])

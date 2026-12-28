@@ -95,6 +95,7 @@ class SavedCaseSnapshot:
     observation: ValidatedRead
     detail: dict
     status: dict
+    scope: CaseScope | None = None      # the scope of this observation, if it can be another one than that of the store
 
 
 class JointCaseQuery:
@@ -390,6 +391,11 @@ class JointCaseQuery:
                 'current':{'revision':row['current_revision'],'refresh_state':row['refresh_state'],
                            'last_success':row['last_success'],'error':row['fixed_error_code']}}
 
+    def _saved_bytes(self,db,key):
+        return db.execute(
+            'SELECT length(CAST(projection_json AS BLOB))+length(CAST(first_read_metadata_json AS BLOB)) '
+            'FROM joint_case_revisions WHERE case_id=? AND revision=?', key).fetchone()
+
     def timeline(self,case_id,revision,*,page=1,limit=50):
         _int(page,1,1000)
         _int(limit,1,50)
@@ -434,9 +440,7 @@ class InvestigationWindow:
     def detail(self, row):
         self.check()
         key = row['case_id'], row['revision']
-        size = self.db.execute(
-            'SELECT length(CAST(projection_json AS BLOB))+length(CAST(first_read_metadata_json AS BLOB)) '
-            'FROM joint_case_revisions WHERE case_id=? AND revision=?', key).fetchone()
+        size = self.query._saved_bytes(self.db, key)
         if size is None or type(size[0]) is not int or size[0] < 1:
             _error('joint_store_corrupt')
         self.check(size[0])

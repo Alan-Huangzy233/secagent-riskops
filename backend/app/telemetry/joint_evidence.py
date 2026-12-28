@@ -160,7 +160,7 @@ class NetworkEvidence:
         object.__setattr__(self, 'dst_ip', _ip(self.dst_ip))
         _integer(self.event_ts_us, 0, MAX_TIME_US, 'invalid_joint_time')
         _integer(self.monotonic_us, 0, 2**63-1, 'invalid_joint_monotonic_time')
-        _integer(self.dst_port, 1, 65535, 'invalid_joint_port')
+        _integer(self.dst_port, 0, 65535, 'invalid_joint_port')
         if (type(self.protocol) is not str or type(self.direction) is not str
                 or self.protocol not in ('TCP', 'UDP') or self.direction not in ('local_input', 'unknown')):
             _fail('invalid_joint_network_shape')
@@ -319,7 +319,8 @@ def correlate(mappings: tuple[AssetMapping, ...], network: NetworkCase,
     rejection = ('network_source_unmapped' if asset is None else
                  'network_destination_unmapped' if network.dst_ip not in binding.destination_ips else
                  'network_profile_unmapped' if network.profile_revision not in binding.profile_revisions else
-                 'network_observation_not_local_tcp' if any(x.protocol != 'TCP' or x.direction != 'local_input'
+                 # Port 0: a scan can ask for it. That concerns this case only and is no damage.
+                 'network_observation_not_local_tcp' if any(x.protocol != 'TCP' or x.direction != 'local_input' or not x.dst_port
                                                              for x in network_records.values()) else None)
     anchor = {k: getattr(network, k) for k in ('producer_id', 'incident_id', 'revision', 'source_id',
                                               'boot_id', 'profile_revision', 'src_ip', 'dst_ip')}

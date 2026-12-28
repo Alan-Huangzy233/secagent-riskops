@@ -250,7 +250,7 @@ def test_preview_needs_no_sources_writers_queue_or_model(saved, sources, monkeyp
 
     for target in (
         "app.telemetry.joint_reader.read_joint_evidence",
-        "app.telemetry.joint_refresh.tick",
+        "app.telemetry.joint_book.tick",
         "app.telemetry.joint_refresh_state.writer_lock",
         "app.telemetry.joint_cli.run",
         "app.telemetry.joint_case_store.JointCaseStore._connection",

@@ -3,7 +3,7 @@
 SECTION = """<section id="joint-section" aria-busy="false"><h2>联合案件</h2>
 <p id="joint-boundary">按明确资产映射，查看同一来源 IP 在相邻时间内的 SSH 与 TCP 证据。关联不代表同一攻击者或入侵成功；只覆盖已登记案件与保留的告警证据，没有匹配不代表安全。</p>
 <p id="joint-health" role="status" aria-live="polite">切换到此页后读取已生成的联合观察。</p>
-<p id="joint-update-note">后台持续更新默认关闭，未启用时由操作员人工更新。这里的刷新只读取已有结果，不会启动检测、AI 或封禁。“刷新当前页”保留分页快照；“读取最新观察”重新查询并回到第一页。</p>
+<p id="joint-update-note">这里的刷新只读取已有结果，不会启动检测、AI 或封禁。“刷新当前页”保留分页快照；“读取最新观察”重新查询并回到第一页。</p>
 <p id="joint-refresh-health" role="status" aria-live="polite">更新状态尚未读取。</p>
 <form id="joint-search" class="search-fields"><label>完整来源 IP<input id="joint-ip" type="text" maxlength="64" placeholder="IPv4 / IPv6，不支持 CIDR" autocomplete="off"></label><label>资产<select id="joint-asset"><option value="">全部已登记资产</option></select></label><label>关联状态<select id="joint-state"><option value="">全部状态</option><option value="linked">发现关联证据</option><option value="unmatched">未找到匹配证据</option><option value="partial">观察不完整</option><option value="stale">原网络案件待核验</option><option value="retracted">原网络模式已撤回</option></select></label><label>窗口起点（本地）<input id="joint-start" type="datetime-local" step="1"></label><label>窗口终点（本地）<input id="joint-end" type="datetime-local" step="1"></label><div class="actions"><button type="submit">查询案件</button><button id="joint-clear" type="button">清空条件</button></div></form>
 <p id="joint-query-scope" class="muted"></p><div class="actions"><button id="joint-refresh" type="button">刷新当前页</button><button id="joint-latest" type="button">读取最新观察</button><span id="joint-new" role="status"></span></div>
@@ -37,7 +37,8 @@ let jointHistory=null,jointHistoryPage=1,jointHistoryRequest=0,jointHistoryContr
 let jointReviewJob=null,jointReviewJobPage=1,jointJobRequest=0,jointJobController=null,jointJobLoading=false;
 const jointStates={linked:'发现关联证据',unmatched:'未找到匹配证据',partial:'观察不完整',stale:'原网络案件待核验',retracted:'原网络模式已撤回'};
 const jointRefreshStates={fresh:'最近一次刷新成功',pending:'等待刷新',current:'最近一次刷新成功',available:'最近一次刷新成功',unavailable:'最近刷新失败，保留历史',needs_review:'需要重新核验',not_eligible:'不符合关联范围'};
-const jointCodes={shared_ip_does_not_establish_identity:'相同来源 IP 不能确认是同一使用者',cross_source_clock_alignment_unknown:'不同来源的时钟对齐情况未知',single_network_observation_clock_unverifiable:'单条网络观察无法核验时钟连续性',ssh_authentication_failure_observed:'观察到 SSH 认证失败',ssh_authentication_success_observed:'观察到 SSH 认证成功，但不证明入侵',ssh_preauth_abort_observed:'观察到 SSH 认证前断开',no_matching_retained_ssh_evidence:'本次未找到匹配的保留 SSH 告警证据',ssh_association_not_evaluated:'本次未评估 SSH 时间关联',network_evidence_unavailable:'没有可用于关联的网络证据',explicit_asset_mapping:'已按明确资产映射核对来源',network_anchor_retained:'引用已保留的网络证据',same_observed_peer:'观察到相同来源 IP',mapped_ssh_evidence_in_window:'映射的 SSH 来源在关联时间窗内有实际证据',no_mapped_ssh_evidence_in_window:'本次未找到时间窗内的匹配 SSH 证据',timeline_truncated:'时间线已截断，只保存部分记录',temporal_association_unavailable:'无法可靠使用时间建立关联',network_clock_discontinuity:'网络来源时钟异常',ssh_clock_discontinuity:'SSH 来源时钟异常',network_anchor_time_span_exceeded:'网络证据时间跨度超限',network_anchor_retracted:'原网络探测模式已撤回',network_anchor_stale:'原网络案件待重新核验',network_evidence_incomplete:'提供的网络证据不完整',ssh_candidate_evidence_incomplete:'提供的 SSH 候选证据不完整',shared_ip_not_actor_identity:'共享 IP 不能确认人员身份',coverage_unknown:'来源覆盖未知',source_unavailable:'来源不可用',source_busy:'来源暂忙',source_schema_unavailable:'来源结构不兼容',network_revision_missing:'缺少所需网络版本',adapter_limit_exceeded:'来源读取达到上限',query_deadline_exceeded:'来源读取超时',joint_capacity_exceeded:'派生存储达到容量上限'};
+const jointCodes={shared_ip_does_not_establish_identity:'相同来源 IP 不能确认是同一使用者',cross_source_clock_alignment_unknown:'不同来源的时钟对齐情况未知',single_network_observation_clock_unverifiable:'单条网络观察无法核验时钟连续性',ssh_authentication_failure_observed:'观察到 SSH 认证失败',ssh_authentication_success_observed:'观察到 SSH 认证成功，但不证明入侵',ssh_preauth_abort_observed:'观察到 SSH 认证前断开',no_matching_retained_ssh_evidence:'本次未找到匹配的保留 SSH 告警证据',ssh_association_not_evaluated:'本次未评估 SSH 时间关联',network_evidence_unavailable:'没有可用于关联的网络证据',explicit_asset_mapping:'已按明确资产映射核对来源',network_anchor_retained:'引用已保留的网络证据',same_observed_peer:'观察到相同来源 IP',mapped_ssh_evidence_in_window:'映射的 SSH 来源在关联时间窗内有实际证据',no_mapped_ssh_evidence_in_window:'本次未找到时间窗内的匹配 SSH 证据',timeline_truncated:'时间线已截断，只保存部分记录',temporal_association_unavailable:'无法可靠使用时间建立关联',network_clock_discontinuity:'网络来源时钟异常',ssh_clock_discontinuity:'SSH 来源时钟异常',network_anchor_time_span_exceeded:'网络证据时间跨度超限',network_anchor_retracted:'原网络探测模式已撤回',network_anchor_stale:'原网络案件待重新核验',network_evidence_incomplete:'提供的网络证据不完整',ssh_candidate_evidence_incomplete:'提供的 SSH 候选证据不完整',shared_ip_not_actor_identity:'共享 IP 不能确认人员身份',coverage_unknown:'来源覆盖未知',source_unavailable:'来源不可用',source_busy:'来源暂忙',source_schema_unavailable:'来源结构不兼容',network_revision_missing:'缺少所需网络版本',adapter_limit_exceeded:'来源读取达到上限',query_deadline_exceeded:'来源读取超时',joint_capacity_exceeded:'派生存储达到容量上限',joint_store_busy:'案件库暂忙',joint_store_unavailable:'案件库暂不可用',joint_store_corrupt:'案件库内容校验未通过',joint_store_schema_mismatch:'案件库格式不符',joint_anchor_mismatch:'网络来源与登记不符',joint_scope_mismatch:'关联范围不符',joint_result_invalid:'结果校验未通过',evidence_invalid:'来源证据格式无效',network_observation_not_local_tcp:'不是本机入站 TCP 观察'};
+const jointLeftOut={server_not_included:'该服务器未参加联合案件',address_not_listed:'目的地址未登记',registration_not_usable:'该登记不在服务器的登记列表中，或没有可用的本机入站标记',damaged_record:'网络记录损坏'};
 function jointLabel(code){if(typeof code!=='string')return '更新遇到未识别的限制';const label=key=>Object.hasOwn(jointCodes,key)?jointCodes[key]:Object.hasOwn(networkCoverage,key)?networkCoverage[key]:'更新遇到未识别的限制';const parts=code.split(':');return parts.length===2&&['network','ssh'].includes(parts[0])?`${parts[0]==='ssh'?'SSH':'网络'}：${label(parts[1])}`:label(code);}
 const jointEventTypes={auth_failure:'认证失败',ssh_failure:'认证失败',invalid_user:'无效账号',auth_success:'认证成功（不证明入侵）',ssh_success:'认证成功（不证明入侵）',preauth_abort:'认证前断开',probe:'协议探测',disconnect:'断开连接',session_open:'会话打开',session_close:'会话关闭',daemon:'服务状态',other:'其他'};
 function jointNumber(value){return Number.isSafeInteger(value)&&value>=0;}
@@ -66,6 +67,7 @@ function jointRefreshHealth(data){
  node.className='';
  if(!data.enabled){node.textContent='联合案件尚未启用；这里不会启动后台更新。';return;}
  if(!refresh||typeof refresh.enabled!=='boolean'){node.textContent='持续更新状态未提供；不能确认自动更新已启用，请沿用人工更新。已有观察仍可查看。';return;}
+ if(Array.isArray(data.left_out)){jointBookRefresh(node,refresh,Array.isArray(data.unreadable)&&data.unreadable.length>0);return;}
  if(!refresh.enabled){node.textContent='持续更新未启用：当前使用人工更新。这里的按钮只读取已保存的观察，不会启动更新任务。';return;}
  const states={not_started:'后台持续更新已启用，尚未开始',running:'后台正在更新联合观察',waiting:['discover','refresh'].includes(refresh.phase)?'后台等待继续本轮更新':'后台等待下一轮更新',backoff:'最近更新失败，等待重试',blocked:'后台更新受阻，需要操作员处理',unavailable:'无法确认后台更新状态'};
  const notes=[Object.hasOwn(states,refresh.state)?states[refresh.state]:'后台更新状态未知'];
@@ -82,6 +84,25 @@ function jointRefreshHealth(data){
  if(refresh.error)notes.push('更新限制：'+jointLabel(refresh.error));
  notes.push('页面每 15 秒只读取更新状态；有新观察时会提示，当前案件和分页不会自动替换。');
  node.textContent=notes.join('\n');
+}
+function jointCount(value){return jointNumber(value)?value:'若干';}
+function jointBookRefresh(node,refresh,unreadable){
+ const late=refresh.enabled&&refresh.stale===true,count=jointCount(refresh.pending);
+ const states={running:`正在读取有变化的案件，还有 ${count} 个。`,waiting:late?'后台核对没有按时进行。':`${unreadable?'除上面列出的无法读取的案件外，其余':'全部案件'}已核对；没有变化的案件不需要重读。`,backoff:`暂时无法核对（${jointLabel(refresh.error)}），稍后自动重试。`,full:`案件簿暂时写不下${count===0?'':`：${count} 个案件等待保存`}。已有内容不受影响，腾出空间后自动继续；请告知维护人员。`,disabled:'后台核对未启用，案件簿不会更新；已保存的内容仍可查看。'};
+ const notes=[Object.hasOwn(states,refresh.state)?states[refresh.state]:'后台更新状态未知。'];
+ if(late)notes.push(refresh.last_success_at?`超过 ${jointCount(Math.round(refresh.stale_after_seconds/60))} 分钟没有完成核对，以下内容可能不是最新。夜间备份期间会暂停，属正常情况；备份结束后仍未恢复，请告知维护人员。`:'首次核对尚未完成；若长时间没有进展，请告知维护人员。');
+ if(late||!['running','waiting','disabled'].includes(refresh.state))node.className='error';
+ notes.push(`最近一次完整核对：${jointRefreshTime(refresh.last_success_at)}${jointNumber(refresh.age_seconds)?`（本地时间，${jointAge(refresh.age_seconds)}前）`:''}`);
+ notes.push('页面每 15 秒只读取更新状态；有新观察时会提示，当前案件和分页不会自动替换。');
+ node.textContent=notes.join('\n');
+}
+function jointBookNotes(data){
+ const notes=[],list=value=>Array.isArray(value)?value:[],c=data.capacity||{},mib=value=>(value/1048576).toFixed(1);
+ for(const item of list(data.unreadable))notes.push(`${jointCount(item?.cases)} 个案件现在无法读取（${jointLabel(item?.reason)}）；此前保存的版本（如有）仍可查看。`);
+ for(const item of data.left_out)notes.push(`未纳入：${item?.source_id??'未知来源'} 的 ${jointCount(item?.cases)} 个网络案件（${Object.hasOwn(jointLeftOut,item?.reason)?jointLeftOut[item.reason]:'原因未知'}）。`);
+ if(jointNumber(data.not_taken_over)&&data.not_taken_over>0)notes.push(`原案件库后来又保存了 ${data.not_taken_over} 个版本（由旧版程序或人工命令），未纳入案件簿，此处不显示。`);
+ if(['registrations','revisions','file_bytes','file_byte_limit'].every(key=>jointNumber(c[key])))notes.push(`已保存 ${c.registrations} 个案件、${c.revisions} 个版本，占用 ${mib(c.file_bytes)} / ${Math.round(c.file_byte_limit/1048576)} MiB；案件簿始于 ${jointRefreshTime(data.begun_at,'时间不可用')}。`);
+ return notes;
 }
 function cancelJointStatusPoll(){++jointStatusRequest;if(jointStatusController)jointStatusController.abort();jointStatusController=null;jointStatusLoading=false;}
 async function pollJointStatus(){
@@ -108,6 +129,7 @@ function jointHealth(data){
  if(data.discovery){const d=data.discovery;notes.push(`目录检查：${d.complete?'本轮已结束':'本轮未完成'}${jointNumber(d.scanned_count)?` · 已检查 ${d.scanned_count} 个候选`:''}`);if(d.error)notes.push('目录更新限制：'+jointLabel(d.error));}
  if(data.cycle){const c=data.cycle;notes.push(c.all_items_refreshed?'登记范围内本轮刷新完成；不代表来源覆盖完整。':c.attempted_complete?'本轮已尝试完，部分条目未成功刷新。':'登记范围内还有待处理条目。');if(c.counts?.failed)notes.push(`本轮 ${c.counts.failed} 个条目刷新失败，历史证据仍保留。`);}
  if(data.error)notes.push('最近更新限制：'+jointLabel(data.error));
+ if(Array.isArray(data.left_out))notes.push(...jointBookNotes(data));
  const capacity=data.capacity;if(capacity&&jointNumber(capacity.registrations)&&jointNumber(capacity.registration_limit)&&jointNumber(capacity.revisions)&&jointNumber(capacity.revision_limit)){notes.push(`保存范围：${capacity.registrations} / ${capacity.registration_limit} 个登记案件 · ${capacity.revisions} / ${capacity.revision_limit} 个观察版本`);if(capacity.registrations>=capacity.registration_limit||capacity.revisions>=capacity.revision_limit||(jointNumber(capacity.payload_bytes)&&jointNumber(capacity.payload_byte_limit)&&capacity.payload_bytes>=capacity.payload_byte_limit))notes.push('部分派生容量已达到上限，需要操作员处理。');}
  text('joint-health',notes.join('\n'));
  if(Array.isArray(data.assets)){

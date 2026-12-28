@@ -57,7 +57,8 @@ existing collection and local preview remain available where their prerequisites
 are valid. No repository example activates a deployed service.
 
 The queue is a separate private database. It must not reuse any source database,
-the joint derived store, another AI/control queue, configuration/credential file,
+the joint derived store, the [book](joint-refresh.md#the-book) of the joint cases,
+another AI/control queue, configuration/credential file,
 refresh checkpoint or their reserved side files. Resolved paths and existing file
 identities are checked before queue creation. Protect the directory from unrelated
 writers; these checks are not a defense against a privileged process changing

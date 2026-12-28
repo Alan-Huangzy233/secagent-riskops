@@ -64,6 +64,22 @@ Historical revisions, pending restore revalidation, source errors and expired
 observations remain explicit. Preview does not refresh evidence from source
 stores or fill gaps from the latest logs.
 
+The [book](joint-refresh.md#the-book) of the automatic update has its progress in the same
+file, so there every case is judged by itself. It does not matter that other cases are still
+being read:
+
+| Freshness | When |
+| --- | --- |
+| `unknown` | The automatic update is off, the last run or the last reading of the case has met a problem, or the time of the last success is missing or in the future |
+| `current` | The case is `fresh`, and its last success is at most `stale_after_seconds` old. That is its last reading or the last look, whichever was later |
+| `stale` | Otherwise: the case waits to be read again, or the last look is too old |
+
+The summary is built with the scope of the saved version, which can be another one than that
+in the configuration. Between the two reads only this case has to stay the same. The book goes
+on under the store identity and the query epoch of the earlier store. So a review of an
+unchanged version stays valid when the book takes over, and a review of a case that has a new
+version is out of date.
+
 The response adds `preview` metadata with `mode: "local"`, `external_calls: false`
 and `captured_at`. The console's **AI摘要** tab requests it only after an explicit
 button click, shows paginated aliased evidence and expandable local references,

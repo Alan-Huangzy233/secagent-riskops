@@ -13,8 +13,8 @@ from .evidence_review import joint_review
 from .joint_ai_preview import JointPreviewError, preview
 from .joint_ai_service import JointAIPausedError
 from .joint_ai_summary import JointSummaryError
+from .joint_book import open_cases
 from .joint_case_contract import CaseStoreError
-from .joint_case_query import open_query
 from .joint_config import compile_joint_config
 
 
@@ -31,9 +31,7 @@ def register_routes(application, operator):
     def read(request, method, *args, **kwargs):
         spec = specification(request)
         try:
-            query = open_query(spec.database_path, spec.scope, spec.limits,
-                               catalog_min_seq=spec.catalog_min_seq)
-            result = getattr(query, method)(*args, **kwargs)
+            result = getattr(open_cases(spec), method)(*args, **kwargs)
         except CaseStoreError as exc:
             status = (409 if exc.code == "joint_refresh_required"
                       else 422 if exc.code == "joint_invalid_request" else 503)
@@ -50,8 +48,9 @@ def register_routes(application, operator):
         if request.app.state.config.joint_cases is None:
             return {"enabled": False}
         result = read(request, "status")
-        from .joint_refresh_state import read_refresh_status
-        result["refresh"] = read_refresh_status(specification(request), result)
+        if "refresh" not in result:     # The store before the book keeps its progress in a file of its own.
+            from .joint_refresh_state import read_refresh_status
+            result["refresh"] = read_refresh_status(specification(request), result)
         return result
 
     @application.get("/api/joint/cases", dependencies=[Depends(operator)])

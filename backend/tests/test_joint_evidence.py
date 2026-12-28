@@ -94,7 +94,7 @@ def test_same_named_source_is_not_an_implicit_asset_mapping():
 @pytest.mark.parametrize('mode,reason', [
     ('source', 'network_source_unmapped'), ('destination', 'network_destination_unmapped'),
     ('profile', 'network_profile_unmapped'), ('udp', 'network_observation_not_local_tcp'),
-    ('unknown', 'network_observation_not_local_tcp'),
+    ('unknown', 'network_observation_not_local_tcp'), ('port zero', 'network_observation_not_local_tcp'),
 ])
 def test_unmapped_or_unverified_network_inputs_are_rejected(mode, reason):
     case = network()
@@ -104,6 +104,8 @@ def test_unmapped_or_unverified_network_inputs_are_rejected(mode, reason):
         case = replace(case, dst_ip='192.0.2.11', evidence=tuple(replace(x, dst_ip='192.0.2.11') for x in case.evidence))
     elif mode == 'profile':
         case = replace(case, profile_revision='b'*64, evidence=tuple(replace(x, profile_revision='b'*64) for x in case.evidence))
+    elif mode == 'port zero':       # One line of a scan is enough: a joint case has no place for that port.
+        case = replace(case, evidence=(*case.evidence[:-1], replace(case.evidence[-1], dst_port=0)))
     else:
         change = {'protocol': 'UDP'} if mode == 'udp' else {'direction': 'unknown'}
         case = replace(case, evidence=tuple(replace(x, **change) for x in case.evidence))
@@ -262,7 +264,7 @@ def test_mapping_collisions_are_rejected_and_reordered_catalog_is_canonical():
 
 
 @pytest.mark.parametrize('call', [
-    lambda: ssh(event_ts_us=True), lambda: event(monotonic_us=-1), lambda: event(dst_port=65536),
+    lambda: ssh(event_ts_us=True), lambda: event(monotonic_us=-1), lambda: event(dst_port=65536), lambda: event(dst_port=-1),
     lambda: network(revision=0), lambda: network(active=1), lambda: project(window_seconds=True),
     lambda: project(window_seconds=3601), lambda: project(max_timeline_records=0),
     lambda: project(ssh_records_total=0), lambda: network(evidence_total=-1),
