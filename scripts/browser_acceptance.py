@@ -112,7 +112,11 @@ PLANNING = [
         for width in (1440, 390, 320)
     ),
 ]
-ALL_CASES = REQUIRED + ADDITIONAL + PLANNING
+LARGE = [
+    ("test_large_cases_browser", f"test_both_ends_both_directions_and_a_review[{width}]")
+    for width in (1440, 390, 320)
+]
+ALL_CASES = REQUIRED + ADDITIONAL + PLANNING + LARGE
 VERSION = """
 const library=process.env.RISKOPS_PLAYWRIGHT_MODULE;
 const assert=require('node:assert/strict');

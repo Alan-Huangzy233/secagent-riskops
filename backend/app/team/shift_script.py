@@ -24,7 +24,7 @@ const errors={login:'会话已失效，请返回协作台重新登录。',csrf:'
  not_found:'案件不存在或当前无权查看。',invalid_note:'请填写不含控制字符的说明。',offer_expired:'交班已过期，请刷新后重新分派。',
  projection_changed:'交接状态或时限已变化，请刷新队列并重新估算。',
  version_changed:'案件版本已变化，请刷新并重新核对。',expired:'查询快照已失效，请刷新队列。',
- evidence_changed:'证据代已变化，请刷新后逐项核对。',reference_changed:'引用依据已变化，请重新核对。',action_unavailable:'当前身份或案件状态不允许这项操作。',
+ evidence_changed:'证据代已变化，请刷新后逐项核对。',reference_changed:'引用依据已变化，请重新核对。',case_too_large:'这个案件行数太多，不能跨班引用。',action_unavailable:'当前身份或案件状态不允许这项操作。',
  invalid_recipient:'接班人不符合当前涉及来源的接班条件。',request_conflict:'请求内容与已有回执不符，请重新核对。',
  throttled:'核验次数过多，请稍后再试。',invalid_request:'请核对输入内容和筛选条件。',refine_filters:'请先缩小导出范围。'};
 const when=t=>t==null?'未知':new Date(t*1000).toISOString().replace('T',' ').slice(0,19);

@@ -172,7 +172,7 @@ def history(db, site, state, viewer, detail):
     archive = Archive(db, site)
     ai = detail["ai"]
     iid = detail["case"]["incident_id"]
-    facts, snapshot = cases._identity(db, state, viewer, iid)
+    facts, snapshot = cases._identity(db, state, viewer, iid, large=True)
     require(facts["version"] == detail["case"]["version"], "evidence_changed", 409)
     rows = db.execute(
         """SELECT * FROM ai_jobs WHERE incident_id IN (SELECT value FROM json_each(?))
@@ -238,7 +238,7 @@ def review(db, site, state, person, viewer, command):
     except ValueError:
         raise Rejected("invalid_note", 422) from None
     iid = command.incident_id
-    before, _ = cases._identity(db, state, viewer, iid)
+    before, _ = cases._identity(db, state, viewer, iid, large=True)
     require(
         before["version"] == command.version
         and iid == before["incident_id"]
@@ -259,7 +259,7 @@ def review(db, site, state, person, viewer, command):
             note=note,
         )
     )
-    facts, _ = cases._identity(db, state, viewer, iid)
+    facts, _ = cases._identity(db, state, viewer, iid, large=True)
     row = _log(db, iid)
     seq = facts["last_review"]
     intact(

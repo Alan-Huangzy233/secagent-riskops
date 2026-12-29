@@ -335,6 +335,21 @@ def test_changed_generation_during_response_refuses_mixed_view(
     assert detail(a, t.east)["case"]["evidence_count"] == 5
 
 
+def test_a_case_with_many_lines_opens_in_a_generation(t, monkeypatch):
+    """Its lines are those of another file, shown through a view without row numbers."""
+    from app.investigation import large_cases
+
+    a = session(t, "alice")
+    small = detail(a, t.east)
+    monkeypatch.setattr(large_cases, "MANY", 3)
+    view = detail(a, t.east)
+    assert view["lines"]["total"] == view["case"]["evidence_count"] == len(view["events"]) == 4
+    assert view["events"] == small["events"] and view["case"]["source_ids"] == small["case"]["source_ids"]
+    assert view["case"]["evidence_sha256"] is None and view["ai"]["history"] == "archived"
+    export = dict(incident_id=t.east, version=view["case"]["version"])
+    assert send(a, "cases/export", export, confirm=True, status=409)["code"] == "case_too_large"
+
+
 def test_tampered_child_or_schema_refused(t):
     a = session(t, "alice")
     with transaction(t.site) as db:

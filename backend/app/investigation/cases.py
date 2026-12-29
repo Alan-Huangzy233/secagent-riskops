@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -12,8 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..telemetry import network_search as ns
 from ..telemetry.store import TRIAGE_TRANSITIONS, _bounded_text, _iso
 from .access import catalog, digest, encode, Rejected
-from . import links, model
-from .search import Limited, reader
+from . import large_cases, links, model
+from .search import reader
 
 
 class Case(BaseModel):
@@ -24,6 +25,10 @@ class Case(BaseModel):
     version: str | None = Field(None, max_length=64)
     joint_cursor: str | None = Field(None, pattern="^[A-Za-z0-9_-]{43}$")
     http_snapshot: str | None = Field(None, pattern="^[a-f0-9]{64}$")
+    # Only for a case with too many lines for page numbers, see large_cases.
+    lines: Literal["first", "last", "before", "after"] | None = None
+    line: str | None = Field(None, min_length=1, max_length=512)
+    line_source: str | None = Field(None, min_length=1, max_length=64)
 
 
 class Review(BaseModel):
@@ -50,8 +55,12 @@ def scope(db, config, viewer, iid):
         iid = row[1]
     else:
         raise Rejected()
-    sources = {row[0]}
-    for table in ("incident_sources", "incident_evidence"):
+    sources, tables = {row[0]}, ["incident_sources", "incident_evidence"]
+    if large_cases.many(db, iid):
+        # The store writes the servers of a case together with its lines. Here a
+        # line is compared with them when it is shown, see _shown.
+        tables.pop()
+    for table in tables:
         sources.update(
             r[0]
             for r in db.execute(
@@ -81,7 +90,8 @@ def recent(state, viewer):
         return model.recent(state.ai, accessible)
 
 
-def _identity(db, state, viewer, iid, *, references=None):
+def _identity(db, state, viewer, iid, *, references=None, large=False):
+    """``large``: also a case whose lines are too many to read all of them. Whoever needs a digest over every line leaves it out."""
     iid, sources = scope(db, state.config, viewer, iid)
     store = state.store
     items = store._incidents(db, None, 1, 0, include_evidence=False, incident_id=iid)
@@ -92,17 +102,22 @@ def _identity(db, state, viewer, iid, *, references=None):
     snapshot = store._ai_snapshot(db, iid, size)
     # Bind the complete set of retained references and their exact stored
     # snapshots. Never submit the raw snapshots to a model or to this page.
-    content, count, total = hashlib.sha256(), 0, 0
+    content, count, total, whole = hashlib.sha256(), 0, 0, not large_cases.many(db, iid)
+    if not (whole or large):
+        raise Rejected("case_too_large", 409)
     for item in db.execute(
         "SELECT source_id,event_id,event_ts,snapshot_json FROM incident_evidence "
-        "WHERE incident_id=? ORDER BY event_ts,source_id,event_id LIMIT 10001",
-        (iid,),
+        "WHERE incident_id=? ORDER BY event_ts,source_id,event_id LIMIT ?",
+        (iid, large_cases.MANY + 1 if whole else 0),
     ):
         payload = item["snapshot_json"].encode()
         count += 1
         total += len(payload)
-        if count > 10000 or total > 8 * 1024 * 1024:
-            raise Limited()
+        if count > large_cases.MANY or total > large_cases.MANY_BYTES:
+            if not large:
+                raise Rejected("case_too_large", 409)
+            whole = False
+            break
         raw = json.loads(payload)
         if (
             raw.get("source_id") != item["source_id"]
@@ -120,7 +135,12 @@ def _identity(db, state, viewer, iid, *, references=None):
                 ]
             )
         )
-    if count != snapshot["evidence_count"]:
+    if whole:
+        changed = count != snapshot["evidence_count"]
+    else:
+        # The preview for the model has lines that the page does not show.
+        changed = not {r["source_id"] for r in snapshot["records"]} <= set(sources)
+    if changed:
         raise Rejected("evidence_changed", 409)
     log = [
         dict(r)
@@ -139,10 +159,10 @@ def _identity(db, state, viewer, iid, *, references=None):
         last_seen=case["last_seen"],
         failure_count=case["failure_count"],
         success_count=case["success_count"],
-        evidence_count=count,
+        evidence_count=snapshot["evidence_count"],
         rules=case["rules"],
         assessment=case["assessment"],
-        evidence_sha256=content.hexdigest(),
+        evidence_sha256=content.hexdigest() if whole else None,
         gaps=snapshot["completeness_reasons"],
         triage=case["triage_status"],
         last_review=log[0]["seq"] if log else 0,
@@ -152,18 +172,26 @@ def _identity(db, state, viewer, iid, *, references=None):
         stamp = support(db, iid)
         if stamp is not None:
             facts["support_version"] = stamp
+    version = digest(facts if whole else large_cases.decisive(facts))
     return dict(
-        **facts, version=digest(facts), log=log[:50], more_reviews=len(log) > 50
+        **facts, version=version, log=log[:50], more_reviews=len(log) > 50
     ), snapshot
 
 
 def _observations(db, iid, sources, page):
-    items = []
-    for row in db.execute(
-        """SELECT source_id,event_id,snapshot_json FROM incident_evidence WHERE incident_id=?
+    return _shown(
+        db.execute(
+            """SELECT source_id,event_id,snapshot_json FROM incident_evidence WHERE incident_id=?
                              ORDER BY event_ts,source_id,event_id LIMIT 40 OFFSET ?""",
-        (iid, (page - 1) * 40),
-    ):
+            (iid, (page - 1) * 40),
+        ),
+        sources,
+    )
+
+
+def _shown(rows, sources):
+    items = []
+    for row in rows:
         item = json.loads(row["snapshot_json"])
         if (
             row["source_id"] not in sources
@@ -258,31 +286,45 @@ def detail(state, viewer, request):
         request.channel != "ssh" or request.page != 1 or not request.version
     ):
         raise Rejected("expired", 409)
+    large_cases.validate(request)
     if request.channel == "http":
         return _http(state, viewer, request)
     references = set() if getattr(state.config, "joint_cases", None) else None
     with reader(state.store.path, bytes_limit=524288,
                 prepare=getattr(state.store, "prepare", None)) as db:
         facts, snapshot = _identity(
-            db, state, viewer, request.incident_id, references=references
+            db, state, viewer, request.incident_id, references=references, large=True
         )
-        _check(request, facts["version"], facts["evidence_count"])
-        events = _observations(
-            db, facts["incident_id"], facts["source_ids"], request.page
+        whole = facts["evidence_sha256"] is not None
+        if whole:
+            if request.lines:
+                raise Rejected("invalid_query", 422)
+            _check(request, facts["version"], facts["evidence_count"])
+            events, shown = _observations(
+                db, facts["incident_id"], facts["source_ids"], request.page
+            ), None
+        else:
+            # Refused attempts alone do not change it. So everything that does is something the reader has to hear about.
+            if request.version is not None and request.version != facts["version"]:
+                raise Rejected("evidence_changed", 409)
+            rows, shown = large_cases.lines(db, facts, request)
+            events = _shown(rows, facts["source_ids"])
+    single = references is not None and not whole
+    with large_cases.stored(state.store, facts["incident_id"]) if single else nullcontext(references) as references:
+        linked = _joint(
+            state,
+            viewer,
+            facts,
+            snapshot["related_incident_ids"],
+            references,
+            request.joint_cursor,
         )
-    linked = _joint(
-        state,
-        viewer,
-        facts,
-        snapshot["related_incident_ids"],
-        references,
-        request.joint_cursor,
-    )
     return dict(
         channel="ssh",
         requested_id=request.incident_id,
         case=facts,
         events=events,
+        lines=shown,
         page=request.page,
         review_allowed=viewer.review,
         joint=linked,
@@ -302,7 +344,7 @@ def review(state, viewer, request):
     with store._connection(
         write=True, search=True, operation="investigation_review"
     ) as db:
-        facts, _ = _identity(db, state, viewer, request.incident_id)
+        facts, _ = _identity(db, state, viewer, request.incident_id, large=True)
         if (
             facts["version"] != request.version
             or facts["incident_id"] != request.incident_id

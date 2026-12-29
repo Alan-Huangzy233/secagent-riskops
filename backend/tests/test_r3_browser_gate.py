@@ -22,7 +22,7 @@ def test_all_new_browser_workflows_have_explicit_unique_entries():
     earlier = gate.REQUIRED + gate.ADDITIONAL
     assert len(earlier) == len(set(earlier)) == 39
     assert current == set(gate.PLANNING) and len(current) >= 7
-    assert gate.ALL_CASES == earlier + gate.PLANNING
+    assert gate.ALL_CASES == earlier + gate.PLANNING + gate.LARGE
     assert len(gate.ALL_CASES) == len(set(gate.ALL_CASES))
 
 

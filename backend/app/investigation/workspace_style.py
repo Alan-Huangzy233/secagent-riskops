@@ -46,7 +46,7 @@ dt{color:var(--muted)}dd{margin:0;white-space:pre-wrap}.stack{align-items:stretc
 details{margin:10px 0}summary{cursor:pointer;color:var(--sky);padding:5px 0}details code{display:block}
 .trailList{list-style:none;padding:0;margin:10px 0}.trailList li{position:relative;margin-left:6px;padding:11px 0 16px 19px;border-left:1px solid #405a72}
 .trailList li:before{content:"";position:absolute;top:17px;left:-5px;width:9px;height:9px;border-radius:100%;background:var(--signal);box-shadow:0 0 0 4px #142f38}
-.trailList li[data-kind=network]:before{background:#e6b46c}.trailList li:last-child{border-color:transparent}.trailList small{display:block;margin:5px 0}
+.trailList li[data-kind=network]:before{background:#e6b46c}.trailList .gap{border-left-style:dashed}.trailList .gap:before{background:#405a72;box-shadow:none}.trailList .gap button{margin-left:9px}.trailList li:last-child{border-color:transparent}.trailList small{display:block;margin:5px 0}
 .note{border-left:2px solid var(--sky);background:var(--sub);padding:10px 12px;margin:10px 0;white-space:pre-wrap;font-size:14px}
 .notice{border-left-color:var(--amber);color:#ffd6a4}.review{border-top:1px solid var(--line);margin-top:12px;padding:14px 0 2px}
 #review{display:grid;gap:10px}#review button{justify-self:start}#jobList{display:grid;gap:6px;margin:15px 0}

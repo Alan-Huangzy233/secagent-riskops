@@ -18,7 +18,7 @@ const names={pending:'待审批',approved:'已批准',rejected:'已驳回',revok
  preview_expired:'预览已过期，请重新生成。',preview_changed:'申请内容已变化，请核对后重新申请。',
  preview_consumed:'本次预览已使用，请刷新记录并重新生成。',simulation_changed:'原模拟标签已变化',clock_changed:'时钟异常',
  unchanged:'没有变化，请选择其他标签或设置。',stale:'当前版本已变化，请刷新核对。',
- review_required:'请先在调查台完成本版人工复核，决定需为“已知晓”。',
+ review_required:'请先在调查台完成本版人工复核，决定需为“已知晓”。',case_too_large:'这个案件行数太多，不能申请审批或导出。',
  already_executed:'本次模拟已经处理，请核对结果。',password_rejected:'新密码须与原密码不同，至少 15 个字符并避免简单重复。',
  'flow.started':'开始工作流','flow.status_changed':'工作流状态更新','case.reviewed':'人工复核',
  'plan.pending':'提交申请','plan.approved':'批准计划','plan.rejected':'驳回申请','plan.invalidated':'申请失效',
@@ -150,6 +150,7 @@ async function loadCase(iid,replaces=null){
  const links=el('div',null,'line');
  links.append(el('h2',replaces?'修订申请':'当前案件'),link(c.incident_id));
  host.replaceChildren(links,el('p',c.title),el('code',c.incident_id));
+ if(view.lines){host.append(el('p',names.case_too_large,'amber'));return}
  if(can('cases.export'))host.append(button('导出脱敏摘要',()=>ask('导出案件摘要',el('p',c.incident_id),
     'cases/export',{incident_id:c.incident_id,version:c.version},r=>download('case-summary.json',r)),'subtle','exportCase'));
  if(!can('request'))return;
