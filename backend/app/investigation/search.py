@@ -154,6 +154,8 @@ def _page(db, table, sql, params, limit, position):
 
 
 def _ssh(db, q, ids, allowed, start, end, position):
+    from . import large_cases
+
     service = q.channel
     args = []
     if service == "events":
@@ -184,8 +186,9 @@ def _ssh(db, q, ids, allowed, start, end, position):
         AND incidents.source_id IN (SELECT value FROM json_each(?))
         AND NOT EXISTS (SELECT 1 FROM incident_sources a WHERE a.incident_id=incidents.incident_id
             AND a.source_id NOT IN (SELECT value FROM json_each(?)))
-        AND NOT EXISTS (SELECT 1 FROM incident_evidence b WHERE b.incident_id=incidents.incident_id
-            AND b.source_id NOT IN (SELECT value FROM json_each(?)))
+        AND (EXISTS (SELECT 1 FROM incident_details d WHERE d.incident_id=incidents.incident_id AND d.evidence_count>?)
+            OR NOT EXISTS (SELECT 1 FROM incident_evidence b WHERE b.incident_id=incidents.incident_id
+            AND b.source_id NOT IN (SELECT value FROM json_each(?))))
         AND incidents.rowid<=? ORDER BY incidents.last_ts DESC,incidents.incident_id LIMIT ?"""
     members = json.dumps(ids)
     scope = json.dumps(allowed)
@@ -193,7 +196,7 @@ def _ssh(db, q, ids, allowed, start, end, position):
         db,
         "incidents",
         sql,
-        [*args, start, end, members, members, scope, scope, scope],
+        [*args, start, end, members, members, scope, scope, large_cases.MANY, scope],
         q.limit,
         position,
     )

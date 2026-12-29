@@ -23,7 +23,7 @@ const states={pending:'待复核',acknowledged:'已知晓',resolved:'已解决',
  timeout:'查询超时或达到读取预算，请缩短范围后重试',expired:'数据、索引或快照已过期，请重新查询',
  ip_required:'输入完整 IP 后查询',incomplete:'覆盖不完整',unsupported:'尚未支持',invalid_note:'请填写复核意见',
  incompatible_filters:'这些筛选条件不能一起使用',invalid_query:'请核对完整 IP 和起止时间，最长 7 天',
- evidence_changed:'案件已变化，请刷新后重新核对',not_found:'未找到可查看的案件',login:'登录已过期，请返回控制台重新登录',
+ evidence_changed:'案件已变化，请刷新后重新核对',case_too_large:'这个案件行数太多，不能申请审批、导出或跨班引用',not_found:'未找到可查看的案件',login:'登录已过期，请返回控制台重新登录',
  disabled:'未启用',configured:'已配置',blocked:'有条件未满足',offline_only:'当前为离线模式',budget_restricted:'无预算权限',
  paused:'已暂停付费分析',credentials_unavailable:'凭据缺失或不可用',insufficient_budget:'预算不足',ledger_halted:'账本暂停',
  weekly_unknown:'周额度未知',weekly_exhausted:'周余额不足',weekly_approval_expired:'周额度授权不在有效期',
@@ -267,12 +267,23 @@ async function lookup(q){
  }finally{if(seq===sequence){$('run').disabled=false;$('results').setAttribute('aria-busy','false')}}
 }
 
+const stepTo=(view,lines,obs,label)=>button(label,()=>openCase('ssh',view.case.incident_id,null,null,view.case.version,1,'已读取这些行。',undefined,
+ {lines,...(obs?{line:obs.event_id,line_source:obs.source_id}:{})}));
 function timeline(view,left){
- const c=view.case,box=panel('证据时间线','timeline');
+ const c=view.case,box=panel('证据时间线','timeline'),many=view.lines;
  box.append(el('p','按发生时间排列。跨来源的多条观察可能来自同一活动。未保存的接收时间标为未记录。','explain'));
- const ordered=[...view.events];
- if(view.page===1)for(const joint of view.joint.items)ordered.push(...joint.network);
- ordered.sort((a,b)=>millis(a)-millis(b)||a.source_id.localeCompare(b.source_id)||a.event_id.localeCompare(b.event_id));
+ if(many)box.append(el('p','这个案件有 '+many.total+' 行，这里显示 '+view.events.length+' 行'+(many.gap?'：最早的 '+many.gap+' 行和最新的 '+(view.events.length-many.gap)+' 行':'')
+  +'。行数太多，不逐行核对，数字来自每次入库时的统计。'+(many.gap||!view.joint.items.length?'':'映射观察见开头。'),'note'));
+ const gapAfter=many&&many.gap?view.events[many.gap-1]:null;
+ const byTime=(a,b)=>millis(a)-millis(b)||a.source_id.localeCompare(b.source_id)||a.event_id.localeCompare(b.event_id);
+ const mapped=[],ordered=[];
+ if(view.page===1&&(!many||many.gap))for(const joint of view.joint.items)mapped.push(...joint.network);
+ if(!many)ordered.push(...[...view.events,...mapped].sort(byTime));
+ else{ // The lines keep the order of the answer, so that the gap stands where it belongs.
+  mapped.sort(byTime);
+  for(const obs of view.events){while(mapped.length&&millis(mapped[0])<millis(obs))ordered.push(mapped.shift());ordered.push(obs)}
+  ordered.push(...mapped);
+ }
  const list=el('ol',undefined,'trailList');
  for(const obs of ordered){
   const row=el('li');row.dataset.kind=obs.kind;
@@ -282,10 +293,23 @@ function timeline(view,left){
   if(obs.kind==='http')httpFacts(ref,obs);
   else facts(ref,[['证据编号',obs.event_id],['记录摘要',obs.record_hash],['联合案件',obs.case_id],['修订',obs.revision]]);
   disclosure(row,'查看证据引用',ref);list.append(row);
+  if(obs===gapAfter){
+   const gap=el('li',undefined,'gap');gap.append(el('strong','中间还有 '+(many.total-view.events.length)+' 行'),
+    stepTo(view,'after',obs,'接着往后看'),stepTo(view,'before',view.events[many.gap],'从最新的往前看'));list.append(gap);
+  }
  }
  if(!ordered.length)box.append(el('p','本版没有可显示的证据。'));
  box.append(list);
- const total=Math.max(1,Math.ceil(c.evidence_count/40));
+ const total=many?1:Math.max(1,Math.ceil(c.evidence_count/40));
+ if(many){
+  const p=el('div',undefined,'actions');
+  if(!many.gap){
+   if(many.before)p.append(stepTo(view,'first',null,'最早的行'),stepTo(view,'before',view.events[0],'更早的行'));
+   if(many.after)p.append(stepTo(view,'after',view.events.at(-1),'更晚的行'),stepTo(view,'last',null,'最新的行'));
+   p.append(button('回到开头和最新',()=>openCase('ssh',c.incident_id)));
+  }
+  box.append(p);
+ }
  if(total>1){
   const p=el('div',undefined,'actions');
   for(const change of [-1,1]){
@@ -447,7 +471,7 @@ function reviewPanel(view,parent){
   form.append(dest,label);if(!context.pilot)form.append(proofLabel);form.append(send,msg);box.append(form);
  }else box.append(el('p','当前身份只可查看复核记录。'));
  if(!context.pilot){
-  const action=el('a',view.review_allowed&&c.triage==='acknowledged'?'前往协作台申请审批 →':'在协作台查看可用操作 →');
+  const action=el('a',view.review_allowed&&c.triage==='acknowledged'&&!view.lines?'前往协作台申请审批 →':'在协作台查看可用操作 →');
   action.id='teamCase';action.href='/#case='+encodeURIComponent(c.incident_id);box.append(action);
  }
  box.append(el('h4','决定与重开记录'));
@@ -468,7 +492,7 @@ function renderCase(view,job){
  const c=view.case,hero=el('section',undefined,'panel caseHero'),title=el('h1',titleOf(c));title.id='caseTitle';title.tabIndex=-1;
  line(hero,title,tag(c.triage?name(c.triage):'HTTP · 第 '+c.version+' 版','teal'));
  line(hero,el('strong',c.src_ip,'mono'),el('span',c.source_ids.join(' · ')+(c.service_id?' / '+c.service_id:''),'muted'));
- const versions=el('div');facts(versions,[['案件编号',c.incident_id],['证据摘要',c.evidence_sha256],['当前版本',c.version]]);
+ const versions=el('div');facts(versions,[['案件编号',c.incident_id],['证据摘要',c.evidence_sha256||'行数太多，未计算'],['当前版本',c.version]]);
  disclosure(hero,'案件与证据版本',versions);
  const left=el('div'),right=el('div'),grid=el('div',undefined,'detailGrid'),rules=panel('规则事实与评分','rules');
  const a=c.assessment;
@@ -490,19 +514,21 @@ function renderCase(view,job){
  }
  hero.append(jump);title.focus({preventScroll:true});window.scrollTo(0,0);
 }
-async function openCase(channel,id,control=null,job=null,version=null,page=1,msg='',http_snapshot=undefined){
+async function openCase(channel,id,control=null,job=null,version=null,page=1,msg='',http_snapshot=undefined,step={}){
  const seq=next();current=null;
  if(control)lastControl=control;
  show($('explore'),false);show($('inspection'),true);
  $('record').replaceChildren(el('p','正在核对证据与版本…','panel'));$('back').focus();announce('正在读取案件…');
  try{
-  const view=await api('/case',{channel,incident_id:id,version,page,http_snapshot},controller.signal);
+  const view=await api('/case',{channel,incident_id:id,version,page,http_snapshot,...step},controller.signal);
   if(seq!==sequence)return;
   if(view.channel!==channel||view.requested_id!==id||!view.case?.incident_id)throw new Error('案件编号无法核实。');
   current=view;renderCase(view,job);announce(msg||'已读取案件。此页不会提交模型任务。');
+  if(step.lines){const lines=$('timeline');lines.tabIndex=-1;lines.focus({preventScroll:true});lines.scrollIntoView({block:'start'})}
  }catch(e){
   if(seq!==sequence)return;
   current=null;$('record').replaceChildren(el('p',error(e),'warn'),button('刷新案件',()=>openCase(channel,id,null,job)));
+  if(step.lines&&error(e)!==name('evidence_changed'))$('record').append(button('再试一次',()=>openCase(channel,id,null,job,version,page,msg,http_snapshot,step)));
   announce('未能打开案件，请重试或返回列表。',true);
  }
 }
