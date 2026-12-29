@@ -1,0 +1,32 @@
+# Reach the console through a private interface, for example a WireGuard tunnel.
+# Install as /etc/systemd/system/secagent-riskops-vpn.socket.d/10-interface.conf. Put your own address in, and
+# the name of the interface in all three places. Then: systemctl daemon-reload, systemctl enable
+# secagent-riskops-vpn.socket, systemctl restart secagent-riskops-vpn.socket.
+# See "A private interface for the console" in deploy/README.md.
+[Unit]
+# With the usual settings sockets.target would wait for this socket, this socket for the interface, and the
+# service of the interface for sockets.target: the start of the host would stand still for a while.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+# An interface that goes and comes several times in a row must not use up the starts that systemd allows.
+StartLimitIntervalSec=0
+
+[Socket]
+# The empty line takes the loopback address of the template out.
+ListenStream=
+ListenStream=10.0.0.1:8088
+# Answers only what arrives through this interface. systemd closes the socket when the interface goes away.
+BindToDevice=wg0
+# The interface exists a moment before it has its address.
+FreeBind=true
+
+[Install]
+# The empty line takes the socket out of sockets.target, for the same reason as above.
+WantedBy=
+# Opens the socket when the interface appears.
+WantedBy=sys-subsystem-net-devices-wg0.device
+# Keeps it open as long as the interface is there, from systemd 254 on. Without this line a quick restart of the
+# interface can leave the socket closed. It also undoes `systemctl stop`: to close the way in, use
+# `systemctl disable --now secagent-riskops-vpn.socket`.
+UpheldBy=sys-subsystem-net-devices-wg0.device

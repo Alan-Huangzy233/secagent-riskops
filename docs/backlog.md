@@ -107,7 +107,7 @@ The grouped #146 view includes analyzed cases only. Raw HTTP lookup remains open
 | [#206](https://github.com/Alan-Huangzy233/secagent-riskops/issues/206) | Open incidents with more than 10,000 lines in the investigation view | [implemented](investigation.md) |
 | [#207](https://github.com/Alan-Huangzy233/secagent-riskops/issues/207) | Joint cases: read only the network cases that have changed | planned |
 | [#208](https://github.com/Alan-Huangzy233/secagent-riskops/issues/208) | A rule for old recovery packages on the backup node | planned |
-| [#209](https://github.com/Alan-Huangzy233/secagent-riskops/issues/209) | Open the management socket again after its private interface was restarted | planned |
+| [#209](https://github.com/Alan-Huangzy233/secagent-riskops/issues/209) | Open the management socket again after its private interface was restarted | [implemented](../deploy/README.md#a-private-interface-for-the-console) |
 | [#211](https://github.com/Alan-Huangzy233/secagent-riskops/issues/211) | Measure the batch writer again before any change of the default | later |
 | [#212](https://github.com/Alan-Huangzy233/secagent-riskops/issues/212) | Hold the two-person blind review with real reviewers | planned |
 

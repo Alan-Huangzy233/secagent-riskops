@@ -1,10 +1,10 @@
 [Unit]
 Description=Optional private-network socket for the RiskOps console
-After=network.target
 
 [Socket]
-# Bind this template to an administrator-selected private management address
-# and interface before enabling it. The loopback API remains the safe default.
+# Loopback is the safe default. For a private management address and its interface
+# use the drop-in management-interface.conf.example. Do not order this unit after the
+# service that sets the interface up: the start of the host would have a circle.
 ListenStream=127.0.0.1:18089
 NoDelay=true
 
