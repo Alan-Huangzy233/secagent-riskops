@@ -3,13 +3,16 @@ from __future__ import annotations
 
 from collections import namedtuple
 from contextlib import closing
+from datetime import datetime, timedelta
 import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -1062,3 +1065,585 @@ def test_the_last_line_of_the_log_says_how_the_run_ended(line, tmp_path):
     break_it(line, {"match": "SHA256SUMS", "exit": 2, "say": "backup_export: unknown file\n"})
     assert last_line() == "1 finished with trouble: fetching SHA256SUMS failed: backup_export: unknown file"
     assert last_line() == "0 finished: 1 fetched, everything is right"
+
+
+# --- Old packages ------------------------------------------------------------------------------------------------------
+
+DAY = 86_400
+
+
+def old_copy(control: dict, number: int, days: float, encrypted: bool = False) -> Path:
+    """A complete package of an earlier day that came to this machine so many days ago. The control node has none like it."""
+    source = control["packages"][0]
+    copy = control["destination"] / f"rp-202601{number:02}T040000Z-{number:08x}"
+    shutil.copytree(source, copy, ignore=shutil.ignore_patterns("confirmations"))
+    if encrypted:
+        manifest = json.loads((copy / "manifest.json").read_text())
+        manifest["encryption"], manifest["archive"] = manifest["archive"], {"bytes": 1}
+        (copy / "manifest.json").write_text(json.dumps(manifest))
+        digest = hashlib.sha256((copy / "manifest.json").read_bytes()).hexdigest()
+        rows = [line for line in (copy / "SHA256SUMS").read_text().splitlines() if not line.endswith("manifest.json")]
+        (copy / "SHA256SUMS").write_text("\n".join([*rows, f"{digest}  manifest.json"]) + "\n")
+    os.utime(copy, (time.time() - days * DAY,) * 2)
+    return copy
+
+
+def old_copies(control: dict, count: int, first: float = 40, **more) -> list[Path]:
+    """One a day, the oldest first."""
+    return [old_copy(control, number, first - number, **more) for number in range(1, count + 1)]
+
+
+def small_package(destination: Path, came: float, name: str | None = None) -> str:
+    """A finished package with next to nothing in it, named for the time at which it came."""
+    name = name or time.strftime("rp-%Y%m%dT%H%M%SZ-0000abcd", time.gmtime(came))
+    stored = f"{name}.tar.zst"
+    files = {stored: name.encode(), "manifest.json": json.dumps({"stored_object": stored, "encryption": None, "archive": {"bytes": len(name)}}).encode()}
+    files["SHA256SUMS"] = "".join(f"{hashlib.sha256(data).hexdigest()}  {file}\n" for file, data in files.items()).encode()
+    (destination / name).mkdir()
+    for file, data in files.items():
+        (destination / name / file).write_bytes(data)
+    os.utime(destination / name, (came, came))
+    return name
+
+
+def rule(destination: Path, keep: int, offered) -> dict:
+    """One run of the rule alone, with the list that the control node would give."""
+    report = {"removed": [], "failed": [], "look_at": []}
+    puller.remove_old(puller.argparse.Namespace(destination=destination, keep=keep), set(offered), report)
+    return report
+
+
+def a_day_later(destination: Path) -> None:
+    """The removals so far were yesterday."""
+    ledger = destination / "removed.log"
+    rows = [line.partition(" ") for line in ledger.read_text().splitlines()]
+    ledger.write_text("".join(f"{(datetime.fromisoformat(at[:-1]) - timedelta(days=1)).isoformat(timespec='milliseconds')}Z {rest}\n" for at, _, rest in rows))
+
+
+def here(destination: Path) -> list[str]:
+    return sorted(path.name for path in destination.glob("rp-*"))
+
+
+def held(control: dict) -> list[str]:
+    return sorted(path.name for path in control["destination"].iterdir())
+
+
+def snapshot(folder: Path) -> dict:
+    return {str(path): (path.lstat().st_mtime_ns, path.is_file() and path.read_bytes()) for path in folder.rglob("*")}
+
+
+def test_without_the_rule_no_package_is_removed(control, capsys):
+    old = [path.name for path in old_copies(control, 8, 400)]
+    report = pull(control, capsys=capsys)
+    assert report["removed"] == [] and held(control) == sorted(old + [path.name for path in control["packages"]])
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_the_oldest_packages_go_and_the_newest_stay(control, capsys, encrypted):
+    old = [path.name for path in old_copies(control, 5, encrypted=encrypted)]
+    new, destination = [path.name for path in control["packages"]], control["destination"]
+    report = pull(control, "--keep", "3", capsys=capsys)
+    # The two new ones are not here yet when the rule is applied, so the newest three are old ones.
+    assert report["removed"] == old[:2] and len(report["pulled"]) == 2 and report["ok"] is True
+    assert held(control) == sorted([*old[2:], *new, "removed.log"])
+    assert pull(control, "--keep", "3", capsys=capsys)["removed"] == []  # Two went today already.
+    a_day_later(destination)
+    assert pull(control, "--keep", "3", capsys=capsys)["removed"] == old[2:4] and held(control) == sorted([old[4], *new, "removed.log"])
+    a_day_later(destination)
+    assert pull(control, "--keep", "3", capsys=capsys)["removed"] == []
+    lines = (destination / "removed.log").read_text().splitlines()
+    assert [line.split()[1] for line in lines] == old[:4] and all(line.endswith(" bytes, old, no longer kept") for line in lines)
+
+
+def test_two_old_packages_a_day_go_at_most(control, capsys):
+    old = [path.name for path in old_copies(control, 12, 100)]
+    for step in range(3):
+        for run in range(3):
+            puller.main(["--target", "t", "--destination", str(control["destination"]), "--ssh", str(control["ssh"]), "--patience", "0", "--keep", "3"])
+            out = capsys.readouterr()
+            assert json.loads(out.out)["removed"] == ([] if run else old[2 * step:2 * step + 2])
+            waiting = 12 - 3 - 2 * (step + 1) + (2 if step or run else 0)
+            assert f"{waiting} more old packages here; 2 in 20 hours go at most" in out.err
+        a_day_later(control["destination"])
+
+
+def test_one_package_a_day_keeps_their_number_steady(tmp_path, monkeypatch):
+    now, came, hours = 1_767_240_000.0, [], (5, 6.5, 4, 9, 5.2)
+    monkeypatch.setattr(puller.time, "time", lambda: now)
+    for day in range(40):
+        now += DAY
+        report = rule(tmp_path, 7, came[-2:])
+        assert here(tmp_path) == came[-7:] and len(report["removed"]) == (day > 7) and report["failed"] == []
+        came.append(small_package(tmp_path, now + hours[day % 5] * 3600))
+    assert len((tmp_path / "removed.log").read_text().splitlines()) == len(came) - 1 - 7
+
+
+@pytest.mark.parametrize("names", ["of today", "of last year", "from the future"])
+def test_a_control_node_in_wrong_hands_needs_many_days_to_push_the_good_packages_out(tmp_path, monkeypatch, names):
+    """It offers as many new names as it likes, every hour, and this node runs every hour."""
+    keep, now = 10, 1_767_240_000.0
+    monkeypatch.setattr(puller.time, "time", lambda: now)
+    good = [small_package(tmp_path, now - (keep - number) * DAY) for number in range(keep)]
+    for hour in range(120):
+        if hour % 6 == 0:
+            for number in range(3):
+                name = {"of today": None, "of last year": f"rp-2024{hour // 24 + 1:02}{hour % 24 + 1:02}T000{number}00Z-{hour:08x}",
+                        "from the future": f"rp-99991231T{hour % 24:02}{number:02}00Z-{hour:08x}"}[names]
+                small_package(tmp_path, now + number, name)
+        report = rule(tmp_path, keep, [name for name in here(tmp_path) if name not in good][-3:])
+        left = [name for name in good if name in here(tmp_path)]
+        assert len(left) >= keep - 2 * (hour // 20 + 1) and left == good[keep - len(left):], hour  # The oldest go first.
+        now += 3600
+    # Old names take only the places of those that came last, and names of the future none at all.
+    assert left == [] if names == "of today" else left == good if names == "from the future" else set(good[keep // 2:]) <= set(left)
+    assert all("its name lies in the future" in row["problem"] for row in report["look_at"]) and bool(report["look_at"]) == (names == "from the future")
+
+
+def world(tmp_path, monkeypatch, keep: int, room: int, pause: int = 0, runs: int = 1, days: int = 60, came=None, late: int | None = None) -> tuple[int, set[str]]:
+    """Some months of a node with room for so many packages. One package is made every day, and the oldest is fetched first.
+
+    It was away for ``pause`` days. ``came`` changes the time at which a package seems to come. The one with the number
+    ``late`` cannot be fetched at first and comes after the next one. Returns how many wait at the end, and what is here.
+    """
+    now = 1_767_240_000.0
+    monkeypatch.setattr(puller.time, "time", lambda: now)
+    made = [time.strftime("rp-%Y%m%dT%H%M%SZ-0000abcd", time.gmtime(now + day * DAY)) for day in range(-keep - pause, days)]
+    for number, name in enumerate(made[:keep]):
+        at = puller.seconds(name[3:19], "%Y%m%dT%H%M%SZ")
+        small_package(tmp_path, came(number, at) if came else at, name)
+    fetched = set(made[:keep])
+    for day in range(days):
+        ready = made[:keep + pause + day]
+        for _ in range(runs):
+            rule(tmp_path, keep, sorted({*ready[-2:], *(set(ready) - fetched)}))
+            for name in ready:
+                if name in fetched or len(here(tmp_path)) >= room or late is not None and name == made[late] and day <= late - keep - pause + 1:
+                    continue
+                number = made.index(name)
+                small_package(tmp_path, came(number, now) if came else now, name)
+                fetched.add(name)
+            now += DAY / runs
+    assert len(here(tmp_path)) <= room
+    return len(set(ready) - fetched), set(ready[-3:]) & set(here(tmp_path))
+
+
+@pytest.mark.parametrize("keep, room, pause, runs", [(3, 12, 20, 2), (3, 5, 9, 1), (3, 4, 9, 1), (7, 9, 15, 2), (30, 40, 20, 1), (30, 32, 9, 1)])
+def test_a_small_disk_and_a_long_pause_do_not_stop_it(tmp_path, monkeypatch, keep, room, pause, runs):
+    # With room for a single new package it goes on, but stays behind. With room for two it catches up.
+    assert world(tmp_path, monkeypatch, keep, room, pause, runs)[0] == (0 if room > keep + 1 else pause - 1)
+
+
+@pytest.mark.parametrize("keep, room", [(3, 5), (7, 9), (12, 15)])
+@pytest.mark.parametrize("case", ["one is late", "somebody writes into a folder", "copied without times", "clock behind for a while"])
+def test_a_small_disk_does_not_stop_it_when_packages_do_not_come_in_the_order_of_their_names(tmp_path, monkeypatch, keep, room, case):
+    came = {"one is late": None, "somebody writes into a folder": lambda number, at: at + (5 * DAY if number == keep + 6 else 0),
+            "copied without times": lambda number, at: at if number >= keep else 1_767_240_000.0 - (number * 7919 % 1000) * 60,
+            "clock behind for a while": lambda number, at: at - (60 * DAY if keep + 5 <= number < keep + 9 else 0)}[case]
+    late = keep + 5 if case == "one is late" else None
+    assert world(tmp_path, monkeypatch, keep, room, came=came, late=late) == (0, {*sorted(here(tmp_path))[-3:]})
+
+
+def test_the_places_are_given_in_turn_by_name_and_by_arrival(tmp_path):
+    now = time.time()
+    names = [small_package(tmp_path, now - (20 - number) * DAY) for number in range(9)]
+
+    def stay(keep: int) -> list[int]:
+        return [names.index(folder.name) for folder, why in puller.judged(tmp_path, set(), keep)[0] if why]
+
+    assert [stay(keep) for keep in (3, 4, 9)] == [[8, 7, 6], [8, 7, 6, 5], [8, 7, 6, 5, 4, 3, 2, 1, 0]]
+    for number, name in enumerate(names):
+        os.utime(tmp_path / name, (now - (5 + number) * DAY,) * 2)  # Now the one with the oldest name came last.
+    assert [stay(keep) for keep in (3, 4, 5)] == [[8, 7, 0], [8, 7, 1, 0], [8, 7, 6, 1, 0]]
+
+
+def test_a_pause_of_any_length_removes_nothing(tmp_path, monkeypatch):
+    now = 1_767_240_000.0
+    good = [small_package(tmp_path, now + number * DAY) for number in range(7)]
+    monkeypatch.setattr(puller.time, "time", lambda: now + 900 * DAY)
+    assert rule(tmp_path, 7, good[-2:])["removed"] == [] and here(tmp_path) == good
+
+
+@pytest.mark.parametrize("whose", ["this machine", "the control node"])
+@pytest.mark.parametrize("off", [-20_000, -30, 0.5, 30, 5000])
+def test_a_wrong_clock_spoils_half_of_the_places_at_most(tmp_path, monkeypatch, off, whose):
+    """One of the clocks is wrong from the tenth to the twentieth day."""
+    real, came = 1_767_240_000.0, []
+    monkeypatch.setattr(puller.time, "time", lambda: clock)
+    for day in range(45):
+        real += DAY
+        wrong = real + (off * DAY if 10 <= day < 20 else 0)
+        clock = wrong if whose == "this machine" else real
+        rule(tmp_path, 7, came[-2:])
+        assert set(came[-3:]) <= set(here(tmp_path)), day  # At least three of the seven places follow the right order.
+        came.append(time.strftime("rp-%Y%m%dT%H%M%SZ-", time.gmtime(wrong if whose != "this machine" else real)) + f"{day:08x}")
+        small_package(tmp_path, clock, came[-1])
+        assert off != 0.5 or rule(tmp_path, 7, came[-2:])["look_at"] == [], day  # Half a day is nothing to talk about.
+    assert len(here(tmp_path)) <= 7 + 1 + 10
+
+
+@pytest.mark.parametrize("case", ["came lately", "still offered", "offered by an unusable entry"])
+def test_a_reason_to_stay_counts_whatever_the_name_says(control, capsys, monkeypatch, case):
+    first, second, third, *_ = old_copies(control, 5)
+    if case == "came lately":  # So it takes the second of the three places.
+        os.utime(first, (time.time() - 2 * DAY,) * 2)
+    else:
+        entry = {"backup_id": first.name, "confirmed_by_you": True}
+        if case == "still offered":
+            manifest = json.loads((first / "manifest.json").read_text())
+            entry.update(stored_object=manifest["stored_object"], files=[path.name for path in first.iterdir()], sha256=manifest["archive"]["sha256"],
+                         stored_bytes=manifest["archive"]["bytes"])
+        monkeypatch.setenv("FAKE_SSH_LIST_REPLY", json.dumps({"peer": "nas", "packages": [entry]}))
+    report = pull(control, "--keep", "3", capsys=capsys, expect=1 if "unusable" in case else 0)
+    assert first.is_dir() and report["removed"] == [second.name, *([third.name] if case == "came lately" else [])]
+
+
+@pytest.mark.parametrize("damage", ["no object", "short object", "no checksums", "no manifest", "manifest of another kind", "object is a list", "endless number",
+                                    "missing file", "huge manifest",
+                                    "huge checksums", "checksums are a folder", "closed folder", "damaged folder", "name of the future", "name without a time", "came in the future"])
+def test_a_package_that_somebody_has_to_look_at_counts_as_none_and_stays(control, capsys, monkeypatch, damage):
+    old = old_copies(control, 5)
+    broken = old[3]
+    stored = json.loads((broken / "manifest.json").read_text())["stored_object"]
+    if damage == "no object":
+        (broken / stored).unlink()
+    elif damage == "short object":
+        os.truncate(broken / stored, 5)
+    elif damage in ("no checksums", "checksums are a folder"):
+        (broken / "SHA256SUMS").unlink()
+        if damage != "no checksums":
+            (broken / "SHA256SUMS").mkdir()
+    elif damage == "no manifest":
+        (broken / "manifest.json").unlink()
+    elif damage == "manifest of another kind":
+        (broken / "manifest.json").write_text("[" * 100_000)
+    elif damage in ("object is a list", "endless number"):
+        manifest = json.loads((broken / "manifest.json").read_text())
+        manifest["stored_object" if damage == "object is a list" else "archive"] = [] if damage == "object is a list" else {"bytes": "@"}
+        (broken / "manifest.json").write_text(json.dumps(manifest).replace('"@"', "9" * 2_000_000))
+    elif damage in ("huge manifest", "huge checksums"):
+        os.truncate(broken / ("manifest.json" if damage == "huge manifest" else "SHA256SUMS"), 8 << 30)
+    elif damage == "missing file":
+        with (broken / "SHA256SUMS").open("a") as sums:
+            sums.write("0" * 64 + "  more.json\n")
+    elif damage == "closed folder":
+        real = Path.stat
+        monkeypatch.setattr(Path, "stat", lambda path, **more: real(path, **more) if path.parent != broken else refuse(path))
+    elif damage == "damaged folder":
+        real_lstat = Path.lstat
+
+        def unreadable(path):
+            if path == broken:
+                raise OSError(5, "Input/output error", str(path))
+            return real_lstat(path)
+        monkeypatch.setattr(Path, "lstat", unreadable)
+    elif damage.startswith("name"):
+        broken = broken.rename(broken.with_name("rp-20990101T000000Z-00000004" if damage == "name of the future" else "rp-20269901T000000Z-00000004"))
+    os.utime(broken, (time.time() + (-36 if damage != "came in the future" else 36) * DAY,) * 2)
+    report = pull(control, "--keep", "3", capsys=capsys, expect=1)
+    monkeypatch.undo()
+    assert report["removed"] == [old[0].name] and broken.is_dir() and all(folder.is_dir() for folder in (old[1], old[2], old[4]))  # It takes no place.
+    words = {"huge manifest": "is too long", "huge checksums": "is too long", "checksums are a folder": "cannot be read: Is a directory",
+             "closed folder": "cannot be read: Permission denied", "damaged folder": "cannot be read: Input/output error", "manifest of another kind": "cannot be understood",
+             "name of the future": "its name lies in the future", "name without a time": "no possible time",
+             "came in the future": "the time of its folder lies in the future"}.get(damage, "something of it is missing")
+    assert [row["backup_id"] for row in report["look_at"]] == [broken.name] and words in report["look_at"][0]["problem"]
+    assert "please look at it" in report["look_at"][0]["problem"] and len(report["pulled"]) == 2 and report["failed"] == []
+
+
+def test_a_package_to_look_at_is_named_in_every_run_and_hides_nothing(control, capsys, monkeypatch):
+    broken = old_copies(control, 5)[3]
+    (broken / "SHA256SUMS").unlink()
+    words = f"{broken.name}: something of it is missing; it counts as no copy, please look at it"
+
+    def last_line() -> str:
+        code = puller.main(["--target", "t", "--destination", str(control["destination"]), "--ssh", str(control["ssh"]), "--patience", "0", "--keep", "3"])
+        return f"{code} {capsys.readouterr().err.splitlines()[-1].partition(' ')[2]}"
+
+    with monkeypatch.context() as patch:  # Also when the control node offers nothing.
+        patch.setenv("FAKE_SSH_LIST_REPLY", '{"packages": []}')
+        assert last_line() == f"1 finished with trouble: {words}"
+    with monkeypatch.context() as patch:  # A broken line comes first, and counts once.
+        patch.setenv("FAKE_SSH_FAIL_FETCH", control["packages"][0].name)
+        assert re.fullmatch(r"1 finished with trouble: fetching \S+ failed: .* \(and 1 more\)", last_line())
+    package = control["packages"][0]  # And so does a package that cannot be verified.
+    stored = package / json.loads((package / "manifest.json").read_text())["stored_object"]
+    data = stored.read_bytes()
+    stored.write_bytes(data + b"tampered")
+    assert re.fullmatch(rf"1 finished with trouble: .*{package.name}.* \(and 1 more\)", last_line())
+    stored.write_bytes(data)
+    assert last_line() == f"1 finished with trouble: {words}"
+
+
+def test_trouble_with_the_disk_in_the_rule_does_not_stop_the_fetching(control, capsys, monkeypatch):
+    old, real = old_copies(control, 5), puller.sync_directory
+
+    def broken(path):
+        if list(control["destination"].glob(".*.old")):
+            raise OSError(5, "Input/output error")
+        real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(puller, "sync_directory", broken)
+        report = pull(control, "--keep", "3", "--no-confirm", capsys=capsys, expect=1)
+    assert report["failed"][0]["problem"] == "old packages: [Errno 5] Input/output error" and not old[0].exists()
+    report = pull(control, capsys=capsys)
+    assert report["removed"] == [old[0].name] and not list(control["destination"].glob(".*.old"))
+
+
+def refuse(path):
+    raise PermissionError(13, "Permission denied", str(path))
+
+
+@pytest.mark.parametrize("where", ["object", "manifest", "disk"])
+def test_nothing_goes_when_the_newest_copy_is_damaged(control, capsys, monkeypatch, where):
+    old = old_copies(control, 5)
+    if where == "disk":
+        real = puller.digest_file
+
+        def broken(path):
+            if path.parent == old[4]:
+                raise OSError(5, "Input/output error")
+            return real(path)
+        monkeypatch.setattr(puller, "digest_file", broken)
+    else:
+        path = old[4] / ("manifest.json" if where == "manifest" else json.loads((old[4] / "manifest.json").read_text())["stored_object"])
+        data = path.read_bytes()
+        path.write_bytes(data + b" " if where == "manifest" else data[:-2] + bytes([data[-2] ^ 1]) + data[-1:])
+    report = pull(control, "--keep", "3", capsys=capsys, expect=1)
+    assert len(report["failed"]) == 1 and f"{old[4].name}, the newest copy on this machine, is damaged, so nothing goes in this run" in report["failed"][0]["problem"]
+    assert report["removed"] == [] and len(report["pulled"]) == 2 and all(folder.is_dir() for folder in old)
+
+
+@pytest.mark.parametrize("reply", ['{"packages": []}', '{"packages": [7]}', '{"packages": "none"}', '{"packages": [{"backup_id": "none"}, {"backup_id": ""}]}',
+                                   "{}", "nonsense"])
+def test_nothing_goes_when_the_control_node_offers_nothing(control, capsys, monkeypatch, reply):
+    old = [path.name for path in old_copies(control, 8)]
+    monkeypatch.setenv("FAKE_SSH_LIST_REPLY", reply)
+    puller.main(["--target", "t", "--destination", str(control["destination"]), "--ssh", str(control["ssh"]), "--patience", "0", "--keep", "3"])
+    assert json.loads(capsys.readouterr().out)["removed"] == [] and held(control) == old
+
+
+def test_only_whole_packages_of_this_folder_are_looked_at(control, capsys):
+    destination = control["destination"]
+    old = old_copies(control, 4)
+    elsewhere = destination.parent / "elsewhere"
+    old[0].rename(elsewhere)
+    old[0].symlink_to(elsewhere)
+    for name in ("rp-20250101T000000Z-zzzzzzzz", "rp-20250101T000000Z-00000001.bak", "notes"):
+        shutil.copytree(old[1], destination / name)
+        os.utime(destination / name, (1, 1))
+    (destination / "rp-20250101T000000Z-00000002").write_text("a file")
+    before = held(control)
+    assert pull(control, "--keep", "3", capsys=capsys)["removed"] == []
+    assert set(before) <= set(held(control)) and elsewhere.is_dir()
+
+
+@pytest.mark.parametrize("cut", ["before the note", 0, 1, 2])
+def test_a_removal_that_was_cut_off_is_finished_by_the_next_run(control, capsys, monkeypatch, cut):
+    old = old_copies(control, 5)
+    ledger, rest = control["destination"] / "removed.log", control["destination"] / f".{old[0].name}.old"
+
+    def stop(path):
+        for item in sorted(Path(path).iterdir())[:cut]:
+            item.unlink()
+        raise puller.Stopped("SIGTERM")
+
+    with monkeypatch.context() as patch:
+        if cut == "before the note":
+            real = puller.sync_directory
+            patch.setattr(puller, "sync_directory", lambda path: stop(path) if rest.exists() else real(path))
+            cut = 0
+        else:
+            patch.setattr(puller.shutil, "rmtree", stop)
+        report = pull(control, "--keep", "3", capsys=capsys, expect=1)
+    assert report["removed"] == [] and "stopped by SIGTERM" in report["error"]
+    assert rest.is_dir() and not old[0].exists() and all(folder.is_dir() for folder in old[1:])
+    report = pull(control, capsys=capsys)  # Also without the option: this package was let go already.
+    assert not rest.exists() and report["removed"] == [old[0].name] and all(folder.is_dir() for folder in old[1:])
+    assert [line.split()[1] for line in ledger.read_text().splitlines()] == [old[0].name]
+
+
+def test_a_package_that_came_again_is_written_down_again(tmp_path):
+    names = [small_package(tmp_path, 1_767_240_000.0 + number * DAY) for number in range(4)]
+    assert rule(tmp_path, 3, names[-1:])["removed"] == names[:1]
+    a_day_later(tmp_path)
+    small_package(tmp_path, 1_767_240_000.0)
+    assert rule(tmp_path, 3, names[-1:])["removed"] == names[:1]
+    assert [line.split()[1] for line in (tmp_path / "removed.log").read_text().splitlines()] == names[:1] * 2
+
+
+@pytest.mark.parametrize("room", ["at once", "for half a line", "after the deletion", "never"])
+def test_a_full_disk_gets_room_before_the_next_package_is_fetched(control, capsys, monkeypatch, room):
+    old = old_copies(control, 5)
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(puller.shutil, "disk_usage", lambda _: usage(1, 1, 0 if old[0].exists() else 1 << 40))
+    real, tries = os.write, []
+
+    def full(handle, data):
+        if b"no longer kept" not in data or room == "at once" or room == "after the deletion" and not list(control["destination"].glob(".*.old")):
+            return real(handle, data)
+        tries.append(1)
+        if room == "for half a line" and len(tries) == 1:
+            return real(handle, data[:20])
+        if room == "for half a line":
+            return real(handle, data)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(puller.os, "write", full)
+    report = pull(control, "--keep", "3", capsys=capsys, expect=1 if room == "never" else 0)
+    lines = (control["destination"] / "removed.log").read_text().splitlines()
+    assert all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z rp-\S+ \d+ bytes, old, no longer kept", line) for line in lines)
+    if room != "never":
+        assert len(report["pulled"]) == 2 and [line.split()[1] for line in lines] == report["removed"] == [path.name for path in old[:2]]
+        return
+    # Without the lines nobody knows the pace, so it ends after one package, and that is a trouble.
+    assert lines == [] and len(report["pulled"]) == 2 and report["removed"] == [old[0].name]
+    assert [row["problem"] for row in report["failed"]] == ["old packages: nothing more goes in this run, because removed.log cannot be written"]
+
+
+def test_nothing_goes_when_nothing_may_be_written_to_the_ledger(control, capsys, monkeypatch):
+    old, real = old_copies(control, 5), os.open
+
+    def closed(path, *words):
+        if str(path).endswith("removed.log"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *words)
+
+    monkeypatch.setattr(puller.os, "open", closed)
+    report = pull(control, "--keep", "3", capsys=capsys, expect=1)
+    assert [row["problem"] for row in report["failed"]] == ["old packages: nothing goes, because removed.log cannot be written: Permission denied"]
+    assert report["removed"] == [] and len(report["pulled"]) == 2 and all(folder.is_dir() for folder in old)
+
+
+def test_a_ledger_without_a_last_line_break_is_understood(tmp_path):
+    names = [small_package(tmp_path, 1_767_240_000.0 + number * DAY) for number in range(9)]
+    assert rule(tmp_path, 3, names[-1:])["removed"] == names[:2]
+    ledger = tmp_path / "removed.log"
+    a_day_later(tmp_path)
+    ledger.write_text(ledger.read_text().rstrip("\n"))  # Somebody has looked at it with an editor.
+    assert rule(tmp_path, 3, names[-1:])["removed"] == names[2:4]
+    assert [line.split()[1] for line in ledger.read_text().splitlines()] == names[:4] and rule(tmp_path, 3, names[-1:])["removed"] == []
+
+
+def test_a_clock_that_was_put_back_does_not_double_the_pace(tmp_path, monkeypatch):
+    now = 1_767_240_000.0
+    names = [small_package(tmp_path, now - (9 - number) * DAY) for number in range(9)]
+    monkeypatch.setattr(puller.time, "time", lambda: now)
+    assert rule(tmp_path, 3, names[-1:])["removed"] == names[:2]
+    now -= 3 * 3600
+    assert rule(tmp_path, 3, names[-1:])["removed"] == []
+    now += 24 * 3600
+    assert rule(tmp_path, 3, names[-1:])["removed"] == names[2:4]
+
+
+@pytest.mark.parametrize("extra", [1, 2])
+def test_a_run_removes_first_and_fetches_what_has_room_then(control, capsys, monkeypatch, extra):
+    """The disk has room for three packages and one or two more. It is full, and two wait."""
+    old = old_copies(control, 3 + extra)
+    stored = {path.name: json.loads((path / "manifest.json").read_text())["stored_object"] for path in [*old, *control["packages"]]}
+    usage, size = namedtuple("usage", "total used free"), max((package / stored[package.name]).stat().st_size for package in control["packages"])
+    monkeypatch.setattr(puller, "RESERVE", 0)
+    monkeypatch.setattr(puller.shutil, "disk_usage", lambda _: usage(1, 1, (3 + extra - sum(
+        (path / stored[path.name]).is_file() for path in control["destination"].glob("rp-*"))) * size))
+    report = pull(control, "--keep", "3", capsys=capsys, expect=2 - extra)
+    assert report["removed"] == [path.name for path in old[:extra]] and [row["backup_id"] for row in report["pulled"]] == [
+        path.name for path in control["packages"][:extra]]
+    assert [row["backup_id"] for row in report["failed"]] == [path.name for path in control["packages"][extra:]]
+
+
+@pytest.mark.parametrize("what", ["replace", "rmtree"])
+def test_a_package_that_cannot_be_removed_stops_nothing_else_and_is_named_in_every_run(control, capsys, monkeypatch, what):
+    old = old_copies(control, 7)
+    real = getattr(puller.os if what == "replace" else puller.shutil, what)
+
+    def closed(path, *more):
+        if old[0].name in str(path):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *more)
+
+    monkeypatch.setattr(puller.os if what == "replace" else puller.shutil, what, closed)
+    report = pull(control, "--keep", "3", capsys=capsys, expect=1)
+    assert [row["backup_id"] for row in report["failed"]] == [old[0].name] and "Permission denied" in report["failed"][0]["problem"]
+    assert report["removed"] == [path.name for path in old[1:3 if what == "replace" else 2]] and len(report["pulled"]) == 2
+    for _ in range(2):
+        a_day_later(control["destination"])
+        report = pull(control, "--keep", "3", capsys=capsys, expect=1)
+        assert old[0].name in [row["backup_id"] for row in report["failed"]] and old[0].name not in report["removed"]
+
+
+def test_everything_is_on_the_disk_before_an_old_package_is_deleted(control, capsys, monkeypatch):
+    old, order = old_copies(control, 4), []
+    for owner, name in ((puller.os, "replace"), (puller, "sync_directory"), (puller, "noted"), (puller.shutil, "rmtree")):
+        monkeypatch.setattr(owner, name, lambda *words, real=getattr(owner, name), name=name, **more: (order.append((name, Path(words[0]).name)), real(*words, **more))[1])
+    pull(control, "--keep", "3", capsys=capsys)
+    assert order[:4] == [("replace", old[0].name), ("sync_directory", "node"), ("noted", "node"), ("rmtree", f".{old[0].name}.old")]
+
+
+def test_a_package_counts_from_the_day_on_which_it_came(line, capsys, monkeypatch):
+    before, real = time.time(), puller.fetch_object
+
+    def slow(args, entry, download):  # It began long ago, and filling a file does not touch its folder.
+        real(args, entry, download)
+        os.utime(line.control["destination"] / f".{line.package.name}.parts", (1, 1))
+
+    monkeypatch.setattr(puller, "fetch_object", slow)
+    order = []
+    for owner, name in ((puller.os, "utime"), (puller, "sync_directory")):
+        monkeypatch.setattr(owner, name, lambda *words, real=getattr(owner, name), name=name: (order.append((name, Path(words[0]).name[-6:])), real(*words))[1])
+    pull(line.control, capsys=capsys)
+    assert order.index(("sync_directory", ".parts")) == len(order) - 1 - order[::-1].index(("utime", ".parts")) + 1
+    assert (line.control["destination"] / line.package.name).stat().st_mtime >= before - 1
+
+
+def test_the_rule_can_be_shown_and_changes_nothing_then(line, capsys):
+    control = line.control
+    old = old_copies(control, 10)
+    os.utime(old[1], (time.time() - DAY,) * 2)
+    (old[8] / "SHA256SUMS").unlink()
+    rest = "rp-20250101T000000Z-0000000f"  # An earlier removal was cut off. The next run finishes it first, and it counts.
+    (control["destination"] / f".{rest}.old").mkdir()
+    before = snapshot(control["destination"])
+
+    def shown() -> dict:
+        report = pull(control, "--keep", "3", "--show-old", capsys=capsys, expect=1)
+        assert report["removed"] == report["pulled"] == [] and [row["backup_id"] for row in report["look_at"]] == [old[8].name]
+        words = {(False, "it is one of the newest"): "stays", (True, "it is old and would go now"): "next", (True, "it is old and goes later, 2 in 20 hours at most"): "later",
+                 (False, "something of it is missing"): "look"}
+        return {row["backup_id"]: words[row["goes"], row["why"]] for row in report["packages"]}
+
+    # Three places, in turn by name and by the time at which they came: the last, the second and the eighth.
+    assert [shown()[path.name] for path in old] == ["next", "stays", *["later"] * 5, "stays", "look", "stays"]
+    assert snapshot(control["destination"]) == before and set(requests(line)) == {"list"} and confirmations(line.package) == []
+    assert pull(control, "--keep", "3", capsys=capsys, expect=1)["removed"] == [rest, old[0].name]
+    assert "next" not in shown().values()  # Two went today.
+
+
+@pytest.mark.parametrize("case, words", [("nothing offered", "offers nothing"), ("damaged", "newest copy is damaged")])
+def test_the_rule_shows_why_nothing_goes(control, capsys, monkeypatch, case, words):
+    old = old_copies(control, 5)
+    if case == "damaged":
+        with (old[4] / "manifest.json").open("a") as manifest:
+            manifest.write(" ")
+    else:
+        monkeypatch.setenv("FAKE_SSH_LIST_REPLY", '{"packages": []}')
+    report = pull(control, "--keep", "3", "--show-old", capsys=capsys, expect=1 if case == "damaged" else 0)
+    assert not any(row["goes"] for row in report["packages"]) and [words in row["why"] for row in report["packages"]] == [False] * 3 + [True] * 2
+    assert all(folder.is_dir() for folder in old)
+
+
+@pytest.mark.parametrize("arguments, words", [(["--keep", "2"], "at least 3"), (["--keep", "0"], "at least 3"), (["--keep", "many"], "a whole number"),
+                                              (["--keep", "-5"], "a whole number"), (["--keep", "3.5"], "a whole number"), (["--show-old"], "--show-old needs --keep"),
+                                              (["--show-old", "--keep", "3"], "there is no such destination")])
+def test_a_rule_that_makes_no_sense_is_refused(control, capsys, arguments, words):
+    with pytest.raises(SystemExit) as end:
+        puller.main(["--target", "t", "--destination", str(control["destination"]), "--ssh", str(control["ssh"]), "--patience", "0", *arguments])
+    assert end.value.code == 2 and words in capsys.readouterr().err and not control["destination"].exists()
+
+
+def test_a_listing_cannot_make_a_small_file_the_object(control, capsys, monkeypatch):
+    package = control["packages"][0]
+    entry = json.loads(listed(package))["packages"][0]
+    for name in ("manifest.json", "SHA256SUMS"):
+        monkeypatch.setenv("FAKE_SSH_LIST_REPLY", json.dumps({"peer": "nas", "packages": [{**entry, "stored_object": name}]}))
+        report = pull(control, capsys=capsys, expect=1)
+        assert "unusable object name" in report["failed"][0]["problem"] and not (control["destination"] / package.name).exists()
