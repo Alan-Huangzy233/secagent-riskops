@@ -94,7 +94,7 @@ Run it: `make install && make test && make demo`.
 | 告警处置状态（待处理 / 已知晓 / 已处理）：受限的人工转换、封禁核实后自动标为已处理、新证据自动回到待处理、合并保留较低状态、处置记录与按状态筛选计数 | `backend/app/telemetry/store.py`, `backend/app/live_api.py`, `backend/app/telemetry/dashboard.py`, `docs/ssh-detection.md` |
 | 恢复包：先游标后快照的一致捕获、SHA-256 与 schema 指纹清单、zstd 压缩、gpg 指纹加密与清单签名、原子发布、摘要校验 / 深度校验 / 隔离目录恢复演练 | `scripts/recovery_package.py`, `deploy/recovery-package.example.json` |
 | HTTP 同机恢复：锁定全部本地 collector 至两库 WAL 读快照固定，复制前释放写锁；保存通知修订检查点与游标/spool，校验加密恢复和真实 Nginx 请求/轮转重试 | `scripts/recovery_package.py`, `scripts/simulate_http_recovery.py`, [边界与演练](http-recovery.md) |
-| 备份节点主动拉取：固定命令只允许列出 / 取用清单内文件（可按偏移只取一段）/ 按自身节点名回执，不接受路径、不开 shell；拉取端分段并用多条连接拉取，断线、中止或重启后从断点继续，读回校验后才发布副本并回执；本地轮换只删除"已有独立副本确认且超出保留代数"的包 | `scripts/backup_export.py`, `scripts/pull_recovery_packages.py`, `scripts/recovery_package.py`, [说明](offline-recovery.md#download-on-the-backup-node) |
+| 备份节点主动拉取：固定命令只允许列出 / 取用清单内文件（可按偏移只取一段）/ 按自身节点名回执，不接受路径、不开 shell；拉取端分段并用多条连接拉取，断线、中止或重启后从断点继续，读回校验后才发布副本并回执；可选 `--keep N` 清理节点上的旧包（默认不删）；本地轮换只删除"已有独立副本确认且超出保留代数"的包 | `scripts/backup_export.py`, `scripts/pull_recovery_packages.py`, `scripts/recovery_package.py`, [说明](offline-recovery.md#download-on-the-backup-node) |
 | 采集完整性：按来源持久记录缺口（覆盖起点、游标丢失、来源日志轮转；区间只算到恢复窗口起点，窗口与已收日志重叠时不算缺口）和延迟（来源读取失败、5 分钟无批次、批次在本地排队、积压追赶），缺口永不覆盖；满页时同一轮有界多页追赶；控制台把在线、采集完整性、延迟 / 追赶分列显示，另有采集记录；恢复包还原后可写入恢复点 | `backend/app/telemetry/collection.py`, `scripts/telemetry_collector.py`, `backend/app/telemetry/dashboard.py`, `scripts/recovery_package.py` |
 | 可选人工 AI 复核：有界别名化摘要预览、可信私有上下文、持久队列 / 租约 / 总额与每日预算、缓存和未知调用恢复、证据版本历史与人工反馈；默认禁用，离线验收 | `backend/app/telemetry/ai_summary.py`, `ai_jobs.py`, `ai_triage.py`, `ai_dashboard.py`, [说明](manual-ai-triage.md) |
 

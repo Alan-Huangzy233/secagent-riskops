@@ -11,7 +11,7 @@ reach in to delete what has already been pulled.
 The control node's reply is data from another machine, so every identifier it
 sends is checked against a pattern before it is used as a path, and every file
 is checked against the package's own SHA256SUMS before it is published locally.
-Nothing here ever deletes a package.
+No finished package is ever deleted, unless --keep says how many are enough.
 
 A package is fetched in parts, over several connections at once, and what has
 arrived is kept: after a broken line, a stopped run or a restart of this machine
@@ -24,6 +24,7 @@ import argparse
 from collections import deque
 import contextlib
 from datetime import datetime, timezone
+import errno
 import fcntl
 import hashlib
 import json
@@ -33,6 +34,7 @@ import re
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -42,7 +44,7 @@ FILE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z')
 DIGEST_RE = re.compile(r'[0-9a-f]{64}\Z')
 # Trying these again changes nothing and could get this node banned.
 LOCKED_OUT_RE = re.compile(r'Permission denied \(|Host key verification failed|Too many authentication failures')
-CHECKSUM_NAME = 'SHA256SUMS'
+CHECKSUM_NAME, MANIFEST_NAME = 'SHA256SUMS', 'manifest.json'
 READ_CHUNK = 1 << 18
 PART = 16 << 20                   # what one connection is asked for
 SHORT_REPLY = 4 << 20             # the longest list, manifest or receipt that is accepted
@@ -54,6 +56,10 @@ FIRST_PAUSE, LAST_PAUSE = 5, 300  # seconds between two attempts while the line 
 SAVE_SECONDS = 15                 # how often the progress is written down
 TELL_SECONDS = 600                # how often it is logged
 FORGET_SECONDS = 7 * 86400        # unfinished packages that are no longer offered
+DAY = 86400
+FEWEST = 3                        # the smallest number that --keep takes
+LEAVING, PACE = 2, 20 * 3600      # so many old packages are removed in so many seconds at most
+LEDGER = 'removed.log'            # a line for every package that was removed; the pace is read from it
 
 
 class PullError(RuntimeError):
@@ -77,7 +83,7 @@ class Stopped(BaseException):
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+    return datetime.fromtimestamp(time.time(), timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
 
 
 def say(message: str) -> None:
@@ -429,7 +435,7 @@ def validated(entry: object) -> dict:
     files, digest, size = entry.get('files'), entry.get('sha256'), entry.get('stored_bytes')
     if not isinstance(backup_id, str) or not BACKUP_ID_RE.fullmatch(backup_id):
         raise PullError('listing holds an unusable backup id')
-    if not isinstance(stored, str) or not FILE_RE.fullmatch(stored):
+    if not isinstance(stored, str) or not FILE_RE.fullmatch(stored) or stored in (CHECKSUM_NAME, MANIFEST_NAME):
         raise PullError(f'{backup_id}: listing holds an unusable object name')
     if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
         raise PullError(f'{backup_id}: listing holds an unusable digest')
@@ -487,6 +493,8 @@ def collect(args: argparse.Namespace, entry: dict, destination: Path) -> dict:
     for path in parts.iterdir():
         if path.name not in entry['files']:
             path.unlink()
+    with contextlib.suppress(OSError):
+        os.utime(parts)  # When it came, not when the download began. Only --keep looks at that.
     sync_directory(parts)
     os.replace(parts, destination / backup_id)
     record.unlink(missing_ok=True)
@@ -505,14 +513,175 @@ def already_held(destination: Path, entry: dict) -> bool:
     return True
 
 
-def intact(folder: Path, entry: dict) -> bool:
+def intact(folder: Path, entry: dict | None = None) -> bool:
     """Whether every file of a copy that was here before is right, read back from the disk."""
     try:
         listed = checksum_lines(folder / CHECKSUM_NAME)
-        return (listed.get(entry['stored_object']) == entry['sha256']
+        return ((entry is None or listed.get(entry['stored_object']) == entry['sha256'])
                 and all(digest_file(folder / name) == digest for name, digest in listed.items()))
     except (PullError, FileNotFoundError):
         return False
+
+
+def seconds(text: str, form: str) -> float | None:
+    """A time in UTC as seconds, or None if there is no such time."""
+    try:
+        return datetime.strptime(text, form).replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def looked_at(folder: Path) -> tuple[float, str]:
+    """When a finished package came, and why it counts as no copy, if it does. What is in its files was compared then."""
+    try:
+        if any((folder / name).stat().st_size > SHORT_REPLY for name in (CHECKSUM_NAME, MANIFEST_NAME)):
+            return 0, 'its manifest or its list of files is too long'
+        listed = checksum_lines(folder / CHECKSUM_NAME)
+        try:
+            # Reading a number with a million digits would take very long.
+            manifest = json.loads((folder / MANIFEST_NAME).read_text(encoding='utf-8'), parse_int=lambda digits: int(digits[:20]))
+            stored, size = str(manifest['stored_object']), (manifest.get('encryption') or manifest['archive'])['bytes']
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return 0, 'its manifest cannot be understood'
+        if (stored not in listed or not all((folder / name).is_file() for name in listed)
+                or (folder / stored).stat().st_size != size):
+            return 0, 'something of it is missing'
+        written, came = seconds(folder.name[3:19], '%Y%m%dT%H%M%SZ'), folder.stat().st_mtime
+    except (FileNotFoundError, PullError):
+        return 0, 'something of it is missing'
+    if written is None:
+        return 0, 'its name holds no possible time'
+    if max(written, came) > time.time() + DAY:
+        return 0, ('its name' if written > came else 'the time of its folder') + ' lies in the future, or the clock of this machine is behind'
+    return came, ''
+
+
+def judged(destination: Path, offered: set[str], keep: int) -> tuple[list[tuple[Path, str]], list[Path], list[Path]]:
+    """Every finished package here with the reason why it stays, or none if it is old; the good ones, the newest first; and
+    those that count as no copy and stay for somebody to look at.
+
+    There are ``keep`` places. They are given in turn to the newest by name and to the one that came last. As long as packages
+    come in the order of their names, these are the newest ones. A wrong clock, here or on the control node, spoils only one of
+    the two orders, and so about half of the places.
+    """
+    found = {}
+    for folder in destination.glob('rp-*'):
+        if BACKUP_ID_RE.fullmatch(folder.name):
+            try:
+                if stat.S_ISDIR(folder.lstat().st_mode):  # Links and files of somebody else are none of our business.
+                    found[folder] = looked_at(folder)
+            except OSError as error:
+                found[folder] = 0, f'it cannot be read: {error.strerror}'
+    order = sorted(found, reverse=True)
+    good = [folder for folder in order if not found[folder][1]]
+    last = sorted(good, key=lambda folder: found[folder][0], reverse=True)
+    newest = list(dict.fromkeys(folder for pair in zip(good, last) for folder in pair))[:keep]
+    return [(folder, found[folder][1] or ('it is one of the newest' if folder in newest else 'the control node still offers it'
+                                          if folder.name in offered else '')) for folder in order
+            ], good, [folder for folder in order if found[folder][1]]
+
+
+def old_packages(args: argparse.Namespace, offered: set[str], report: dict) -> tuple[list[tuple[Path, str]], list[Path], list[Path]]:
+    """What the rule says of every package here; the old ones, the oldest first; and the good ones, the newest first."""
+    packages, good, odd = judged(args.destination, offered, args.keep)
+    for folder, why in packages:
+        if folder in odd:
+            told(report, 'look_at', folder.name, f'{why}; it counts as no copy, please look at it')
+    return packages, [folder for folder, why in reversed(packages) if not why], good
+
+
+def read_back(newest: Path) -> None:
+    """Before anything goes, the newest copy has to be right on the disk."""
+    try:
+        right = intact(newest)
+    except OSError:
+        right = False
+    if not right:
+        raise PullError(f'{newest.name}, the newest copy on this machine, is damaged, so nothing goes in this run; please look at this disk, '
+                        'move the copy away today and start the program again, then it is fetched anew')
+
+
+def places(destination: Path) -> int:
+    """How many old packages may go now. A mistake, or a control node in wrong hands, must not empty this machine at once."""
+    now, recent = time.time(), 0
+    with contextlib.suppress(FileNotFoundError):
+        for line in (destination / LEDGER).read_text(encoding='utf-8', errors='replace').splitlines():
+            at = seconds(line.partition(' ')[0], '%Y-%m-%dT%H:%M:%S.%fZ')
+            recent += at is not None and abs(now - at) < PACE  # Also when the clock was put back meanwhile.
+    return max(0, LEAVING - recent)
+
+
+def told(report: dict, kind: str, backup_id: str, problem: str) -> None:
+    report[kind].append({'backup_id': backup_id, 'problem': f'{backup_id}: {problem}'})
+    say(f'{backup_id}: {problem}')
+
+
+def noted(destination: Path, backup_id: str, words: str, again: bool) -> bool:
+    """Add a line to the ledger, or none if it names the package and ``again`` is not wanted. Of a line that does not
+    fit on the disk nothing stays."""
+    with contextlib.suppress(OSError):
+        handle = os.open(destination / LEDGER, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            size, line = os.fstat(handle).st_size, f'{utc_now()} {backup_id} {words}\n'.encode('utf-8')
+            if not again and backup_id.encode('ascii') in os.pread(handle, size, 0):
+                return True
+            if size and os.pread(handle, 1, size - 1) != b'\n':
+                line = b'\n' + line  # Somebody has edited it, or the power has failed.
+            with contextlib.suppress(OSError):
+                if os.write(handle, line) == len(line):
+                    os.fsync(handle)
+                    return True
+            os.ftruncate(handle, size)
+        finally:
+            os.close(handle)
+    return False
+
+
+def discard(destination: Path, hidden: Path, report: dict, again: bool) -> bool:
+    """Delete an old package that has its hidden name already. False if the ledger cannot tell of it; the pace depends on that."""
+    backup_id, written = hidden.name[1:].partition('.')[0], False
+    try:
+        size = sum(item.lstat().st_size for item in hidden.iterdir())
+        words = f'{size} bytes, old, no longer kept'
+        written = noted(destination, backup_id, words, again)
+        shutil.rmtree(hidden)
+    except OSError as error:
+        told(report, 'failed', backup_id, f'it is old, but cannot be deleted: {error.strerror}; what is left is in {hidden.name}')
+        return written
+    report['removed'].append(backup_id)
+    say(f'{backup_id}: old, removed, {size / 1e6:.0f} MB')
+    return written or noted(destination, backup_id, words, again)  # A full disk has room only now.
+
+
+def remove_old(args: argparse.Namespace, offered: set[str], report: dict) -> None:
+    """Let old packages go. This comes before the fetching, because a new package may need the room."""
+    destination = args.destination
+    _, old, good = old_packages(args, offered, report)
+    if not offered:
+        return  # A control node that offers nothing at all is in trouble itself. Then every copy counts.
+    left, waiting = places(destination) if old else 0, len(old)
+    if left:
+        read_back(good[0])
+        try:
+            os.close(os.open(destination / LEDGER, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+        except OSError as error:
+            if error.errno not in (errno.ENOSPC, errno.EDQUOT):  # Without its lines there would be no pace. Room comes with the first removal.
+                raise PullError(f'nothing goes, because {LEDGER} cannot be written: {error.strerror}') from None
+    for folder in old:
+        if not left:
+            break
+        hidden = destination / f'.{folder.name}.old'
+        try:
+            os.replace(folder, hidden)  # From here on it is gone; the next run finishes what is cut off now.
+        except OSError as error:
+            told(report, 'failed', folder.name, f'it is old, but cannot be removed: {error.strerror}')
+            continue
+        left, waiting = left - 1, waiting - 1
+        sync_directory(destination)
+        if not discard(destination, hidden, report, again=True):
+            raise PullError(f'nothing more goes in this run, because {LEDGER} cannot be written')
+    if waiting:
+        say(f'{waiting} more old packages here; {LEAVING} in {PACE // 3600} hours go at most')
 
 
 def confirm(args: argparse.Namespace, entry: dict, destination: Path) -> None:
@@ -521,11 +690,14 @@ def confirm(args: argparse.Namespace, entry: dict, destination: Path) -> None:
     ask(args, f'ack {entry["backup_id"]} {entry["sha256"]}')
 
 
-def forget(destination: Path, offered: set[str]) -> None:
+def forget(destination: Path, offered: set[str], report: dict) -> None:
     """Remove beginnings that nobody will finish: of packages that the control node stopped offering, and
-    those of an earlier version of this program, which always starts again."""
+    those of an earlier version of this program, which always starts again. And the rest of an old package
+    whose removal was cut off."""
     for folder in destination.glob('.rp-*'):
         backup_id, _, kind = folder.name[1:].partition('.')
+        if BACKUP_ID_RE.fullmatch(backup_id) and kind == 'old':
+            discard(destination, folder, report, again=False)
         if not BACKUP_ID_RE.fullmatch(backup_id) or kind not in ('parts', 'partial') or kind == 'parts' and backup_id in offered:
             continue
         try:
@@ -552,12 +724,47 @@ def alone(destination: Path):
         os.close(handle)
 
 
+def offered_ids(packages: list) -> set[str]:
+    """What the control node offers, also when the rest of an entry is unusable."""
+    return {raw['backup_id'] for raw in packages
+            if isinstance(raw, dict) and isinstance(raw.get('backup_id'), str) and BACKUP_ID_RE.fullmatch(raw['backup_id'])}
+
+
+def listing(args: argparse.Namespace) -> list:
+    packages = ask(args, 'list').get('packages')
+    if not isinstance(packages, list):
+        raise PullError('the control node did not return a package list')
+    return packages
+
+
+def show_old(args: argparse.Namespace, report: dict) -> None:
+    """Say what the rule means for every package here, and change nothing."""
+    offered = offered_ids(listing(args))
+    packages, old, good = old_packages(args, offered, report)
+    if old and offered:
+        try:
+            read_back(good[0])
+        except PullError as error:
+            old = []
+            report['failed'].append({'backup_id': None, 'problem': f'old packages: {error}'})
+    else:
+        old = []
+    ledger = args.destination / LEDGER
+    known = ledger.read_text(encoding='utf-8', errors='replace') if ledger.exists() else ''
+    rest = sum(folder.name[1:-4] not in known for folder in args.destination.glob('.rp-*.old'))  # The next run counts them first.
+    now = old[:max(0, places(args.destination) - rest)]
+    report['packages'] = [
+        {'backup_id': folder.name, 'goes': folder in old, 'why': why or (
+            'nothing goes while the control node offers nothing' if not offered else 'nothing goes while the newest copy is damaged' if not old
+            else 'it is old and would go now' if folder in now else f'it is old and goes later, {LEAVING} in {PACE // 3600} hours at most')}
+        for folder, why in packages]
+
+
 def pull(args: argparse.Namespace, report: dict) -> None:
     seen: set[str] = set()
+    first = True
     while True:
-        packages = ask(args, 'list').get('packages')
-        if not isinstance(packages, list):
-            raise PullError('the control node did not return a package list')
+        packages = listing(args)
         entries = []
         for raw in packages:
             try:
@@ -567,9 +774,15 @@ def pull(args: argparse.Namespace, report: dict) -> None:
                 if trouble not in report['failed']:
                     report['failed'].append(trouble)
                     say(str(error))
-        if not seen:
-            forget(args.destination, {entry['backup_id'] for entry in entries})
-        fetched = False
+        if first:
+            forget(args.destination, {entry['backup_id'] for entry in entries}, report)
+            if args.keep:
+                try:
+                    remove_old(args, offered_ids(packages), report)
+                except (PullError, OSError) as error:  # No reason not to fetch.
+                    report['failed'].append({'backup_id': None, 'problem': f'old packages: {error}'})
+                    say(f'old packages: {error}')
+        first = fetched = False
         for entry in entries:
             backup_id = entry['backup_id']
             if backup_id in seen:
@@ -604,6 +817,12 @@ def pull(args: argparse.Namespace, report: dict) -> None:
         # Hours may have passed. What the control node has finished since then is fetched as well.
 
 
+def enough(text: str) -> int:
+    if not text.isdecimal() or int(text) < FEWEST:
+        raise argparse.ArgumentTypeError(f'must be a whole number, at least {FEWEST}')
+    return int(text)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--target', required=True, help='ssh destination of the control node, e.g. backup@host')
@@ -622,22 +841,34 @@ def main(argv: list[str] | None = None) -> int:
                         help='do not tell the control node a copy exists; its rotation then keeps the package')
     parser.add_argument('--keep-going', action='store_true',
                         help='try the next package even after the line was dead for the whole patience')
+    parser.add_argument('--keep', type=enough, default=0, metavar='N',
+                        help='remove old packages from this machine: the newest N stay, and so does everything that the control node still '
+                             f'offers; at most {LEAVING} go in {PACE // 3600} hours. N is {FEWEST} or more, and the disk needs room for '
+                             'N + 2 packages at least. Without this option no package becomes old. Use a directory of its own for each control node')
+    parser.add_argument('--show-old', action='store_true',
+                        help='only say what --keep would do now; fetch, confirm and remove nothing')
     args = parser.parse_args(argv)
+    if args.show_old and not args.keep:
+        parser.error('--show-old needs --keep')
+    if args.show_old and not args.destination.is_dir():
+        parser.error('--show-old: there is no such destination')
     os.umask(0o077)
-    report = {'target': args.target, 'started_at': utc_now(), 'pulled': [], 'skipped': [], 'failed': []}
+    report = {'target': args.target, 'started_at': utc_now(), 'pulled': [], 'skipped': [], 'removed': [], 'failed': [], 'look_at': []}
     try:
         args.destination.mkdir(mode=0o700, parents=True, exist_ok=True)
         with alone(args.destination):
-            pull(args, report)
+            (show_old if args.show_old else pull)(args, report)
     except (PullError, OSError, subprocess.SubprocessError) as error:
         report['error'] = str(error)
     except Stopped as error:
         report['error'] = f'stopped by {error}; the next run goes on from here'
     report['finished_at'] = utc_now()
-    report['ok'] = 'error' not in report and not report['failed']
+    report['ok'] = 'error' not in report and not report['failed'] and not report['look_at']
     print(json.dumps(report, indent=2, sort_keys=True), flush=True)
+    trouble = ([report['error']] if 'error' in report else []) + [
+        row['problem'] for row in report['failed'] + report['look_at'] if row['problem'] != report.get('error')]
     say(f'finished: {len(report["pulled"])} fetched, everything is right' if report['ok'] else
-        f'finished with trouble: {report.get("error") or report["failed"][0]["problem"]}')
+        f'finished with trouble: {trouble[0]}' + (f' (and {len(trouble) - 1} more)' if trouble[1:] else ''))
     return 0 if report['ok'] else 1
 
 

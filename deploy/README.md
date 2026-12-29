@@ -222,6 +222,9 @@ release/rollback acceptance procedure.
   confirms it. The control node holds no credential for the backup node, so a
   compromised control node cannot delete what the node already pulled. See
   [download on the backup node](../docs/offline-recovery.md#download-on-the-backup-node).
+  With `--keep <n>` it also removes
+  [old packages](../docs/offline-recovery.md#old-packages-on-the-backup-node). Then a
+  compromised control node can push the good copies out, but only two in 20 hours.
 - `scripts/recovery_package.py prune <store> --keep <n> --require-confirmations
   <n>` reports which local packages an independent confirmed copy protects, and
   deletes them with `--apply`. It never goes below the retained generations,

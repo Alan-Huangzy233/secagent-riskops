@@ -143,6 +143,61 @@ The control node must understand requests for a part (`fetch <backup-id> <file> 
 single connection, as earlier versions of this program did. What arrived in that way is not
 lost either once the control node has been updated.
 
-The program never deletes a package, so the node needs a rule of its own for old ones. That
-rule must leave every package in place that the control node still offers (its two newest,
-and all that are not confirmed): a copy that is gone is fetched again.
+### Old packages on the backup node
+
+Without a rule every package stays, and the disk of the node fills up. The option `--keep N`
+removes old packages at the beginning of a run, before it fetches new ones:
+
+```sh
+cd <directory> && python3 pull_recovery_packages.py --target <ssh-destination> --destination . --keep 30
+```
+
+These packages stay:
+
+- the newest N (at least 3),
+- all that the control node still offers; they would only be fetched again,
+- all that somebody has to look at, because a file is missing or cannot be read, or because
+  the name or the time of the folder lies in the future. Such a package counts as no copy.
+  Every run names it and ends with the exit code 1.
+
+The N places are given in turn to the newest package by name and to the one that came last,
+by the clock of the node. As long as packages come in the order of their names, these are the
+newest N. A wrong clock on the node or on the control node spoils only one of the two orders,
+and so about half of the places.
+
+The rest is old. The oldest go first, two in 20 hours at most. So no mistake empties the node
+at once. Somebody who has taken over the control node can offer any number of new packages,
+but needs about N/2 days until the last good copy is gone. Choose N at least three times as
+large as the number of days in which you would notice that.
+
+Nothing goes while the control node does not answer or offers nothing at all. Before anything
+goes, the newest package is read back from the disk. If it is damaged, nothing goes in that
+run, and the report names it. Move this copy away on the same day and start the program again:
+it is fetched anew as long as the control node offers it. The next runs read back only the
+package that is the newest then. For all others they look at missing files and at the size.
+
+The disk needs room for N + 2 packages at least. Packages that somebody has to look at and
+unfinished ones (`.rp-….parts`) need room besides. After a pause of the node several wait, and
+it catches up as fast as there is room and old ones go. With room for only one more than N it
+goes on, but stays behind.
+
+The report names what was removed under `removed` and what somebody has to look at under
+`look_at`. `removed.log` in the same directory gets a line for each package that goes. The
+program reads its own pace from these lines, so nothing goes when it may not write them. On a
+disk that stays full after a removal one package goes in each run, and the report says so. If
+a removal is cut off, the next run finishes it, also without the option.
+
+`--show-old` together with `--keep N` says for every package whether it would go now, or later
+because of the two in 20 hours, and why it stays otherwise. It fetches, confirms and removes
+nothing. Look at that once before the option goes into the daily job.
+
+If packages seem to come from the future, look at the clock of the node first. If it is
+behind, set it right and delete nothing. A good copy whose folder has a wrong time is put
+right with `touch <folder>`. Only if the name itself is wrong, delete the package on the
+control node first and then on the node, or it is fetched again.
+
+Use a directory of its own for each control node. In a shared one their packages would push
+each other out.
+
+Any other rule on the node must leave every package in place that the control node still
+offers (its two newest, and all that are not confirmed).
