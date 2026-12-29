@@ -3,6 +3,8 @@ Description=Forward optional management access to the loopback-only RiskOps API
 # Not Requires=: an API that cannot start for a while would make systemd close the socket for good.
 Wants=secagent-riskops.service
 After=secagent-riskops.service
+# Ends together with its socket: systemd does not open a socket again while the service behind it still runs.
+PartOf=secagent-riskops-vpn.socket
 
 [Service]
 ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:8088

@@ -38,10 +38,47 @@ The placeholders above are intentionally invalid until replaced.
 The API unit binds to loopback. HTTP Basic credentials require an encrypted
 transport when accessed remotely, such as an SSH tunnel or HTTPS reverse proxy.
 The optional socket proxy also defaults to loopback; explicitly adapt its address,
-interface and access controls before using it on a management network.
+interface and access controls before using it on a management network, see below.
 Its service only `Wants=` the API. With `Requires=`, systemd gives the socket up when the
 API cannot start for a while and an open console page keeps asking, and the socket then
 stays closed after the API works again.
+
+### A private interface for the console
+
+The drop-in `deploy/systemd/management-interface.conf.example` binds the socket to a private
+address and its interface, for example a WireGuard tunnel. Nothing that arrives through another
+interface is answered.
+
+- systemd closes the socket when the interface goes away and opens it when the interface
+  appears, at the start of the host and after a restart of the tunnel. The service behind it
+  ends with the socket, because systemd does not open a socket while its service still runs.
+  Until the tunnel has made new keys, the console can stay away for some seconds longer.
+  systemd needs version 254 for `UpheldBy=`. Older versions ignore that line, and the socket can
+  then stay closed after a quick restart of the interface.
+- Do not order the socket after the service that sets the interface up, and leave it out of
+  `sockets.target`. Most of these services, for example wg-quick and NetworkManager, start only
+  after this target, so the start of the host would have a circle. systemd breaks a circle by
+  leaving something out, and chance decides what: the socket, or the interface with everything
+  that needs it. `systemd-analyze verify default.target` finds circles without starting anything
+  (`Found ordering cycle`). It does not find a socket that waits for its interface while
+  `sockets.target` waits for the socket. That holds up the start for 90 seconds, and
+  `DefaultDependencies=no` in the drop-in prevents it.
+- To install the drop-in or to change it, also in an installation that exists already: run
+  `systemctl disable secagent-riskops-vpn.socket` with the old files, put the new ones in place,
+  and run `systemctl daemon-reload`, `systemctl enable secagent-riskops-vpn.socket` and
+  `systemctl restart secagent-riskops-vpn.socket`. Without the restart an open socket keeps its
+  old address and interface. The restart ends open connections. `systemctl enable` remarks that
+  the device unit does not exist; that is right, because systemd makes it when the interface
+  appears. Look at `systemctl status secagent-riskops-vpn.socket` afterwards.
+- `systemctl disable --now secagent-riskops-vpn.socket` closes the way in, and `systemctl enable
+  --now` opens it again. `systemctl stop` alone does not close it: systemd opens the socket again
+  as long as the interface is there.
+- If another program has the port, systemd goes on trying and writes several lines a second into
+  the journal. The socket opens by itself when the port is free; `systemctl disable --now` ends
+  the attempts.
+- For a name with other characters than letters and digits, `systemd-escape --path
+  --suffix=device /sys/subsystem/net/devices/<name>` gives the unit for `WantedBy=` and
+  `UpheldBy=`. `BindToDevice=` takes the plain name.
 
 ## Collector and exporter
 
