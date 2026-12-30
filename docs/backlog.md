@@ -105,7 +105,7 @@ The grouped #146 view includes analyzed cases only. Raw HTTP lookup remains open
 | [#204](https://github.com/Alan-Huangzy233/secagent-riskops/issues/204) | Bound the lasting evidence of network cases | planned |
 | [#205](https://github.com/Alan-Huangzy233/secagent-riskops/issues/205) | Repeat the notice about an ongoing SSH incident only when something has changed | [implemented](console-notifications.md) |
 | [#206](https://github.com/Alan-Huangzy233/secagent-riskops/issues/206) | Open incidents with more than 10,000 lines in the investigation view | [implemented](investigation.md) |
-| [#207](https://github.com/Alan-Huangzy233/secagent-riskops/issues/207) | Joint cases: read only the network cases that have changed | planned |
+| [#207](https://github.com/Alan-Huangzy233/secagent-riskops/issues/207) | Joint cases: read only the network cases that have changed | [implemented](joint-refresh.md#one-round-a-look-then-the-reading) |
 | [#208](https://github.com/Alan-Huangzy233/secagent-riskops/issues/208) | A rule for old recovery packages on the backup node | [implemented](offline-recovery.md#old-packages-on-the-backup-node) |
 | [#209](https://github.com/Alan-Huangzy233/secagent-riskops/issues/209) | Open the management socket again after its private interface was restarted | [implemented](../deploy/README.md#a-private-interface-for-the-console) |
 | [#211](https://github.com/Alan-Huangzy233/secagent-riskops/issues/211) | Measure the batch writer again before any change of the default | later |

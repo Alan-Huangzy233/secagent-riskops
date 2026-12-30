@@ -37,13 +37,22 @@ of the network database (`network_ingest.database_path`), with the fixed lock fi
 
 ## One round: a look, then the reading
 
-**The look** finds out for all cases at once what has changed since the last one. It
-compares the revision and update time of every network case, and it reads the login
-lines that were added since then. For every login alarm among them it marks all cases
+**The look** finds out for all cases at once what has changed since the last one. Every
+change of a network case adds a version of it. So the look goes on from the last version
+that it has seen, compares the revision and update time of the cases with newer ones,
+and reads the login lines that were added since then. For every login alarm among them it marks all cases
 with the same address whose time window touches the alarm, with the whole time span of
 the alarm, because a merge can also move its earlier lines. A look reads no evidence
-and saves no version. It reads the network cases in portions of 500 with a short pause
-after each, so that the hub can save new firewall lines in between.
+and saves no version. It reads the network cases, or their new versions, in portions of
+500 with a short pause after each, so that the hub can save new firewall lines in
+between.
+
+It compares **all** network cases at the first look, once a day, when the mapping, the
+usable registrations or `catalog_min_seq` have changed, and when the last version is not
+there any more or is another one: then somebody has put back another copy of the network
+database. It does the same once after an earlier release has worked with the book. A
+record that was deleted or changed by hand without a new version is noticed by the next
+such look, or by the second look when the turn of that case comes.
 
 **The reading** then takes the marked cases one by one: it reads both sources
 completely, with the limits of the [evidence readers](joint-evidence.md), and saves

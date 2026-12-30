@@ -10,11 +10,11 @@ The store before (``joint_cases.database_path``) is copied once and never writte
 
 Rules for later releases. They may add tables here, but never change one, so that every release that knows the book can
 use it. They go on reading the scopes and texts that are in it. And the look (``_look``) has to change first if network
-cases or login lines are ever deleted, or if an unchanged case would get another text.
+cases, the newest of their versions or login lines are ever deleted, if a case may ever change without a new version, or
+if an unchanged case would get another text.
 """
 from __future__ import annotations
 
-from collections import Counter
 from contextlib import closing, contextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -46,6 +46,7 @@ BOOK_BYTES = 512 * 1024 * 1024
 WORK_SECONDS = 10.0             # A run takes up new work for so long; systemd ends it after 30 seconds.
 PORTION = 50                    # old versions in one transaction
 HEADS = 500                     # network cases in one short read; the next one goes on
+FULL_SECONDS = 86_400           # All network cases are compared at least so often, otherwise only those with a new version.
 LOGIN_LINES = 20_000            # in one short read; the next one goes on
 MAX_SKIP = 288                  # rounds: a case that cannot be read is tried at least once a day
 SOURCE_CODES = frozenset({'source_busy', 'source_unavailable', 'source_schema_unavailable', 'query_deadline_exceeded'})
@@ -73,6 +74,11 @@ CREATE TABLE bodies(generation INTEGER PRIMARY KEY REFERENCES joint_revision_sum
     scope INTEGER NOT NULL REFERENCES scopes(id),sha256 TEXT NOT NULL,text_bytes INTEGER NOT NULL,projection BLOB NOT NULL,
     metadata_json TEXT NOT NULL,observed_at TEXT NOT NULL)
 """
+# Added later, so a book may be without them until its next look. An earlier release leaves them alone and looks at all cases.
+# Its look raises the round in progress like every look. So another round there says that the place is no longer the right one.
+_LOOKS = ("CREATE TABLE IF NOT EXISTS network_place(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version_row INTEGER NOT NULL,"
+          "version_key TEXT NOT NULL,rules TEXT NOT NULL,full_at REAL NOT NULL,round INTEGER NOT NULL)",
+          'CREATE TABLE IF NOT EXISTS network_left_out(seq INTEGER PRIMARY KEY,source_id TEXT NOT NULL,reason TEXT NOT NULL)')
 _KEPT = ('book', 'scopes', 'joint_revision_summaries', 'bodies')  # These rows never change and never go.
 _STATEMENTS = (*_SCHEMA.split(';'), *(
     f"CREATE TRIGGER {table}_no_{verb.lower()} BEFORE {verb} ON {table} BEGIN SELECT RAISE(ABORT,'kept_for_ever'); END"
@@ -201,6 +207,12 @@ def case_scope(spec, registrations, source_id, revision, address):
     return 'server_not_included'
 
 
+def _rules(spec, registrations):
+    """All that ``case_scope`` goes by, as a hash. With other rules every case has to be judged again."""
+    return hashlib.sha256(json.dumps([spec.scope.sha256, spec.catalog_min_seq, sorted(
+        (source, sorted(revisions)) for source, revisions in registrations.items())]).encode()).hexdigest()
+
+
 # ---- what is kept -------------------------------------------------------------------------------------------------
 def _scope_id(db, scope):
     db.execute('INSERT OR IGNORE INTO scopes(sha256,scope_json) VALUES(?,?)', (scope.sha256, scope.to_json()))
@@ -265,6 +277,9 @@ def _take_over(db, spec, until):
 
 
 # ---- one look: what has changed? ----------------------------------------------------------------------------------
+_HEAD = 'i.incident_id,i.revision,i.updated_at,i.source_id,i.source_profile_revision,i.src_ip,i.dst_ip,i.seq'
+
+
 @contextmanager
 def _source(path):
     """One short read. A damaged letter in one record must not hide all the others."""
@@ -273,26 +288,45 @@ def _source(path):
         yield db
 
 
-def _network_heads(spec):
-    """All network cases, only their short columns, in several short reads.
+def _version(db, number):
+    """The whole row of one version, as a hash. An older copy of the database has another one there, or none."""
+    row = db.execute('SELECT incident_id,revision,payload_json FROM network_incident_revisions WHERE rowid=?', (number,)).fetchone()
+    return hashlib.sha256(json.dumps(list(row)).encode()).hexdigest() if row else ''
 
+
+def _network_heads(spec, row=0, key=None):
+    """The network cases with a new version after the last one that we saw, only their short columns, in several short
+    reads. Without a ``key``, or if that version is not there any more, all of them.
+
+    Returns the cases, the version to go on from, and whether these are all cases. Every change of a case adds a version.
     Each case lies on a page of its own, so reading many of them takes long if the file is not in memory. And the hub
     cannot save new firewall lines while a read is open. What changes in between is found by the next look.
     """
-    heads = []
+    heads, place = {}, None
     while True:
         with _source(spec.network_database_path) as db:
             if _marks(db) != (NETWORK_ID, NETWORK_FORMAT):
                 raise EvidenceReadError('source_schema_unavailable')
             producer = db.execute("SELECT value FROM network_analysis_meta WHERE name='producer_id'").fetchone()
-            part = db.execute('SELECT incident_id,revision,updated_at,source_id,source_profile_revision,src_ip,dst_ip,seq '
-                              'FROM network_incidents WHERE seq>? ORDER BY seq LIMIT ?',
-                              (heads[-1]['seq'] if heads else spec.catalog_min_seq-1, HEADS)).fetchall()
+            newest = db.execute('SELECT coalesce(max(rowid),0) FROM network_incident_revisions').fetchone()[0]
+            if place is None:   # Before the first case is read: what changes while we read must come again.
+                everything = key is None or key != _version(db, row)
+                place, at = (newest, _version(db, newest)), spec.catalog_min_seq-1 if everything else row
+            if everything:
+                part = db.execute(f'SELECT {_HEAD} FROM network_incidents i WHERE seq>? ORDER BY seq LIMIT ?', (at, HEADS)).fetchall()
+                end, at = len(part) < HEADS, part[-1]['seq'] if part else at
+            else:
+                until = db.execute('SELECT max(rowid) FROM (SELECT rowid FROM network_incident_revisions WHERE rowid>? ORDER BY rowid '
+                                   'LIMIT ?)', (at, HEADS)).fetchone()[0]
+                part = db.execute(f'SELECT DISTINCT {_HEAD} FROM network_incident_revisions r CROSS JOIN network_incidents i '
+                                  'ON i.incident_id=r.incident_id WHERE r.rowid>? AND r.rowid<=? AND i.seq>=?',
+                                  (at, until, spec.catalog_min_seq)).fetchall() if until else []
+                end, at = until is None or until >= place[0], until
         if producer is None or producer[0] != json.dumps(spec.scope.producer_id):
             _error('joint_anchor_mismatch')     # That is the database of another hub, or a new one.
-        heads += part
-        if len(part) < HEADS:
-            return heads
+        heads.update((head['seq'], head) for head in part)
+        if end:
+            return list(heads.values()), place, everything
         time.sleep(.1)      # A writer that waits asks again after a tenth of a second at the latest. Now it gets in.
 
 
@@ -322,22 +356,35 @@ def _new_logins(spec, row, key):
 def _look(db, spec, registrations, now):
     """One short read of each source, then one transaction. Returns whether that was everything.
 
-    The marks and the last login line belong into the same transaction: otherwise a kill could lose a change for ever.
+    The marks, the last version and the last login line belong into the same transaction: otherwise a kill could lose a
+    change for ever.
     """
-    heads = _network_heads(spec)
+    rules, place = _rules(spec, registrations), None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='network_place'").fetchone():
+        place = db.execute('SELECT version_row,version_key FROM network_place JOIN progress USING(round) '
+                           'WHERE rules=? AND full_at<=? AND full_at>?', (rules, now, now-FULL_SECONDS)).fetchone()
+    heads, version, everything = _network_heads(spec, *place or ())
     alarms, row, key, more = _new_logins(spec, *db.execute('SELECT login_row,login_key FROM progress').fetchone())
     with _transaction(db):
+        for statement in _LOOKS:
+            db.execute(statement)
         db.execute('UPDATE progress SET round=round+1')
         number = db.execute('SELECT round FROM progress').fetchone()[0]
         known = {case['network_id']: case for case in db.execute(
             'SELECT network_id,network_revision,network_updated,error IS NOT NULL AND todo IS NULL AS gone FROM cases')}
-        left_out = Counter()
-        for name, revision, updated, source, registration, peer, address, _ in heads:
+        if everything:
+            db.execute('DELETE FROM network_left_out')
+        else:
+            db.executemany('DELETE FROM network_left_out WHERE seq=?', [(head['seq'],) for head in heads])
+
+        def leave_out(seq, source, reason):
+            db.execute('INSERT INTO network_left_out VALUES(?,?,?)', (seq, str(source), reason))
+        for name, revision, updated, source, registration, peer, address, seq in heads:
             case = known.pop(name, None)
             try:
                 AnchorRequest(name, revision)
             except CaseStoreError:
-                left_out[str(source), 'damaged_record'] += 1
+                leave_out(seq, source, 'damaged_record')
                 continue
             if case:
                 if case['gone'] or (revision, updated) != (case['network_revision'], case['network_updated']):
@@ -346,7 +393,7 @@ def _look(db, spec, registrations, now):
                 continue
             scope = case_scope(spec, registrations, source, registration, address)
             if isinstance(scope, str):
-                left_out[str(source), scope] += 1
+                leave_out(seq, source, scope)
             else:
                 db.execute('INSERT INTO cases(network_id,scope,peer_ip,network_revision,network_updated,current_revision,tries,todo) '
                            'VALUES(?,?,?,?,?,0,0,?)', (name, _scope_id(db, scope), peer, revision, updated, number))
@@ -359,11 +406,16 @@ def _look(db, spec, registrations, now):
                 SELECT 1 FROM joint_revision_summaries s WHERE s.case_id=cases.case_id AND s.revision=cases.current_revision
                 AND s.window_start_us<=?*1e6+1 AND s.window_end_us>=?*1e6-1)""",
                 (number, alarm['src_ip'], alarm['last_ts'], alarm['first_ts']))
-        for name in known:      # Their network records are gone, for example after an older copy was put back.
-            db.execute("UPDATE cases SET error='network_revision_missing',tries=2,todo=NULL WHERE network_id=?", (name,))
+        for name, case in known.items():
+            if everything or case['gone']:      # Their network records are gone, for example after an older copy was put back.
+                db.execute("UPDATE cases SET error='network_revision_missing',tries=2,todo=NULL WHERE network_id=?", (name,))
+        db.execute('INSERT INTO network_place VALUES(1,?,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET version_row=excluded.version_row,'
+                   'version_key=excluded.version_key,rules=excluded.rules,round=excluded.round,'
+                   'full_at=CASE WHEN ? THEN excluded.full_at ELSE full_at END', (*version, rules, now, number, everything))
+        left_out = [list(line) for line in db.execute(
+            'SELECT source_id,reason,count(*) FROM network_left_out GROUP BY 1,2 ORDER BY 1,2')]
         db.execute('UPDATE progress SET login_row=?,login_key=?,left_out=?,error=NULL,attempt_at=?,'
-                   'compared_at=CASE WHEN ? THEN compared_at ELSE ? END',
-                   (row, key, json.dumps([[*reason, count] for reason, count in sorted(left_out.items())]), now, more, now))
+                   'compared_at=CASE WHEN ? THEN compared_at ELSE ? END', (row, key, json.dumps(left_out), now, more, now))
     return not more
 
 

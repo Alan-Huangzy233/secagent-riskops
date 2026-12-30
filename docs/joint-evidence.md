@@ -254,8 +254,9 @@ Rules for every later release:
 1. It may add tables to the book, but never change one that is there. So each release that
    knows the book can use it, also after a step back.
 2. It goes on reading the scopes and texts of the versions that are in the book.
-3. The look relies on two facts: network cases and login evidence are never deleted, and an
-   unchanged case keeps its text. A release that ends the first one has to change the look
+3. The look relies on three facts: every change of a network case adds a version; network
+   cases, the newest version of each and login evidence are never deleted; and an unchanged
+   case keeps its text. A release that ends one of the first two has to change the look
    before. A release that gives cases another text has to mark all of them.
 
 ## Reproduce the fixture

@@ -89,11 +89,12 @@ class World:
              'message': f'Failed password for invalid user example from {peer(number)} port 42000 ssh2'} for i in range(count)])
 
     def head(self, **changes):
-        """One more record in the list of network cases: a copy of the first one with other short columns."""
+        """One more network case with its version: a copy of the first one with other short columns."""
         with self.open('network.sqlite') as db:
             row = {**dict(db.execute('SELECT * FROM network_incidents ORDER BY seq LIMIT 1').fetchone()), **changes}
             del row['seq']
             db.execute(f"INSERT INTO network_incidents({','.join(row)}) VALUES({','.join('?'*len(row))})", tuple(row.values()))
+            db.execute('INSERT INTO network_incident_revisions VALUES(?,?,?)', (row['incident_id'], row['revision'], row['payload_json']))
 
     @property
     def config(self):
@@ -604,6 +605,153 @@ def test_many_network_cases_are_read_in_short_portions(world, monkeypatch):
     world.right(world.old_versions())
 
 
+@pytest.fixture
+def looks(monkeypatch):
+    """Of every look: how many network cases it has read, and whether those were all."""
+    seen, heads = [], book._network_heads
+
+    def reading(*args):
+        found = heads(*args)
+        seen.append((len(found[0]), found[2]))
+        return found
+    monkeypatch.setattr(book, '_network_heads', reading)
+    return seen
+
+
+def test_only_cases_with_a_new_version_are_read_and_all_of_them_once_a_day(world, looks, monkeypatch):
+    world.settle()
+    world.settle()
+    before = world.right()
+    with world.open('network.sqlite') as db:    # The program always adds a version. This stands for a change that was missed.
+        db.execute('UPDATE network_incidents SET updated_at=updated_at+1 WHERE src_ip=?', (peer(1),))
+    world.case(2, records=16)
+    world.case(2, records=17)
+    assert world.settle()['read'] == {'published': 1, 'second_look': 'unchanged'}
+    monkeypatch.setattr(book, 'HEADS', 2)
+    monkeypatch.setattr(book.time, 'sleep', lambda seconds: None)
+    for number, records in ((3, 18), (5, 12), (6, 12), (7, 12), (5, 20)):
+        world.case(number, host='b' if number == 3 else 'a', records=records)
+    assert world.settle()['read'] == {'published': 4, 'second_look': 'unchanged'}
+    assert looks == [(4, True), (0, False), (1, False), (4, False)]
+    begun, = world.ask('SELECT full_at FROM network_place')[0]
+    while world.now+300 < begun+book.FULL_SECONDS:
+        world.now = min(world.now+7200, begun+book.FULL_SECONDS-301)
+        assert world.settle()['read'] == {'second_look': 'unchanged'} and looks[-1] == (0, False)
+    assert world.settle()['read'] == {'unchanged': 1, 'second_look': 'unchanged'} and looks[-1] == (7, True)
+    world.right(before)
+
+
+def test_with_thousands_of_cases_a_look_reads_only_what_is_new(world, looks, monkeypatch):
+    with world.open('network.sqlite') as db:
+        db.execute("""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+            INSERT INTO network_incidents SELECT NULL,'NET-'||printf('%032x',i),'net-c',boot_id,source_profile_revision,src_ip,dst_ip,
+            monotonic_hour_us,revision,score,surfaced,active,stale,updated_at,payload_json FROM n,(SELECT * FROM network_incidents LIMIT 1)""")
+        db.execute("INSERT INTO network_incident_revisions SELECT incident_id,revision,payload_json FROM network_incidents WHERE source_id='net-c'")
+    pauses = []
+    monkeypatch.setattr(book.time, 'sleep', pauses.append)
+    left_out = [['net-c', 'server_not_included', 5000]]
+    assert world.settle()['left_out'] == left_out and looks == [(5004, True)] and len(pauses) == 10
+    before = world.right()
+    world.case(2, records=16)
+    assert world.settle()['left_out'] == left_out and looks[1:] == [(1, False)] and len(pauses) == 10
+    world.right(before)
+
+
+@pytest.mark.parametrize('everything', [True, False])
+def test_a_case_that_changes_while_the_others_are_read_comes_with_the_next_look(world, looks, monkeypatch, everything):
+    if not everything:
+        world.settle()
+        for number in (1, 2, 4):
+            world.case(number, registration=int(number == 4), records=20)
+    monkeypatch.setattr(book, 'HEADS', 1)
+    grown = []
+    monkeypatch.setattr(book.time, 'sleep', lambda seconds: grown or grown.append(world.case(1, records=30)))
+    world.settle()
+    assert grown and looks[-1] == ((4, True) if everything else (3, False))
+    world.settle()
+    assert looks[-1] == (1, False)
+    world.right()
+
+
+def test_a_kill_between_the_look_and_its_end_loses_no_change(world, looks, monkeypatch):
+    """The place to go on from is saved together with the marks."""
+    world.settle()
+    before = world.right()
+    world.case(2, records=16)
+    with monkeypatch.context() as patch:
+        patch.setattr(book, '_broken', lambda db: 1/0)
+        world.now += 300
+        with pytest.raises(ZeroDivisionError):
+            world.run()
+    world.settle()
+    assert looks[-2:] == [(1, False), (1, False)]
+    world.right(before)
+
+
+def test_after_an_earlier_release_nothing_is_missed(world, looks):
+    """It looks at all cases and leaves the place alone, also if it has made the book."""
+    world.settle()
+    before, place = world.right(), world.ask('SELECT * FROM network_place')
+    world.case(2, records=16)
+    world.head(incident_id='NET-'+'1'*32, source_id='net-c')
+    world.settle()
+    with world.open(world.path.name) as db:
+        db.execute('UPDATE network_place SET version_row=?,version_key=?,round=?', (*place[0][1:3], place[0][5]))
+        db.execute('DELETE FROM network_left_out')
+    assert world.settle()['left_out'] == [['net-c', 'server_not_included', 1]] and looks[-1] == (5, True)
+    with world.open(world.path.name) as db:
+        db.executescript('DROP TABLE network_place;DROP TABLE network_left_out')
+    assert world.settle()['left_out'] == [['net-c', 'server_not_included', 1]] and looks[-1] == (5, True)
+    world.right(before)
+
+
+def test_a_clock_that_was_wrong_at_the_last_full_look(world, looks):
+    world.now += 10*book.FULL_SECONDS
+    world.settle()
+    world.now -= 10*book.FULL_SECONDS
+    world.settle()
+    world.settle()
+    assert looks == [(4, True), (4, True), (0, False)]
+
+
+def test_an_older_network_copy_in_which_the_same_versions_are_made_again(world, looks):
+    """Then the last known version is there again under its number, but with another text."""
+    world.settle()
+    older = world.files('network.sqlite')
+    world.case(2, records=16)
+    world.settle()
+    before = world.right()
+    world.put_back(older)
+    world.case(2, records=17)
+    world.settle()
+    assert looks[-1] == (4, True)
+    world.right(before)
+
+
+def test_another_first_case_is_a_change_of_the_rules(world, looks):
+    """Cases before it are left alone, also if they get a new version."""
+    world.settle()
+    first, = world.ask('SELECT seq FROM network_incidents WHERE src_ip=?', peer(3), file='network.sqlite')[0]
+    world.configure(lambda value: value['joint_cases'].update(catalog_min_seq=first))
+    assert world.settle()['unreadable'] == {'network_revision_missing': 2} and looks[-1] == (2, True)
+    world.case(1, records=20)
+    assert world.settle()['unreadable'] == {'network_revision_missing': 2} and looks[-1] == (0, False)
+
+
+def test_a_left_out_case_with_a_new_version_is_counted_once_or_comes_in(world, looks):
+    world.case(5, registration=2)
+    world.head(incident_id='NET-'+'5'*32, revision='no number')
+    left_out = [['net-a', 'damaged_record', 1], ['net-a', 'registration_not_usable', 1]]
+    assert world.settle()['left_out'] == left_out
+    world.case(5, registration=2, records=16)
+    result = world.settle()
+    assert (result['left_out'], result['error']) == (left_out, None) and looks[-1] == (1, False)
+    with world.open('network.sqlite') as db:    # The damaged record gets a good version.
+        db.execute('UPDATE network_incidents SET revision=2 WHERE incident_id=?', ('NET-'+'5'*32,))
+        db.execute('INSERT INTO network_incident_revisions SELECT incident_id,revision,payload_json FROM network_incidents WHERE incident_id=?', ('NET-'+'5'*32,))
+    assert world.settle()['left_out'] == left_out[1:]
+
+
 def test_many_login_lines_are_read_in_several_looks(world, monkeypatch):
     world.settle()
     before = world.saved()
@@ -663,6 +811,8 @@ def test_unchanged_changed_gone_and_back_again(world):
     world.logins(2, 30)         # A case without its record has to stay in peace.
     result = world.settle()
     assert (result['state'], result['unreadable'], result['waiting']) == ('waiting', {'network_revision_missing': 1}, 0)
+    world.logins(2, 31)         # Also in a look that reads only what is new.
+    assert world.settle()['read'] == {'second_look': 'unchanged'}
     detail = book.open_cases(world.spec, now=world.now).case_detail(world.number(name), 3)
     assert detail['current']['refresh_state'] == 'unavailable' and detail['current']['error'] == 'network_revision_missing'
     assert world.saved() == before
@@ -771,9 +921,10 @@ def test_a_source_that_is_busy_for_several_runs_makes_no_case_unreadable(world, 
 def test_a_round_ends_although_more_changes_come_in_than_can_be_read(world):
     world.settle()
     before, complete, ages = world.saved(), [], []
-    for _ in range(24):         # Every two minutes all four cases have changed, and there is time to read one.
+    for turn in range(24):      # Every two minutes all four cases have changed, and there is time to read one.
         with world.open('network.sqlite') as db:
             db.execute('UPDATE network_incidents SET updated_at=updated_at+1')
+            db.execute('INSERT INTO network_incident_revisions SELECT incident_id,1000+?,payload_json FROM network_incidents', (turn,))
         world.now += 120
         ages.append(world.run(units=1)['age_seconds'])
         complete.append(world.ask('SELECT complete_at FROM progress')[0][0])
