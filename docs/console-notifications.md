@@ -104,9 +104,9 @@ that follow within ten minutes share the next one, which names each of them. The
 除扫描外 (`kind=not_scans`) shows everything else and stays chosen after a reload.
 
 Notices of the kind `access` tell of a first login from an address, of a private address that
-the retained lines do not know, of the first public address at a server, of the trail of a
-scanner's scripts at SSH and of several wrong logins at the console. The rules are in
-[scan detection](scan-detection.md).
+has not been seen before, of the return of either after 14 days, of the first public address at
+a server, of the trail of a scanner's scripts at SSH and of several wrong logins at the console.
+The rules are in [scan detection](scan-detection.md).
 
 An earlier release shows a waiting notice about scans as one about a network case. Delivered
 ones stay in the inbox, but only their titles say something there: address and server, or how

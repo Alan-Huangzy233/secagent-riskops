@@ -12,6 +12,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.live_api import create_app
+from app.telemetry import survey_scanners
 from app.telemetry.config import LiveConfig, hash_operator_password
 from app.telemetry.network_parse import SourceProfile
 from app.telemetry.network_protocol import encode, journal_entry, validate_ack
@@ -238,7 +239,7 @@ def test_rejected_record_duplicate_stays_visible_as_degraded(config):
         assert source['status'] == 'degraded' and source['rejected_total'] == 1
 
 
-def test_the_list_of_scans_marks_own_addresses_and_never_hides_a_silent_server(config):
+def test_the_list_of_scans_marks_own_addresses_and_never_hides_a_silent_server(config, monkeypatch):
     control = SimpleNamespace(block_listener=None, source_context=lambda address: {'management_protected': address == '198.51.100.9'})
     with TestClient(create_app(config, control=control, ai=SimpleNamespace())) as client:
         assert client.get('/api/network/scans').status_code == 401
@@ -257,5 +258,15 @@ def test_the_list_of_scans_marks_own_addresses_and_never_hides_a_silent_server(c
         assert read(client, 'scans', ip='198.51.100.99').json()['total'] == 0
         assert read(client, 'scans', ip='198.51.100.0/24').status_code == 422
         assert read(client, 'scans', source_id='not-enrolled').status_code == 404
+        monkeypatch.setattr(survey_scanners, 'SURVEYS', (('Survey A', 'https://example.org/a', '2026-01-01', ('198.51.100.0/24',)),))
+        survey_scanners._spans.cache_clear()
+        own = read(client, 'scans', surveys='false').json()
+        assert (own['items'][0]['survey'], own['total'], own['surveys'], own['surveyors']) == ('Survey A', 1, 0, [])
+        control.source_context = lambda address: {'management_protected': False}
+        counted = read(client, 'scans', surveys='false').json()
+        assert (counted['items'], counted['total'], counted['surveys'], counted['surveyors']) == ([], 0, 1, ['Survey A'])
+        assert read(client, 'scans').json()['items'][0]['survey'] == 'Survey A'
+    monkeypatch.undo()
+    survey_scanners._spans.cache_clear()
     with TestClient(app(config.model_copy(update={'network_ingest': None}))) as client:
         assert read(client, 'scans').json() == {'enabled': False}

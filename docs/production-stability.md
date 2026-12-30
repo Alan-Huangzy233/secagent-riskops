@@ -45,7 +45,8 @@ its event has expired, with three exceptions:
 events and 500 of batches without a lock, deletes what it has decided in short
 transactions, and pauses at least ten times as long as that took. It waits while a long reader, such
 as the nightly copy, keeps SQLite from starting its write-ahead log anew. The first
-pass over an older database takes hours. The file does not become smaller: its free
+pass over an older database takes hours. What a pass has left is looked at again only
+after the next start of the service. The file does not become smaller: its free
 pages take the next events, and
 [sparse copies](backup-serialization.md#small-verified-daily-copies) leave them out;
 a plain copy stays as large as the file. `freelist_count` in the `manifest.json` of

@@ -99,7 +99,7 @@ The grouped #146 view includes analyzed cases only. Raw HTTP lookup remains open
 | [#213](https://github.com/Alan-Huangzy233/secagent-riskops/issues/213) | Recognise scans, stage 2: a log-only firewall rule with a limit for each sender | [program and document](scan-log-rule.md) implemented. Two measurements are open |
 | [#214](https://github.com/Alan-Huangzy233/secagent-riskops/issues/214) | Recognise scans, stage 3: every kind of source, and the private network | planned |
 | [#215](https://github.com/Alan-Huangzy233/secagent-riskops/issues/215) | Show refused logins of offered services from their own logs | planned |
-| [#201](https://github.com/Alan-Huangzy233/secagent-riskops/issues/201) | Recognise scans, stage 4: returning visitors, known survey scanners, tuning | later |
+| [#201](https://github.com/Alan-Huangzy233/secagent-riskops/issues/201) | Recognise scans, stage 4: returning visitors, known survey scanners, tuning | [returning visitors, known surveys and forged senders](scan-detection.md) implemented. Tuning is open |
 | [#202](https://github.com/Alan-Huangzy233/secagent-riskops/issues/202) | Keep length, TTL, window, ID and DF of a packet in network records | later |
 | [#203](https://github.com/Alan-Huangzy233/secagent-riskops/issues/203) | Find one address in the network log without reading the whole time range | [implemented](network-search.md) |
 | [#204](https://github.com/Alan-Huangzy233/secagent-riskops/issues/204) | Bound the lasting evidence of network cases | planned |

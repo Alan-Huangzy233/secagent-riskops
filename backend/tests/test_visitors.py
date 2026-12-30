@@ -1,5 +1,7 @@
 """Who tries to get in: made-up login lines through the real store, and wrong passwords at the console."""
 from datetime import datetime, timezone
+import sqlite3
+import time
 
 import pytest
 
@@ -28,6 +30,11 @@ class World:
         self.now += seconds
         self.store.run_notifications([], now=self.now, protected=lambda address: address == "9.9.9.9", wrong_logins=wrong_logins)
         return [(notice["news"], notice.get("ip")) for notice in self.notices()]
+
+    def store_db(self):
+        db = sqlite3.connect(self.store.path)
+        db.row_factory = sqlite3.Row
+        return db
 
     def notices(self):
         return [item["payload"] for item in reversed(self.store.list_notifications(limit=100, kind="access")["items"])]
@@ -113,10 +120,42 @@ def test_a_login_that_an_outage_held_up_is_told_with_its_time(world):
     assert world.notices()[0]["logins"]["server-a"]["at"] == pytest.approx(world.now - 30 - 2 * DAY)
 
 
-def test_a_clock_that_runs_ahead_and_the_server_itself_are_no_news(world):
-    world.lines(failed("10.0.0.8"), ago=-500)
-    world.lines(accepted("127.0.0.1"), accepted("::1"))
+def test_the_clock_of_a_server_can_be_ahead_but_lines_from_a_wrong_clock_of_the_console_are_no_news(world):
+    world.lines(failed("10.0.0.8"), ago=-590)
+    assert world.news() == [("new", "10.0.0.8")]
+    world.now += 3 * 3600
+    world.lines(accepted("10.0.0.9"))
+    world.now -= 3 * 3600
+    assert world.news() == [("new", "10.0.0.8")]
+
+
+def test_a_login_through_the_server_itself_or_without_a_plain_address_is_told_once_for_each_server(world):
+    strange = ["127.0.0.1", "::1", "UNKNOWN", "fe80::5%eth0"]
+    world.lines(*map(failed, strange), "Accepted key ED25519 SHA256:made-up found at /home/ops/.ssh/authorized_keys:1")
     assert world.news() == []
+    world.lines(*map(accepted, strange))
+    first = world.news()
+    assert sorted(first) == [("login", address) for address in sorted(strange)]
+    by = {notice["ip"]: notice for notice in world.notices()}
+    assert by["::1"]["title"] == "第一次有人从 server-a 本机（::1）登录 server-a" and by["::1"]["from"] == "itself"
+    assert by["fe80::5%eth0"]["title"] == "有人从不明地址（fe80::5%eth0）登录 server-a" and by["fe80::5%eth0"]["from"] == "unclear"
+    assert by["UNKNOWN"]["logins"]["server-a"]["users"] == ["root"]
+    world.lines(*map(accepted, strange))
+    assert world.news() == first
+    world.lines(accepted("127.0.0.1"), accepted("UNKNOWN", "ops"), source="server-b")
+    assert sorted(world.news()[4:]) == [("login", "127.0.0.1"), ("login", "UNKNOWN")]
+    world.now += 100 * DAY
+    world.lines(accepted("::1"))
+    assert world.news()[6:] == [("login", "::1")] and world.notices()[6]["title"] == "隔了 100 天又有人从 server-a 本机（::1）登录 server-a"
+
+
+def test_the_kept_lines_know_a_login_through_the_server_itself(world):
+    world.lines(accepted("127.0.0.1"), source="server-new", ago=2 * 3600)       # From before the first contact.
+    assert world.news() == []
+    world.lines(accepted("127.0.0.1"), source="server-new")
+    assert world.news() == []
+    world.lines(accepted("127.0.0.1"))
+    assert world.news() == [("login", "127.0.0.1")]
 
 
 def test_the_first_login_names_all_servers_and_own_addresses_carry_their_mark(world):
@@ -268,3 +307,190 @@ def test_the_console_counts_different_wrong_logins_and_keeps_none(monkeypatch):
     verifier.verify("somebody", "right", "operator", "hash")
     clock[0] += 2
     assert verifier.wrong_logins() == 1
+
+
+def told(world):
+    """Without the notice about the first public address at a server."""
+    return [news for news in world.news() if news[0] != "open"]
+
+
+def notes(world):
+    return [notice for notice in world.notices() if notice["news"] != "open"]
+
+
+def test_who_logged_in_is_remembered_longer_than_the_lines(world):
+    world.lines(accepted("10.0.0.1"), accepted("8.8.4.4"))
+    assert told(world) == [("login", "8.8.4.4")]
+    first = notes(world)[0]
+    assert first["title"] == "8.8.4.4 第一次登录 server-a" and first["last"] is None
+    for _ in range(3):                      # Always before two weeks are over.
+        world.now += 13 * DAY
+        world.lines(accepted("10.0.0.1"), accepted("8.8.4.4"))
+        assert told(world) == [("login", "8.8.4.4")]
+    at = world.now
+    world.now += 100 * DAY                  # The lines have left long ago.
+    world.lines(accepted("8.8.4.4"), source="server-b")
+    assert told(world) == [("login", "8.8.4.4")] * 2
+    back = notes(world)[1]
+    assert back["title"] == "8.8.4.4 隔了 100 天又登录成功，这次是 server-b" and at - 3600 <= back["last"] <= at
+    world.now += 14 * DAY
+    world.lines(accepted("8.8.4.4"))
+    assert told(world) == [("login", "8.8.4.4")] * 3 and "隔了 14 天" in notes(world)[2]["title"]
+
+
+def test_a_private_address_that_comes_back_is_told_as_a_return(world):
+    world.lines(failed("10.0.0.9"))
+    assert told(world) == [("new", "10.0.0.9")] and notes(world)[0]["last"] is None
+    world.now += 10 * DAY
+    world.lines(failed("10.0.0.9"))
+    assert len(told(world)) == 1
+    world.now += 90 * DAY
+    world.lines(failed("10.0.0.9"))
+    assert told(world) == [("new", "10.0.0.9")] * 2
+    back = notes(world)[1]
+    assert back["title"] == "很久没来的地址 10.0.0.9 连到了 SSH" and back["last"] < world.now - 89 * DAY
+    world.now += 100 * DAY                  # A login says it all, and the address is no second notice.
+    world.lines(accepted("10.0.0.9"))
+    assert [kind for kind, _ in told(world)] == ["new", "new", "login"] and "第一次登录" in notes(world)[2]["title"]
+    world.lines(failed("10.0.0.9"))
+    assert len(told(world)) == 3
+
+
+def test_the_kept_lines_have_a_say_and_a_late_notice_swallows_no_return(world):
+    world.lines(accepted("2a00:1450:4001:81::5"))
+    assert len(told(world)) == 1
+    with world.store._connection(write=True) as db:     # As if an earlier release had run for weeks: it remembers nothing.
+        notifications._set(db, visitors.KNOWN, {"login 2a00:1450:4001:81:/64": world.now - 40 * DAY})
+    world.now += DAY
+    world.lines(accepted("2a00:1450:4001:81::5"))
+    assert len(told(world)) == 1
+    world.now += 30 * DAY
+    world.lines(accepted("2a00:1450:4001:81:9d2c:1:2:3"), source="server-b")
+    assert len(told(world)) == 2 and notes(world)[1]["title"] == "2a00:1450:4001:81:9d2c:1:2:3 所在的网段隔了 30 天又登录成功，这次是 server-b"
+    world.lines(accepted("8.8.4.4"), ago=2 * DAY)       # An outage has held it up.
+    assert told(world)[2:] == [("login", "8.8.4.4")]
+    world.now += 12.5 * DAY
+    world.lines(accepted("8.8.4.4"))
+    assert told(world)[3:] == [("login", "8.8.4.4")] and "隔了 14 天" in notes(world)[3]["title"]
+
+
+@pytest.mark.parametrize("row", ["x", [1], {"login 8.8.4.4": "ab"}, {"login 8.8.4.4": [9, 1]}, {"login 8.8.4.4": NOW + 3650 * DAY}, None])
+def test_a_memory_that_cannot_be_read_begins_anew(world, row):
+    with world.store._connection(write=True) as db:
+        notifications._set(db, visitors.KNOWN, row)
+    world.lines(accepted("10.0.0.1"), accepted("8.8.4.4"))
+    assert told(world) == [("login", "8.8.4.4")] and "第一次登录" in notes(world)[0]["title"]
+    assert set(visitors._known(world.store_db(), world.now)) == {"login 10.0.0.1", "new 10.0.0.1", "login 8.8.4.4"}
+
+
+def test_the_memory_stays_small(world, monkeypatch):
+    monkeypatch.setattr(visitors, "MANY", 3)
+    for number in range(1, 6):
+        world.now += DAY
+        world.lines(accepted(f"8.8.4.{number}"))
+        told(world)
+    world.lines(*[failed(f"10.0.9.{number}") for number in range(5)])       # Whoever only knocks pushes no login out.
+    told(world)
+    assert set(visitors._known(world.store_db(), world.now)) == {"login 8.8.4.5", "login 8.8.4.4", "login 8.8.4.3"}
+    monkeypatch.setattr(visitors, "MANY", 1000)
+    world.now += visitors.REMEMBER - DAY + 60
+    world.lines(accepted("8.8.4.9"))
+    told(world)
+    assert set(visitors._known(world.store_db(), world.now)) == {"login 8.8.4.9", "login 8.8.4.5"}
+
+
+def test_a_failed_step_remembers_nothing(world, monkeypatch):
+    world.lines(accepted("8.8.4.4"))
+    with monkeypatch.context() as patch:
+        patch.setattr(visitors, "_remember", lambda *args: 1 / 0)
+        assert told(world) == []
+    assert told(world) == [("login", "8.8.4.4")]
+
+
+def test_a_first_login_is_told_although_a_later_one_came_in_with_it(world):
+    world.now += DAY
+    world.lines(failed("2a00:1450:4001:81:aaaa::1"), ago=7 * 3600)
+    world.lines(accepted("2a00:1450:4001:81:ffff::1"), ago=6 * 3600)
+    world.lines(accepted("2a00:1450:4001:81:aaaa::1"), ago=4 * 3600)
+    assert told(world) == [("login", "2a00:1450:4001:81:ffff::1")]
+
+
+def test_a_first_login_is_told_although_more_lines_wait_than_one_step_takes(world, monkeypatch):
+    monkeypatch.setattr(visitors, "LINES", 2)
+    world.now += DAY
+    world.lines(accepted("8.8.4.4"), failed("10.0.0.9"), ago=2 * 3600)
+    world.lines(accepted("8.8.4.4"), failed("10.0.0.9"), source="server-b", ago=5 * 3600)
+    first = told(world)
+    assert sorted(first) == [("login", "8.8.4.4"), ("new", "10.0.0.9")]
+    assert told(world) == first     # The rest of the lines.
+
+
+def test_the_kept_lines_know_who_came_while_an_earlier_release_ran(world):
+    world.lines(accepted("8.8.4.4"))
+    assert told(world) == [("login", "8.8.4.4")]
+    for _ in range(20):         # That release looks at the lines and remembers nobody.
+        world.now += DAY
+        world.lines(accepted("8.8.4.4"))
+        with world.store._connection(write=True) as db:
+            notifications._set(db, visitors.STATE, {"row": db.execute("SELECT max(rowid) FROM events").fetchone()[0], "open": {}})
+    world.now += DAY
+    world.lines(accepted("8.8.4.4"))
+    assert told(world) == [("login", "8.8.4.4")]
+
+
+def test_a_return_is_about_the_login_and_not_about_the_address(world):
+    world.lines(accepted("10.0.0.9"))
+    told(world)
+    for _ in range(3):                      # Who has tried in vain meanwhile was not away.
+        world.now += 10 * DAY
+        world.lines(failed("10.0.0.9"))
+        assert len(told(world)) == 1
+    world.lines(accepted("10.0.0.9"))
+    assert len(told(world)) == 2 and notes(world)[1]["title"] == "10.0.0.9 隔了 30 天又登录成功，这次是 server-a"
+
+
+@pytest.mark.parametrize("line,news", [(accepted, "login"), (failed, "new")])
+def test_who_came_just_before_an_update_is_not_told_again(world, line, news):
+    world.lines(line("10.0.0.9"))
+    assert told(world) == [(news, "10.0.0.9")]
+    with world.store._connection(write=True) as db:     # An earlier release remembers nobody.
+        db.execute("DELETE FROM notification_meta WHERE name=?", (visitors.KNOWN,))
+    for later in (1200, 3700):
+        world.now += later
+        world.lines(line("10.0.0.9"))
+        assert told(world) == [(news, "10.0.0.9")]
+
+
+def test_who_has_tried_for_days_and_then_gets_in_is_told(world):
+    for _ in range(3):
+        world.lines(failed("8.8.4.4"), failed("10.0.0.9"))
+        world.now += DAY
+        told(world)
+    world.lines(accepted("8.8.4.4"), accepted("10.0.0.9"))
+    assert sorted(told(world)[-2:]) == [("login", "10.0.0.9"), ("login", "8.8.4.4")]
+    assert all("第一次登录" in notice["title"] for notice in notes(world)[-2:])
+
+
+def test_a_notice_that_cannot_be_stored_comes_later(world):
+    with world.store._connection(write=True) as db:
+        db.execute("CREATE TRIGGER made_up BEFORE INSERT ON notification_outbox WHEN new.topic LIKE 'ssh-login:%' BEGIN SELECT RAISE(ABORT,'made up'); END")
+    world.lines(accepted("8.8.4.4"))
+    assert told(world) == []
+    with world.store._connection(write=True) as db:
+        db.execute("DROP TRIGGER made_up")
+    assert told(world) == [("login", "8.8.4.4")]
+
+
+def test_a_long_forged_line_costs_no_time_and_hides_nobody(world):
+    forged = "Accepted x for " + " from a port " * 312 + "\nz"
+    begun = time.process_time()
+    assert all(visitors.LOGIN.match(line) for line in [forged] * 300 + ["Accepted none for root from  port 0 ssh2"])
+    assert time.process_time() - begun < 1
+    world.lines(forged, accepted("8.8.4.4"))
+    assert sorted(told(world)) == [("login", "8.8.4.4"), ("login", "a")]
+
+
+def test_a_strange_name_does_not_turn_our_own_words_around(world):
+    world.lines(accepted("8.8.4.4", "\u202eadmin"), "Accepted password for a\u2066b from \u202ehost port 5 ssh2")
+    assert sorted(told(world)) == [("login", "8.8.4.4"), ("login", "?host")]
+    assert {name for notice in notes(world) for name in notice["logins"]["server-a"]["users"]} == {"?admin", "a?b"}

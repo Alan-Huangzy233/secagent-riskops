@@ -11,6 +11,7 @@ import json
 
 from .network_detection import SCAN_LABELS
 from .network_incidents import meta, set_meta
+from .survey_scanners import surveyor
 
 STATE = "scans"                 # The row that says how far we are.
 FIRST, BEHIND = "scan|", "scan}"    # Names of the records: scan|address|time. "}" follows "|" in the alphabet.
@@ -33,6 +34,7 @@ MOST = 20_000                   # records; the oldest go first
 WAIT = 120                      # seconds: most scans are over by then, so the notice can say how many ports it was
 APART = 600                     # seconds between two notices; scans that begin meanwhile share the next one
 NAMED, ROUND = 20, 5            # scans that one notice names, and notices at a time
+TOGETHER, TOGETHER_US, SAME_PORTS = 3, 30_000_000, 3
 FLOOD = 1000                    # scans that wait for their notice. Only forged senders make more, and those are counted.
 SKIPPED = 7                     # ports of a sender that the log rule with the label leaves out
 STILL_US = 6 * 3_600_000_000    # A log that has been silent for so long is no log, see notifications.QUIET_SECONDS
@@ -242,9 +244,22 @@ def asked(server):
     return max(len(server["ports"]), len(server["rule"]) + SKIPPED if server["rule"] else 0)
 
 
+def _survey(scan):
+    """The name of a known survey, if this scan is like one. Who also does something else than asking for ports stays in view."""
+    return None if {"inside", "nmap", "odd", "os"} & set(scan["signs"]) else surveyor(scan["ip"])
+
+
 def _rank(scan, protected):
-    """Own devices and scans from inside come first, then those that somebody has started by hand."""
-    return not protected(scan["ip"]), "inside" not in scan["signs"], not {"nmap", "os"} & set(scan["signs"])
+    """Own devices and scans from inside come first, then those that somebody has started by hand, and known surveys last."""
+    return not protected(scan["ip"]), "inside" not in scan["signs"], not {"nmap", "os"} & set(scan["signs"]), _survey(scan) is not None
+
+
+def _earlier(db, name):
+    """How many scans of the same address are recorded before this one, and when the first of them began. None: there are none."""
+    _, address, begun = name.split("|")
+    before = [other for other in _names(db, f"{FIRST}{address}|", f"{FIRST}{address}" + "}") if int(other.rsplit("|", 1)[1]) < int(begun)]
+    first = meta(db, before[-1]) if before else None        # Late lines can have moved its beginning.
+    return {"scans": len(before), "first": first["first"]} if first else None
 
 
 def _wait(db, state, names, now, now_us, protected):
@@ -262,6 +277,30 @@ def _wait(db, state, names, now, now_us, protected):
     state["waiting"] = row
 
 
+def _alike(one, other):
+    """Whether both came to one server at the same time and asked it for mostly the same ports."""
+    for source in one.keys() & other.keys():
+        (first, ports), (second, others) = one[source], other[source]
+        if abs(first - second) <= TOGETHER_US and len(ports & others) >= max(SAME_PORTS, len(ports) / 2, len(others) / 2):
+            return True
+    return False
+
+
+def _together(scans):
+    """For each scan the size of the group that looks like one and the same, or 0. nmap can send forged senders beside the own
+    one, and several machines can do the same at once. Then no address of them says who it was. The log leaves out lines, so
+    not every two of a group are alike, but everybody in it gets the same number."""
+    came = [{source: (server["first"], {*server["ports"], *server["rule"]}) for source, server in scan["servers"].items()} for scan in scans]
+    groups = [[place] for place in range(len(scans))]
+    for place, one in enumerate(came):
+        for other in range(place):
+            if groups[place] is not groups[other] and _alike(one, came[other]):
+                groups[place] += groups[other]
+                for member in groups[other]:
+                    groups[member] = groups[place]
+    return [len(group) if len(group) >= TOGETHER else 0 for group in groups]
+
+
 def _tell(db, state, now, protected):
     """Name every scan that has not been told yet, NAMED in a notice. What does not fit into this round waits for the next one."""
     now_us, scans = int(now * 1_000_000), []
@@ -270,14 +309,17 @@ def _tell(db, state, now, protected):
         if scan is not None:
             scans.append((name, scan, bool(protected(scan["ip"]))))
     scans.sort(key=lambda item: (_rank(item[1], protected), item[1]["first"], item[1]["ip"]))
-    for start in range(0, min(len(scans), NAMED * ROUND), NAMED):
-        part = scans[start:start + NAMED]
-        for name, scan, _ in part:
-            set_meta(db, name, {**scan, "told": now_us})
+    ready = scans[:NAMED * ROUND]
+    ready = [(*item, together) for item, together in zip(ready, _together([scan for _, scan, _ in ready]))]
+    for start in range(0, len(ready), NAMED):
+        part = ready[start:start + NAMED]
+        for name, scan, _, together in part:
+            set_meta(db, name, {**scan, "told": now_us, "together": together})
         named = [{"ip": scan["ip"], "first": scan["first"], "last": scan["last"], "signs": scan["signs"], "protected": own,
+                  "survey": surveyor(scan["ip"]), "earlier": _earlier(db, name), "together": together,
                   "servers": {source: {"asked": asked(server), "more": server["more"], "some": server["ports"][:12], "odd": server["odd"],
                                        "blocked": server["lines"] > server["sensor"]}
-                              for source, server in scan["servers"].items()}} for _, scan, own in part]
+                              for source, server in scan["servers"].items()}} for name, scan, own, together in part]
         more, state["counted"], state["number"] = state["counted"], 0, state["number"] + 1
         topic = "network:" + meta(db, "producer_id") + f":scan:{int(now)}-{state['number']}"
         # An earlier release would show this row as a case. The last fields are only there for it.
@@ -289,13 +331,16 @@ def _tell(db, state, now, protected):
 
 
 def _title(named, more):
-    """The address stands here, because every release shows the title."""
-    if len(named) + more > 1:
+    """The address stands here, because every release shows the title. After an outage one can have two scans in a notice."""
+    sources = len({scan["ip"] for scan in named}) + more
+    if sources > 1:
         own, inside = any(scan["protected"] for scan in named), any("inside" in scan["signs"] for scan in named)
-        return f"{len(named) + more} 个来源扫描了服务器" + ("，其中有管理白名单里的地址" if own else "，其中有内部网络的地址" if inside else "")
-    scan, = named
-    who = ("管理白名单里的 " if scan["protected"] else "内部网络里的 " if "inside" in scan["signs"] else "") + scan["ip"]
-    return f"{who} 扫描了 {'、'.join(scan['servers'])}" + ("（方式像 nmap）" if {"nmap", "os"} & set(scan["signs"]) else "")
+        return f"{sources} 个来源扫描了服务器" + ("，其中有管理白名单里的地址" if own else "，其中有内部网络的地址" if inside
+                                                   else "，地址都在公开普查公布的范围里" if not more and all(scan["survey"] for scan in named) else "")
+    scan, signs = named[0], {sign for scan in named for sign in scan["signs"]}
+    who = ("管理白名单里的 " if scan["protected"] else "内部网络里的 " if "inside" in signs else "") + scan["ip"]
+    how = ["方式像 nmap"] * bool({"nmap", "os"} & signs) + [f"{scan['survey']} 公布的扫描地址"] * bool(scan["survey"])
+    return f"{who} 扫描了 {'、'.join(dict.fromkeys(server for scan in named for server in scan['servers']))}" + (f"（{'，'.join(how)}）" if how else "")
 
 
 def _names(db, low=FIRST, high=BEHIND):
@@ -369,19 +414,25 @@ def pending(db):
     return state is None or newest > state["cursor"]
 
 
-def listing(db, *, page=1, limit=50, source_id=None, address=None):
+def listing(db, *, page=1, limit=50, source_id=None, address=None, surveys=True, protected=lambda address: False):
+    """Without ``surveys`` those that are like a known survey are only counted, but never an own device."""
     if type(page) is not int or not 1 <= page <= 1_000_000 or type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("invalid_network_scan_page")
+    # Several short reads, because a long one holds up deliveries. So the worker can remove an old record in between.
     # The latest beginning first: scans that go on for days would hide a short one from today.
     names = _names(db) if address is None else _names(db, f"{FIRST}{address}|", f"{FIRST}{address}" + "}")
     if source_id is not None:
-        names = [name for name in names if source_id in meta(db, name)["servers"]]
+        names = [name for name in names if source_id in (meta(db, name) or {"servers": ()})["servers"]]
+    publish = {ip for ip in {name.split("|")[1] for name in names} if surveyor(ip) and not protected(ip)}
+    known = {name: who for name in names if name.split("|")[1] in publish and (scan := meta(db, name)) and (who := _survey(scan))}
+    if not surveys:
+        names = [name for name in names if name not in known]
     pages = max(1, (len(names) + limit - 1) // limit)
     page = min(page, pages)
-    items = [{**scan, "servers": {source: {**{key: value for key, value in server.items() if key not in ("rule", "beyond")}, "asked": asked(server)}
-                                  for source, server in scan["servers"].items()}} for scan in (meta(db, name) for name in names[(page - 1) * limit:page * limit])]
-    return {"items": items, "page": page, "total_pages": pages, "total": len(names),
-            "pending": pending(db)}
+    items = [{**scan, "survey": surveyor(scan["ip"]), "earlier": _earlier(db, name), "servers": {source: {**{key: value for key, value in server.items() if key not in ("rule", "beyond")}, "asked": asked(server)}
+                                  for source, server in scan["servers"].items()}} for name in names[(page - 1) * limit:page * limit] for scan in [meta(db, name)] if scan]
+    return {"items": items, "page": page, "total_pages": pages, "total": len(names), "surveys": len(known),
+            "surveyors": sorted(set(known.values())), "pending": pending(db)}
 
 
 def oldest_waiting(store):
