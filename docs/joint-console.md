@@ -90,9 +90,9 @@ For the book the automatic update asks these questions about every network case 
 So a new registration of a server counts without a change of the joint scope. A case
 keeps its scope for ever: no later registration changes its number or makes one of its
 versions unreadable. A network record that cannot be judged is left out as
-`damaged_record` and does not stop the others. What is left out is counted anew in every
-look. It is not lost: the network database keeps its cases, and they come in as soon as
-the rule allows it.
+`damaged_record` and does not stop the others. Every look brings the numbers of what is
+left out up to date. Nothing of it is lost: the network database keeps its cases, and they
+come in as soon as the rule allows it.
 
 ## What the page shows
 
@@ -164,8 +164,8 @@ endpoint.
 
 This section concerns the earlier store. The book needs none of these commands: put its
 file back as described under [recovery](offline-recovery.md#the-book-of-the-joint-cases).
-Its next look compares everything with the sources, so there is no separate
-revalidation.
+Its next look finds everything that has changed in the sources since then, so there is no
+separate revalidation.
 
 Schema v1 stores from the persistence-only increment require an explicit offline
 upgrade. Stop all writers to the selected derived file first. The upgrade writes
