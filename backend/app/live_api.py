@@ -230,6 +230,9 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
         from .telemetry.source_totals import FillWorker
         totals_worker = FillWorker(live_store)
         totals_worker.start()
+        from .telemetry.receipt_trim import TrimWorker
+        receipts_worker = TrimWorker(live_store)
+        receipts_worker.start()
         from .telemetry.notifications import NotificationWorker
 
         def own_address(address):
@@ -296,6 +299,7 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
                 await run_in_threadpool(application.state.ai.close)
             if notification_worker:
                 await run_in_threadpool(notification_worker.close)
+            await run_in_threadpool(receipts_worker.close)
             await run_in_threadpool(totals_worker.close)
             if control is None:
                 await run_in_threadpool(application.state.control.close)

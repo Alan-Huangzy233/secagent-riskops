@@ -28,6 +28,39 @@ on new batches arriving, so this is not a hard deletion-time guarantee. The
 explicit `TelemetryStore.cleanup()` maintenance operation still performs a full
 pass and should not be run in a request handler.
 
+The receipts of events and batches leave later, in steps of their own. A receipt
+recognizes what is sent a second time, and that happens only soon after the first
+time: a collector goes on where it stopped, repeats its newest batch, and after a
+lost journal position it reads back ten minutes. So a receipt leaves one day after
+its event has expired, with three exceptions:
+
+- Of every server stay the receipts of the last day before its latest event, and its
+  batches of the last day before its last contact, however long ago that was. So a
+  copy that is put back after months, with a collector state that is some hours
+  older, still recognizes what comes again.
+- The receipt of an event that is evidence of an incident stays with the evidence.
+- The newest receipt stays: pages of the log view are bound to its row number.
+
+`receipt_trim` begins ten minutes after a start. One step looks at 5,000 receipts of
+events and 500 of batches without a lock, deletes what it has decided in short
+transactions, and pauses at least ten times as long as that took. It waits while a long reader, such
+as the nightly copy, keeps SQLite from starting its write-ahead log anew. The first
+pass over an older database takes hours. The file does not become smaller: its free
+pages take the next events, and
+[sparse copies](backup-serialization.md#small-verified-daily-copies) leave them out;
+a plain copy stays as large as the file. `freelist_count` in the `manifest.json` of
+a recovery package shows how many pages are free by now. A failure is logged as
+`telemetry_receipts error=…` and tried again after ten minutes.
+
+An event comes again after its receipt has left if a collector state older than that
+is put back without its database. It is stored and counted like a new one, can bring
+the notice about a first login or a scan of the login service once more, and leaves
+with the next daily expiry; evidence is never counted twice. Do not put such a state back: without one the
+collector reads back ten minutes. An older release works with the trimmed tables.
+Do not run `VACUUM` on this database, it may number the rows anew. The worker writes
+the write-ahead log back while others write, so SQLite needs the fix of its WAL-reset
+race (Ubuntu 24.04: package 3.45.1-1ubuntu2.13 or later).
+
 Incident merging finds the other incident's source/event keys through the
 existing evidence index, then updates the matching raw rows by their composite
 primary key before reparenting evidence. Expired raw rows need no update, and
