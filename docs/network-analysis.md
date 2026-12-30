@@ -125,8 +125,8 @@ Source-health notices describe the latest sampled condition; they do not
 promise one notification for every intermediate report. Historical reports and
 missing evidence remain in network status/batch history. Setting
 `notifications_enabled: false` stops this bridge but leaves configured network
-analysis running. External push, network daily briefings, automatic AI and
-remediation are outside this increment.
+analysis running. One notice a day sums up the scans, see [scan detection](scan-detection.md). External
+push, automatic AI and remediation are outside this increment.
 
 ## Reproduce the synthetic path
 

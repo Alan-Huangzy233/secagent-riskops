@@ -1,4 +1,6 @@
 """Bounded network analysis and crash-safe delivery to the local console."""
+from collections import Counter
+from datetime import datetime, timezone
 import json
 import logging
 import threading
@@ -9,6 +11,7 @@ from . import capacity, network_incidents, network_scans, network_trim, notifica
 logger = logging.getLogger(__name__)
 CAPACITY_STEPS = (70, 80, 90, 95, 100)  # Percent.
 CAPACITY_END = 65  # An open problem ends below this: usage may settle around the first step.
+REPORT_AFTER = 900  # Seconds after midnight (UTC). The last steps of the day before are done by then.
 SCAN_SECONDS = 1.0  # Steps of the scan detection in a row. The first start has the lines of weeks to look at.
 
 
@@ -131,13 +134,57 @@ def capacity_health(store, console, now):
     return status
 
 
+def _reported(db, topic, today):
+    """Whether the day before has its report. One from before its end, by a clock that was ahead, does not count."""
+    made = db.execute("SELECT updated_at FROM notification_outbox WHERE topic=?", (topic,)).fetchone()
+    return made is not None and made[0] >= today
+
+
+def _troubled(db, start, end, sources, now):
+    """Who could not see everything on that day: this hub, if it has stood still, and the servers whose collection had a notice."""
+    found = {}
+    for topic, payload, at in db.execute("SELECT topic,payload_json,delivered_at FROM notification_inbox WHERE topic>='network-source:' "
+                                         "AND topic<'network-source;' AND delivered_at<? ORDER BY id", (end,)):
+        found[topic] = bool(json.loads(payload).get("conditions")) or at >= start     # The end of a problem says that there was one.
+    hub = notifications._looking_since(db, now) > start
+    return ["中控"] * hub + [source for source in sources if found.get("network-source:" + source)]
+
+
+def daily_report(store, console, now, *, protected=lambda address: False, sources=()):
+    """One notice about the scans that were found yesterday, because nobody adds up all the notices. It waits until the lines
+    that have come in by then have been looked at. Days that this hub has missed are only in the list."""
+    today = now // 86400 * 86400
+    date = datetime.fromtimestamp(today - 86400, timezone.utc).date().isoformat()
+    topic = "briefing:scans:" + date
+    with console._connection(write=True) as db:     # What a clock that was ahead has reported is reported again when its day is over.
+        db.execute("UPDATE notification_outbox SET updated_at=0 WHERE topic>='briefing:scans:' AND topic<'briefing:scans;' AND updated_at>?", (now + 60,))
+        if now - today < REPORT_AFTER or _reported(db, topic, today):
+            return False
+    waiting = network_scans.oldest_waiting(store)
+    if waiting is not None and waiting < today + REPORT_AFTER:
+        return False
+    with store.connection() as db:
+        found, before = (network_scans.day(db, today - back * 86400, protected=protected) for back in (1, 2))
+    with console._connection(write=True) as db:
+        if _reported(db, topic, today):     # Another worker was faster.
+            return False
+        logins = Counter(json.loads(row[0]).get("news") for row in db.execute(
+            "SELECT payload_json FROM notification_inbox WHERE kind='access' AND delivered_at>=? AND delivered_at<?", (today - 86400, today)))
+        # Every release shows the title, so it holds the number.
+        notifications.enqueue(db, topic, "briefing", {
+            "title": f"{date} 扫描日报（UTC）：{found['scans']} 次", "report_type": "scan_daily", "date": date, "generated_at": now, **found,
+            "before": before["scans"], "logins": logins["login"], "access": sum(logins.values()),
+            "troubled": _troubled(db, today - 86400, today, sources, now)}, now, cooldown=0)
+    return True
+
+
 class NetworkWorker:
     def __init__(self, store, console, *, sources=(), heartbeat_timeout=180,
                  notify=True, interval=5, failures=None, protected=lambda address: False):
         self.store, self.console, self.failures, self.protected = store, console, failures, protected
         self.sources, self.heartbeat_timeout = sources, heartbeat_timeout
         self.notify, self.interval = notify, interval
-        self.last_sample = self.last_trim = None
+        self.last_sample = self.last_trim = self.last_report = None
         self.logged = {}
         self.stop = threading.Event()
         self.lock = threading.Lock()
@@ -204,6 +251,9 @@ class NetworkWorker:
                 try:
                     publish(self.store, self.console, moment)
                     source_health(self.store, self.console, self.sources, self.heartbeat_timeout, moment, self.failures)
+                    if self.last_report is None or not 0 <= moment - self.last_report < 600:
+                        self.last_report = moment
+                        daily_report(self.store, self.console, moment, protected=self.protected, sources=[source.id for source in self.sources])
                 except Exception as error:   # Detection itself is done.
                     self._log("notices", error)
                     capacity_error = capacity_error or "网络通知暂时失败，将自动重试"

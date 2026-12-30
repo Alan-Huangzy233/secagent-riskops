@@ -32,7 +32,7 @@ def test_network_has_independent_accessible_table_dialog_and_no_unsafe_claims():
     assert 'hidden' in html.elements['network-pane-evidence'][1]
     assert '没有事件也不代表安全或完整覆盖' in DASHBOARD_HTML
     assert '拒绝相关日志标签不证明最终防火墙处置结果' in DASHBOARD_HTML
-    assert '暂不纳入每日简报' in DASHBOARD_HTML
+    assert '扫描日报会写出当天采集出过问题的服务器' in DASHBOARD_HTML
 
 
 def test_network_pages_and_filters_are_independent_and_read_only():

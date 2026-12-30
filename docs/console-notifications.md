@@ -122,9 +122,13 @@ The rules are in [scan detection](scan-detection.md).
 
 An earlier release shows a waiting notice about scans as one about a network case. Delivered
 ones stay in the inbox, but only their titles say something there: address and server, or how
-many there were.
+many there were. Of the daily report about scans it shows the title with their number, and
+`undefined` in place of the others.
 
 ## Daily briefings
+
+This is the report about SSH. [HTTP](#http-daily-briefings) has one of its own, and so have the scans: see
+[scan detection](scan-detection.md).
 
 A report covers one completed UTC calendar day. It counts retained log records
 by event time, new canonical incidents by creation time, their scores at report
