@@ -60,9 +60,9 @@ invalidation signals; shared caching is later work.
 
 ## Refresh and navigation semantics
 
-- The visible page polls the prepared endpoint every 15 seconds. Hidden pages
-  pause polling. Default incident rows update when no request/action, selected
-  response target or open detail dialog needs to be preserved.
+- The visible page polls the prepared endpoint every 15 seconds. Hidden pages only ask
+  for the number of unread notices, once a minute. Default incident rows update when no
+  request/action, selected response target or open detail dialog needs to be preserved.
 - Nondefault sources, incident filters and deeper pages use the original APIs.
   Only the selected view loads; opening the console does not eagerly query
   notification, collection and response-history views.

@@ -32,7 +32,7 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
    if(path==='/')return route.fulfill({contentType:'text/html',body:input.html});
    let data;
    if(path==='/api/console/bootstrap')data={state:'disabled'};
-   else if(path==='/api/summary')data={sources:[],totals:{events:0,ssh_failures:0,ssh_successes:0,incidents:0}};
+   else if(path==='/api/summary')data={sources:[],totals:{events:0,ssh_failures:0,ssh_successes:0,incidents:0}};else if(path==='/api/notifications/unread')data={others:0,scans:0};
    else if(path==='/api/network/status')data=disabled?{enabled:false}:networkFixture;
    else if(path==='/api/network/scans')data={enabled:true,pending:false,items:[],sight:[],page:1,total_pages:1,total:0};
    else if(path==='/api/network/incidents')data={items:[networkRecord],page:Number(url.searchParams.get('page')),total_pages:1,total:1};

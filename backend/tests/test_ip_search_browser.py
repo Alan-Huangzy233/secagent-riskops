@@ -40,6 +40,7 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
    if(path==='/favicon.ico')return route.fulfill({status:204,body:''});
    if(path==='/api/console/bootstrap')return jsonReply(route,{state:'ready',generation,generated_at:new Date().toISOString(),age_seconds:0,max_age_seconds:60,stale:false,data:{summary,events:{...envelope([],1),snapshot:'r1:999'},incidents:envelope([incident('192.0.2.200',1)])}});
    if(path==='/api/summary')return jsonReply(route,summary);
+   if(path==='/api/notifications/unread')return jsonReply(route,{others:0,scans:0});
    if(path==='/api/controls')return jsonReply(route,{enabled:false,sources:[],blocks:[],source_checks:[],jobs:[]});
    if(path==='/api/incidents'||path==='/api/events'){
     const q=url.searchParams,ip=q.get('ip')||'192.0.2.200',page=Number(q.get('page')||1);

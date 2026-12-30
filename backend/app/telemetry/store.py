@@ -475,15 +475,31 @@ class TelemetryStore:
             return {**notifications.tick(db, sources, heartbeat_timeout, moment, health=health, **kwargs),
                     "briefing_pending": pending}
 
+    @staticmethod
+    def _notification_kind(kind):
+        if kind not in (None, "incident", "http_incident", "network_incident", "network_scan", "access", "network_collection",
+                        "collection", "health", "briefing", "not_scans"):
+            raise ValueError("invalid notification kind")
+
     def list_notifications(self, *, page=1, limit=20, unread=False, kind=None):
         if isinstance(page, bool) or not isinstance(page, int) or page < 1:
             raise ValueError("page must be a positive integer")
         self._page(limit, 0)
-        if kind not in (None, "incident", "http_incident", "network_incident", "network_scan", "access", "network_collection",
-                        "collection", "health", "briefing", "not_scans"):
-            raise ValueError("invalid notification kind")
+        self._notification_kind(kind)
         with self._connection() as db:
-            return notifications.snapshot(db, page=page, limit=limit, unread=unread, kind=kind)
+            return {**notifications.snapshot(db, page=page, limit=limit, unread=unread, kind=kind),
+                    "late": notifications.is_late(db, _now().timestamp())}
+
+    def unread_notifications(self):
+        with self._connection() as db:
+            return {**notifications.unread_counts(db), "late": notifications.is_late(db, _now().timestamp())}
+
+    def read_all_notifications(self, upto, kind=None):
+        if isinstance(upto, bool) or not isinstance(upto, int) or upto < 1:
+            raise ValueError("expected a positive notification ID")
+        self._notification_kind(kind)
+        with self._connection(write=True) as db:
+            return {"changed": notifications.read_all(db, upto, kind, _now().timestamp())}
 
     def read_notifications(self, ids):
         if not isinstance(ids, list) or not 1 <= len(ids) <= 100 or any(

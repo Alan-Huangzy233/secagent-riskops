@@ -195,7 +195,9 @@ async function loadWorkspaceView(force=false){
 async function readBootstrap(){
  if(bootstrapPromise)return bootstrapPromise;
  bootstrapPromise=(async()=>{
-  const packet=await get('/api/console/bootstrap');
+  // A question without an answer must end, or nothing would ask again.
+  const limit=new AbortController(),late=setTimeout(()=>limit.abort(new Error('中控没有回答。')),55000);
+  let packet;try{packet=await get('/api/console/bootstrap',limit.signal);}finally{clearTimeout(late);}
   if(packet.state==='disabled'){bootstrapPacket=null;text('console-sync','按需读取当前视图');$('console-sync-line').dataset.stale='false';return packet;}
   if(packet.state!=='ready'||!packet.data){text('console-sync','服务器正在准备数据，完成后自动显示…');$('console-sync-line').dataset.stale='true';return packet;}
   if(!packet.data.summary||!packet.data.events||!packet.data.incidents)throw new Error('预载数据暂不可用，请重试。');
@@ -354,10 +356,10 @@ def arrange(html):
     detail = detail.replace('<div id="evidence-view"', '</div><div id="detail-pane-evidence" class="detail-pane" role="tabpanel" aria-labelledby="detail-tab-evidence" hidden><div id="evidence-view"', 1)
     detail = detail.removesuffix('</section>') + '</div></section>'
     nav = '<nav id="workspace-nav" class="workspace-nav" role="tablist" aria-label="控制台视图" aria-orientation="vertical"><div class="workspace-brand">RiskOps<small>安全运营控制台</small></div>'
-    panels = []
+    panels, badge = [], '<span id="notification-badge" class="nav-badge" role="img" hidden></span>'
     for key, label, section_id in VIEWS:
         active = key == 'incidents'
-        nav += f'<button id="workspace-tab-{key}" type="button" role="tab" aria-controls="workspace-{key}" aria-selected="{str(active).lower()}" tabindex="{0 if active else -1}">{_nav_icon(key)}{label}</button>'
+        nav += f'<button id="workspace-tab-{key}" type="button" role="tab" aria-controls="workspace-{key}" aria-selected="{str(active).lower()}" tabindex="{0 if active else -1}">{_nav_icon(key)}{label}{badge if key == "notifications" else ""}</button>'
         section = mapped[section_id]
         if key in ('incidents','events','network','http'):
             entry = (f'<a class="soc-pivot" id="soc-from-{key}" href="/investigate" '

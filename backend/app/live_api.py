@@ -124,9 +124,19 @@ class TriageRequest(BaseModel):
     note: str | None = Field(default=None, max_length=300)
 
 
+NoticeKind = Literal["incident", "http_incident", "network_incident", "network_scan", "access", "network_collection",
+                     "collection", "health", "briefing", "not_scans"]
+
+
 class ReadNotificationsRequest(BaseModel):
     model_config = {"extra": "forbid"}
     ids: list[Annotated[StrictInt, Field(ge=1)]] = Field(min_length=1, max_length=100)
+
+
+class ReadAllNotificationsRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    upto: Annotated[StrictInt, Field(ge=1, le=2**63 - 1)]
+    kind: NoticeKind | None = None
 
 
 class AnalysisRequest(BaseModel):
@@ -556,12 +566,25 @@ def create_app(config: LiveConfig | None = None, store: Any | None = None,
 
     @application.get("/api/notifications", dependencies=[Depends(operator)])
     def notification_inbox(request: Request, page: int = Query(1, ge=1, le=1_000_000_000),
-                           limit: int = Query(20, ge=1, le=100), unread: bool = False,
-                           kind: Literal["incident", "http_incident", "network_incident", "network_scan", "access", "network_collection",
-                                         "collection", "health", "briefing", "not_scans"] | None = None):
+                           limit: int = Query(20, ge=1, le=100), unread: bool = False, kind: NoticeKind | None = None):
         result = request.app.state.store.list_notifications(page=page, limit=limit, unread=unread, kind=kind)
-        return {**result, "enabled": request.app.state.config.notifications_enabled,
+        enabled = request.app.state.config.notifications_enabled
+        return {**result, "enabled": enabled, "late": enabled and result["late"],
                 "backup_monitor_configured": bool(request.app.state.config.notification_backup_directories)}
+
+    @application.get("/api/notifications/unread", dependencies=[Depends(operator)])
+    def unread_notifications(request: Request):
+        """Two numbers for the tab in the background, which asks every minute, and whether the job behind them stands still."""
+        result = request.app.state.store.unread_notifications()
+        return {**result, "late": request.app.state.config.notifications_enabled and result["late"]}
+
+    @application.post("/api/notifications/read-all", dependencies=[Depends(operator_write)])
+    async def read_all_notifications(request: Request):
+        try:
+            body = ReadAllNotificationsRequest.model_validate_json(await request.body())
+        except ValidationError:
+            raise HTTPException(422, "需要列表里最新一条通知的 ID 和有效的类型") from None
+        return await run_in_threadpool(request.app.state.store.read_all_notifications, body.upto, body.kind)
 
     @application.post("/api/notifications/read", dependencies=[Depends(operator_write)])
     async def read_notifications(request: Request):

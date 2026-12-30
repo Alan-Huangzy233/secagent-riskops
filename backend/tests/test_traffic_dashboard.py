@@ -256,6 +256,7 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
     if(url.origin!=='http://test.invalid'||req.method()!=='GET'){blocked.push(req.url());return route.abort();}
     if(url.pathname==='/')return route.fulfill({contentType:'text/html',headers:{'Content-Security-Policy':csp},body:html});
     if(url.pathname==='/api/console/bootstrap')return route.fulfill({json:{state:'warming'}});
+    if(url.pathname==='/api/notifications/unread')return route.fulfill({json:{others:0,scans:0}});
     if(url.pathname!=='/api/traffic-map'){blocked.push(url.pathname);return route.abort();}
     calls.push(url.searchParams);
     if(calls.length===1)return route.fulfill({json:data});

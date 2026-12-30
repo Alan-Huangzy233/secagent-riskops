@@ -54,8 +54,15 @@ function updateRefreshButton(){const busy=isBusy();$('refresh').disabled=busy;te
 function clearDetails(){aiClear();++detailRequestId;if(detailController)detailController.abort();detailIncident=null;$('detail-fields').replaceChildren();$('evidence-view').hidden=true;text('detail-title','记录详情');text('detail','选择上方记录查看详情。');}
 function cell(row,value){const td=document.createElement('td');td.textContent=String(value??'—');row.append(td);return td;}
 function empty(tbody,span,message){const tr=document.createElement('tr');const td=cell(tr,message);td.colSpan=span;tbody.append(tr);}
+// A question without an answer must end, or its button stays grey and nothing asks again. Half an answer counts as none.
+function withEnd(signal,message='中控没有回答。'){
+ const limit=typeof AbortSignal==='function'&&AbortSignal.any?AbortSignal.timeout(120000):null;
+ return {signal:limit?AbortSignal.any([limit,...(signal?[signal]:[])]):signal,reason:error=>signal?.aborted?signal.reason:limit?.aborted?new Error(message):error};
+}
 async function get(path,signal){
- const response=await fetch(path,{credentials:'same-origin',cache:'no-store',signal});
+ const end=withEnd(signal);
+ try{
+ const response=await fetch(path,{credentials:'same-origin',cache:'no-store',signal:end.signal});
  if(!response.ok){
   let message=response.status===401?'登录已失效，请刷新页面重新登录。':`读取失败（${response.status}）。请检查中控服务。`;
   if([422,503].includes(response.status)&&(path.startsWith('/api/events?')||path.startsWith('/api/incidents?')||path.startsWith('/api/network/scans?'))){
@@ -65,7 +72,8 @@ async function get(path,signal){
   }
   throw new Error(message);
  }
- return response.json();
+ return await response.json();
+ }catch(error){throw end.reason(error);}
 }
 function details(record,title){clearDetails();text('detail-title',title);text('detail',JSON.stringify(record,null,2));renderRecordOverview(record);openRecordDrawer();}
 function filterKey(){return JSON.stringify({filters:eventFilters,snapshot:eventSnapshot});}
@@ -175,16 +183,19 @@ function renderBlocks(blocks){
  text('control-source-checks',checks.length?checks.map(check=>`${check.source_id} · ${when(check.checked_at*1000)} · ${check.error?'无法核实：'+check.error:'已核实'}`).join('\\n'):'尚未收到来源核实结果。');
 }
 async function loadControls(){
- const readId=++controlReadId;try{const data=await get('/api/controls');if(readId!==controlReadId)return;controlsData=data;renderControlSources(Array.isArray(data.sources)?data.sources:[]);renderBlocks(Array.isArray(data.blocks)?data.blocks:[]);text('control-availability',data.enabled?'手动控制已启用。先选择目标、范围和时长，再预览确认。':'此中控尚未配置受限执行通道，仍可查看告警；封禁暂不可用。');controlState();renderJobHistory(Array.isArray(data.jobs)?data.jobs:[]);}
+ const readId=++controlReadId;try{const data=await get('/api/controls');if(readId!==controlReadId){controlsData??=data;return;}controlsData=data;renderControlSources(Array.isArray(data.sources)?data.sources:[]);renderBlocks(Array.isArray(data.blocks)?data.blocks:[]);text('control-availability',data.enabled?'手动控制已启用。先选择目标、范围和时长，再预览确认。':'此中控尚未配置受限执行通道，仍可查看告警；封禁暂不可用。');controlState();renderJobHistory(Array.isArray(data.jobs)?data.jobs:[]);}
  catch(error){if(readId!==controlReadId)return;text('control-availability',error.message+' 下方仅保留上次读取的状态，当前情况待核实。');controlsData=null;controlState();}
 }
-async function csrfPost(path,payload){
+// 403 comes before anything is done. After a new start of the program it only needs the new check.
+async function csrfPost(path,payload,again=true){
  if(!controlsData?.csrf_token)await loadControls();
  if(!controlsData?.csrf_token)throw new Error('操作校验尚未准备好，请点击“刷新封禁状态与操作记录”后重试。');
- const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-RiskOps-CSRF':controlsData.csrf_token},credentials:'same-origin',cache:'no-store',body:JSON.stringify(payload)});const data=await response.json().catch(()=>null);
+ const end=withEnd(null,'中控没有回答，不知道是否已经执行。');
+ const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-RiskOps-CSRF':controlsData.csrf_token},credentials:'same-origin',cache:'no-store',body:JSON.stringify(payload),signal:end.signal}).catch(error=>{throw end.reason(error);});const data=await response.json().catch(()=>null);
+ if(response.status===403){controlsData=null;controlState();if(again)return csrfPost(path,payload,false);}
  if(!response.ok){const errors={401:'登录已失效，请重新登录。',403:'操作校验失效，请刷新封禁状态后重新预览。',409:'计划已过期或状态冲突，请重新预览。',422:'目标、范围或时长不符合控制策略。',503:'受限执行通道尚不可用。'};const detail=typeof data?.detail==='string'?data.detail:null;throw new Error(detail||errors[response.status]||`操作失败（${response.status}）。`);}if(!data||typeof data!=='object')throw new Error('操作接口返回异常。');return data;
 }
-async function controlPost(path,payload){if(!controlsData?.enabled)throw new Error('执行通道尚未准备好，请刷新封禁状态。');return csrfPost(path,payload);}
+async function controlPost(path,payload){if(!controlsData?.enabled)throw new Error('执行通道尚未准备好，请刷新封禁状态。');return csrfPost(path,payload,false);}
 function renderTriageCounts(counts,scope='all'){
  if(!counts||typeof counts!=='object')return;const n=key=>Number.isInteger(counts[key])?counts[key]:0;
  if(scope!=='list'){text('incident-total',n('pending'));text('incident-triage-summary',`已知晓 ${n('acknowledged')} · 已处理 ${n('resolved')} · 合计 ${n('total')}`);}
@@ -371,7 +382,30 @@ function scheduleAutoRefresh(){
  autoRefreshTimer=setTimeout(()=>{autoRefreshTimer=null;if(document.hidden||workspaceView==='traffic'||workspaceView==='ai-settings'||isBusy()){scheduleAutoRefresh();return;}refresh({manual:true});},minutes*60000);
 }
 
-let notificationPage=1,notificationPages=1,notificationRequest=0,notificationItems=[];
+let notificationPage=1,notificationPages=1,notificationRequest=0,notificationItems=[],notificationNewest=0,notificationShown='';
+// What is unread stands beside the view and in front of the title, so a tab in the background says it, too. Scans have a
+// number of their own. If nothing can be asked for five minutes, or if the job that makes the notices stands still, a
+// question mark says so: an old number would look like peace.
+const pageTitle=document.title||'';
+let unreadTimer=null,unreadAt=Date.now(),unreadLimit=null;
+function showUnread(mark,description,scansOnly=false){
+ const badge=$('notification-badge'),comes=badge.hidden&&Boolean(mark);badge.hidden=!mark;badge.textContent=mark;badge.title=description;badge.setAttribute('aria-label',description);badge.dataset.scans=String(scansOnly);if(comes)revealWorkspaceTab();
+ document.title=(mark?`(${scansOnly?'扫描 ':''}${mark}) `:'')+pageTitle;
+}
+function renderUnread({others,scans,late}){
+ if(!Number.isInteger(others)||!Number.isInteger(scans))return;
+ const short=count=>count>99?'99+':String(count);unreadAt=Date.now();
+ const parts=[...(others?[`${others} 条未读通知`]:[]),...(scans?[`${scans} 条未读的扫描通知`]:[])];
+ if(late)showUnread('?',[...parts,'通知任务超过 10 分钟没有运行，新情况可能还没有变成通知，请检查服务'].join('，'));
+ else showUnread(others||scans?short(others||scans):'',parts.join('，'),!others);
+}
+async function pollUnread(){
+ if(unreadTimer!==null)clearTimeout(unreadTimer);
+ unreadLimit?.abort();const limit=unreadLimit=new AbortController(),late=setTimeout(()=>limit.abort(),55000);
+ try{renderUnread(await get('/api/notifications/unread',limit.signal));}
+ catch{if(Date.now()-unreadAt>300000)showUnread('?','超过 5 分钟没有取到未读通知数，请检查网络或重新登录');}
+ finally{clearTimeout(late);clearTimeout(unreadTimer);unreadTimer=setTimeout(pollUnread,60000);}
+}
 const notificationLabels={incident:'SSH 安全事件',http_incident:'HTTP 事件',network_incident:'网络事件',network_scan:'扫描',access:'访问提醒',network_collection:'网络采集',collection:'采集',health:'运行状态',briefing:'每日简报'};
 const collectionConditions={never_seen:'尚未收到采集数据',offline:'采集心跳超时',source_error:'来源读取失败',catching_up:'积压持续未追平',no_recent_records:'超过 6 小时没有新的登录日志（请核对服务器的日志服务和时钟）'};
 function sinceText(p){return p.since?` · ${p.active===false?'异常始于':'持续自'} ${when(p.since*1000)}`:'';}
@@ -437,7 +471,10 @@ function renderNotifications(data){
  $('notification-prev').disabled=data.page<=1;$('notification-next').disabled=data.page>=data.total_pages;
  $('notification-read-page').disabled=!data.items.some(x=>!x.read_at);
  const health=data.health||[],problems=health.filter(x=>x.since);
- text('notification-summary',`未读 ${data.unread} · 待展示 ${data.pending} · 重试中 ${data.retrying} · 运行异常 ${problems.length}`);
+ text('notification-summary',`未读 ${data.unread}${data.unread_scans?`（其中扫描 ${data.unread_scans}）`:''} · 待展示 ${data.pending} · 重试中 ${data.retrying} · 运行异常 ${problems.length}`);
+ notificationNewest=data.newest||0;notificationShown=$('notification-kind').value;const all=$('notification-read-all');all.disabled=!data.unread_of_kind||!notificationNewest;
+ all.textContent=`${$('notification-kind').value?'此类全部':'全部'}标为已读${data.unread_of_kind?`（${data.unread_of_kind}）`:''}`;
+ renderUnread({others:data.unread-data.unread_scans,scans:data.unread_scans,late:data.late});
  $('notification-problems').replaceChildren(...problems.map(x=>{const line=document.createElement('li');line.textContent=`${x.title} · ${healthText(x)}`;return line;}));
  const run=data.last_run?when(data.last_run*1000):'尚未运行';
  const stale=data.enabled&&(!data.last_run||Date.now()/1000-data.last_run>120);
@@ -450,6 +487,12 @@ async function loadNotifications(page=notificationPage){
  try{const data=await get('/api/notifications?'+query);if(request!==notificationRequest)return;renderNotifications(data);text('notification-status','');}
  catch(error){if(request===notificationRequest)text('notification-status',`${error.message} 已保留上次读取的通知。`);}
 }
+async function readAllNotifications(){
+ const button=$('notification-read-all'),kind=notificationShown;
+ if(button.disabled)return;button.disabled=true;
+ try{await csrfPost('/api/notifications/read-all',{upto:notificationNewest,kind:kind||null});await loadNotifications(1);}
+ catch(error){text('notification-status',`${error.message} 请刷新核对已读状态。`);button.disabled=false;}
+}
 async function readNotifications(ids,button){
  if(button.disabled)return;button.disabled=true;
  try{await csrfPost('/api/notifications/read',{ids});await loadNotifications();}
@@ -457,13 +500,15 @@ async function readNotifications(ids,button){
  finally{button.disabled=button===$('notification-read-page')?!notificationItems.some(x=>!x.read_at):false;}
 }
 
-async function refresh(event){return refreshWorkspace(event);}
+async function refresh(event){if(unreadTimer===null)unreadTimer=setTimeout(pollUnread,0);return refreshWorkspace(event);}
+document.addEventListener?.('visibilitychange',()=>{if(!document.hidden&&unreadTimer!==null)pollUnread();});
 $('refresh').addEventListener('click',refresh);
 $('notification-refresh').addEventListener('click',()=>loadNotifications());
 $('notification-prev').addEventListener('click',()=>loadNotifications(Math.max(1,notificationPage-1)));
 $('notification-next').addEventListener('click',()=>loadNotifications(Math.min(notificationPages,notificationPage+1)));
 $('notification-unread').addEventListener('change',()=>loadNotifications(1));
 $('notification-kind').addEventListener('change',()=>{try{sessionStorage.setItem('riskops-notification-kind',$('notification-kind').value);}catch{}return loadNotifications(1);});
+$('notification-read-all').addEventListener('click',readAllNotifications);
 $('notification-read-page').addEventListener('click',()=>readNotifications(notificationItems.filter(x=>!x.read_at).map(x=>x.id),$('notification-read-page')));
 
 $('collection-prev').addEventListener('click',()=>loadCollection(Math.max(1,collectionPage-1)));
@@ -518,7 +563,7 @@ DASHBOARD_HTML = """<!doctype html>
 <p><a id="abuseipdb-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" hidden>在 AbuseIPDB 查看完整报告 ↗</a></p><p><small>外部风险查询：仅在点击按钮或报告入口时向 AbuseIPDB 发送所选公网 IP，不发送 SSH 原始日志或账号。评分仅供核查，0 分不代表确认安全。</small></p>
 <div id="ip-result" hidden><dl class="ip-fields"><div><dt>IP 地址</dt><dd id="ip-address">—</dd></div><div><dt>地址类型</dt><dd id="ip-type">—</dd></div><div><dt>国家 / 地区</dt><dd id="ip-country">—</dd></div><div><dt>省份 / 城市</dt><dd id="ip-region">—</dd></div><div><dt>网络组织</dt><dd id="ip-network">—</dd></div><div><dt>ASN</dt><dd id="ip-asn">—</dd></div><div><dt>属地库版本</dt><dd id="ip-database-release">—</dd></div><div><dt>数据库更新时间</dt><dd id="ip-database-updated">—</dd></div></dl><p>数据库状态：<span id="ip-database-status" class="muted">—</span></p></div>
 <p><small>属地数据：<a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP Lite</a>（CC BY 4.0）。部分地址可能缺少城市或网络组织信息。</small></p></section>
-<section id="notification-section"><h2>通知与每日简报</h2><p>汇总全部来源的重点事件、采集异常与运行状态。每日简报按 UTC 自然日分别汇总 SSH 和已配置的 HTTP 数据；HTTP 事件单独通知。每次扫描通知一次，短时间内的多次扫描合成一条；登录只在一个地址第一次登录成功，或隔了 14 天又登录成功时通知，所以别人从您常用的设备或网络登录时不会有通知；采集问题也分别通知，暂不纳入每日简报。通知已读不会改变告警处置状态。</p><p id="notification-summary" role="status">正在读取通知…</p><ul id="notification-problems"></ul><p id="notification-worker" class="muted"></p><div class="actions"><label><input id="notification-unread" type="checkbox">仅看未读</label><label for="notification-kind">类型</label><select id="notification-kind"><option value="">全部</option><option value="not_scans">除扫描外</option><option value="incident">SSH 安全事件</option><option value="http_incident">HTTP 事件</option><option value="network_scan">扫描</option><option value="access">访问提醒</option><option value="network_incident">网络事件</option><option value="network_collection">网络采集</option><option value="collection">采集</option><option value="health">运行状态</option><option value="briefing">每日简报</option></select><button id="notification-refresh" type="button">刷新通知</button><button id="notification-read-page" type="button" disabled>本页标为已读</button></div><div class="table-wrap"><table><thead><tr><th>展示时间</th><th>类型</th><th>内容</th><th>阅读状态</th></tr></thead><tbody id="notification-rows"></tbody></table></div><div class="pager"><button id="notification-prev" type="button" disabled>上一页</button><span id="notification-page"></span><button id="notification-next" type="button" disabled>下一页</button></div><p id="notification-status" role="status"></p></section>
+<section id="notification-section"><h2>通知与每日简报</h2><p>汇总全部来源的重点事件、采集异常与运行状态。每日简报按 UTC 自然日分别汇总 SSH 和已配置的 HTTP 数据；HTTP 事件单独通知。每次扫描通知一次，短时间内的多次扫描合成一条；登录只在一个地址第一次登录成功，或隔了 14 天又登录成功时通知，所以别人从您常用的设备或网络登录时不会有通知；采集问题也分别通知，暂不纳入每日简报。通知已读不会改变告警处置状态。左侧菜单和浏览器标签页的标题会显示未读数：红色数字不含扫描；只剩扫描未读时数字为灰色，标题里注明“扫描”；问号表示数字不可靠：超过 5 分钟没有取到（请检查网络或重新登录），或者通知任务超过 10 分钟没有运行（请检查服务）。</p><p id="notification-summary" role="status">正在读取通知…</p><ul id="notification-problems"></ul><p id="notification-worker" class="muted"></p><div class="actions"><label><input id="notification-unread" type="checkbox">仅看未读</label><label for="notification-kind">类型</label><select id="notification-kind"><option value="">全部</option><option value="not_scans">除扫描外</option><option value="incident">SSH 安全事件</option><option value="http_incident">HTTP 事件</option><option value="network_scan">扫描</option><option value="access">访问提醒</option><option value="network_incident">网络事件</option><option value="network_collection">网络采集</option><option value="collection">采集</option><option value="health">运行状态</option><option value="briefing">每日简报</option></select><button id="notification-refresh" type="button">刷新通知</button><button id="notification-read-page" type="button" disabled>本页标为已读</button><button id="notification-read-all" type="button" disabled>全部标为已读</button></div><div class="table-wrap"><table><thead><tr><th>展示时间</th><th>类型</th><th>内容</th><th>阅读状态</th></tr></thead><tbody id="notification-rows"></tbody></table></div><div class="pager"><button id="notification-prev" type="button" disabled>上一页</button><span id="notification-page"></span><button id="notification-next" type="button" disabled>下一页</button></div><p id="notification-status" role="status"></p></section>
 <section id="incident-section" aria-busy="false"><h2>SSH 认证告警</h2><p>检测短时密集失败、慢速扫描、多账号尝试、跨服务器尝试及多次失败后成功。失败日志包括认证失败、无效账号和认证前断开，不等于独立连接或攻击次数。相同来源 IP 可能由不同使用者共享，命中规则需要人工核查，不会自动封禁。</p><p>告警保存在中控，刷新不会删除；来源一栏列出全部关联服务器与来源 ID。点击查看命中原因、账号和原始证据，或点击来源 IP 查询属地。</p><p>处置状态：待处理表示尚未处理；已知晓表示已有人知悉但未采取措施；已处理包括经核实的封禁、人工结案和经本地授权校验的 AI 结案。封禁在全部关联来源核实生效后会自动标为已处理；已处理的 IP 若再次出现新证据会自动回到待处理。每次变更都写入处置记录，可在详情中查看。</p><div class="actions"><label for="incident-triage">处置状态</label><select id="incident-triage"><option value="pending" selected>待处理</option><option value="acknowledged">已知晓</option><option value="resolved">已处理</option><option value="all">全部</option></select><span id="incident-triage-counts" class="muted"></span><label for="incident-focus">评分筛选</label><select id="incident-focus"><option value="all" selected>全部事件</option><option value="attention">优先核查 + 未评分</option><option value="low">低分事件</option><option value="unscored">尚未评分</option></select><label for="incident-sort">排序</label><select id="incident-sort"><option value="score" selected>分数从高到低（未评分在前）</option><option value="recent">最近发生</option></select><label for="triage-note">处置备注（可选）</label><input id="triage-note" type="text" maxlength="300" placeholder="写入处置记录，例如：已确认为内部扫描" autocomplete="off"><button id="incident-control-open" type="button">查看已选目标与封禁预览（0）</button></div><p>评分由日志证据计算，25 分起建议优先核查；P1 ≥ 60、P2 ≥ 40、P3 ≥ 25。默认显示全部待处理事件，低分会保留，只有授权证据完整并通过 AI 和本地复核才可自动结案。未评分事件优先显示；既往登录不自动减分。评分不代表攻击概率。</p><p id="incident-score-counts" class="muted" role="status"></p><p id="triage-status" class="list-status muted" role="status" aria-live="polite"></p><p><small id="incident-updated"></small></p><div class="table-wrap"><table><thead><tr><th>最近发生</th><th>关联服务器 / 来源</th><th>来源 IP</th><th>日志 / 账号统计</th><th>评分 / 命中规则</th><th>状态</th></tr></thead><tbody id="incidents"></tbody></table></div><div class="pager"><button id="incident-prev" type="button">上一页</button><span id="incident-page"></span><button id="incident-next" type="button">下一页</button><form id="incident-jump-form" class="page-jump" novalidate><label for="incident-jump">跳至</label><input id="incident-jump" type="number" min="1" step="1" value="1" aria-label="SSH 认证告警页码" aria-describedby="incident-status"><span>页</span><button id="incident-jump-button" type="submit">跳转</button></form></div><p id="incident-status" class="list-status muted" role="status" aria-live="polite"></p></section>
 <section id="event-section" aria-busy="false"><h2>已接收日志</h2><p>点击一行查看完整记录，点击来源 IP 查询属地。系统当前采集 SSH 相关日志；这里不代表服务器的全部网络流量。以下条件组合生效，仅筛选日志，不影响上方告警和概览。</p>
 <form id="search-form"><div class="search-fields"><label>来源 IP<input id="search-ip" type="text" maxlength="128" placeholder="完整 IPv4 / IPv6" autocomplete="off"></label><label>账号<input id="search-username" type="text" maxlength="256" placeholder="完整账号名" autocomplete="off"></label><label>事件类型<select id="search-event_type"><option value="">全部类型</option><option value="auth_failure">认证失败</option><option value="invalid_user">无效账号</option><option value="preauth_abort">认证前断开</option><option value="auth_success">认证成功</option><option value="probe">协议探测</option><option value="disconnect">断开连接</option><option value="session_open">会话打开</option><option value="session_close">会话关闭</option><option value="daemon">服务状态</option><option value="other">其他</option></select></label><label>开始时间（本地）<input id="search-start" type="datetime-local"></label><label>结束时间（本地）<input id="search-end" type="datetime-local"></label><label>消息关键字<input id="search-q" type="text" maxlength="256" placeholder="原始消息包含" autocomplete="off"></label></div><div class="actions"><button type="submit">查询日志</button><button id="search-clear" type="button">清空条件</button><button id="event-latest" type="button">获取最新日志</button></div></form><p><small id="event-updated"></small></p><div class="table-wrap"><table><thead><tr><th>日志时间</th><th>来源</th><th>类型</th><th>来源 IP</th><th>原始消息</th></tr></thead><tbody id="events"></tbody></table></div><div class="pager"><button id="event-prev" type="button">上一页</button><span id="event-page"></span><button id="event-next" type="button">下一页</button><form id="event-jump-form" class="page-jump" novalidate><label for="event-jump">跳至</label><input id="event-jump" type="number" min="1" step="1" value="1" aria-label="日志页码" aria-describedby="event-status"><span>页</span><button id="event-jump-button" type="submit">跳转</button></form></div><p id="event-status" class="list-status muted" role="status" aria-live="polite"></p></section>

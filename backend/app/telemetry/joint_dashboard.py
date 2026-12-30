@@ -46,9 +46,12 @@ function jointDate(value){return Number.isSafeInteger(value)?when(value/1000):'�
 function jointWindow(start,end,available=true){return available&&Number.isSafeInteger(start)&&Number.isSafeInteger(end)?`${jointDate(start)} — ${jointDate(end)}`:'时间关联不可用';}
 function jointFields(id,values){const node=$(id);node.replaceChildren();for(const [label,value] of values){const term=document.createElement('dt'),detail=document.createElement('dd');term.textContent=label;detail.textContent=String(value??'—');node.append(term,detail);}}
 async function jointGet(path,signal){
- const result=await fetch(path,{credentials:'same-origin',cache:'no-store',signal});
+ const end=withEnd(signal);
+ try{
+ const result=await fetch(path,{credentials:'same-origin',cache:'no-store',signal:end.signal});
  if(!result.ok){const messages={401:'登录已失效，请刷新页面重新登录。',404:'联合案件或指定版本不可用。',409:'此查询快照已失效，请点击“读取最新观察”重新查询。',422:'查询条件无效，请核对完整 IP、资产、状态及时间范围。',503:'联合案件暂不可用，请稍后重试；此前保存的证据不会因此被判为安全。'};throw jointPreviewError(messages[result.status]||'联合案件读取失败，请检查服务状态。');}
- return result.json();
+ return await result.json();
+ }catch(error){throw end.reason(error);}
 }
 function jointPageValid(data,page,totalKey='total'){return data&&Array.isArray(data.items)&&jointNumber(data[totalKey])&&Number.isSafeInteger(data.page)&&data.page>=1&&Number.isSafeInteger(data.total_pages)&&data.total_pages>=1&&data.page===Math.min(page,data.total_pages);}
 function jointItemValid(item){return item&&typeof item.case_id==='string'&&/^JOINT-[a-f0-9]{32}$/.test(item.case_id)&&Number.isSafeInteger(item.revision)&&item.revision>=1&&jointNumber(item.publish_generation)&&typeof item.asset_id==='string'&&typeof item.peer_ip==='string'&&Object.hasOwn(jointStates,item.association_state)&&jointNumber(item.network_count)&&jointNumber(item.ssh_count)&&jointNumber(item.saved_count)&&jointNumber(item.observed_count)&&item.saved_count<=item.observed_count&&typeof item.timeline_complete==='boolean'&&typeof item.temporal_available==='boolean'&&(!item.temporal_available||(Number.isSafeInteger(item.window_start_us)&&Number.isSafeInteger(item.window_end_us)&&item.window_start_us<=item.window_end_us));}

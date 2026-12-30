@@ -51,6 +51,7 @@ ONGOING_SECONDS = 6 * 3600  # An incident without a new line for so long does no
 RECORD_WAIT_SECONDS = 70 * 60  # The timer renews an old record two minutes after boot or on the next full hour.
 QUIET_SECONDS = 6 * 3600  # The log of a server on the Internet hardly ever pauses for so long by itself.
 CALM_SECONDS = 3600  # Silence says nothing until a server, and the hub that asks it, have worked for so long.
+LATE_SECONDS = 600
 PACKAGE_RESERVE_BYTES = int(1.2 * 1024 ** 3)
 SCAN_LIMIT = 200
 DELIVERY_LIMIT = 50
@@ -532,16 +533,32 @@ def tick(db, sources, heartbeat_timeout, now, *, health=(), deliver=deliver_cons
     return {"delivered": sent, "failed": failed}
 
 
-def snapshot(db, *, page=1, limit=20, unread=False, kind=None):
-    where, params = ["1=1"], []
-    if unread:
-        where.append("read_at IS NULL")
+def _of_kind(kind):
     if kind == "not_scans":     # On the Internet somebody scans all the time. The rest must stay easy to find.
-        where.append("kind!='network_scan'")
-    elif kind:
-        where.append("kind=?")
-        params.append(kind)
-    clause = " AND ".join(where)
+        return " AND kind!='network_scan'", []
+    return (" AND kind=?", [kind]) if kind else ("", [])
+
+
+def unread_counts(db):
+    """What nobody has read yet. Scans are counted on their own, for the same reason."""
+    counts = dict(db.execute("SELECT kind='network_scan',count(*) FROM notification_inbox WHERE read_at IS NULL GROUP BY 1").fetchall())
+    return {"others": counts.get(0, 0), "scans": counts.get(1, 0)}
+
+
+def is_late(db, now):
+    """The job that makes the notices has not finished a run for ten minutes. Then no number is no peace."""
+    return abs(now - (_get(db, "last_run") or 0)) > LATE_SECONDS
+
+
+def read_all(db, upto, kind, now):
+    """Mark everything of a kind as read, but nothing that came after the list was shown."""
+    clause, params = _of_kind(kind)
+    return db.execute("UPDATE notification_inbox SET read_at=? WHERE read_at IS NULL AND id<=?" + clause, (now, upto, *params)).rowcount
+
+
+def snapshot(db, *, page=1, limit=20, unread=False, kind=None):
+    of_kind, params = _of_kind(kind)
+    clause = ("read_at IS NULL" if unread else "1=1") + of_kind
     total = db.execute("SELECT count(*) FROM notification_inbox WHERE " + clause, params).fetchone()[0]
     pages = max(1, (total + limit - 1) // limit)
     page = min(page, pages)
@@ -549,8 +566,12 @@ def snapshot(db, *, page=1, limit=20, unread=False, kind=None):
                       (*params, limit, (page - 1) * limit)).fetchall()
     items = [{"id": row["id"], "kind": row["kind"], "payload": json.loads(row["payload_json"]),
               "delivered_at": row["delivered_at"], "read_at": row["read_at"]} for row in rows]
+    counts = unread_counts(db)
     return {"items": items, "total": total, "page": page, "total_pages": pages,
-            "unread": db.execute("SELECT count(*) FROM notification_inbox WHERE read_at IS NULL").fetchone()[0],
+            "unread": counts["others"] + counts["scans"], "unread_scans": counts["scans"],
+            "unread_of_kind": counts["others"] + counts["scans"] if not kind else counts["others"] if kind == "not_scans" else
+            db.execute("SELECT count(*) FROM notification_inbox WHERE read_at IS NULL" + of_kind, params).fetchone()[0],
+            "newest": db.execute("SELECT coalesce(max(id),0) FROM notification_inbox").fetchone()[0],
             "pending": db.execute("SELECT count(*) FROM notification_outbox WHERE state='pending'").fetchone()[0],
             "retrying": db.execute("SELECT count(*) FROM notification_outbox WHERE state='pending' AND attempts>0").fetchone()[0],
             "last_run": _get(db, "last_run"), "last_error": _get(db, "last_error"),

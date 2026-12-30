@@ -92,6 +92,18 @@ writes roll back and retry from 30 seconds up to one hour; retries and errors
 survive restart. This guarantee covers the local console channel. A future
 external transport will need its own delivery semantics and authorization.
 
+The number of unread notices stands beside 通知与简报 and in front of the title of the
+page, so a tab in the background shows it, too. It asks for the number once a minute.
+Scans have a number of their own, which only appears while nothing else is unread. After five
+minutes without an answer there is a question mark in place of an old number. It also comes
+when the job that makes the notices has not finished a run for ten minutes, because nothing new
+could come in then. Its hint names the reason. Some
+browsers put a tab to sleep that nobody has looked at for a long time; then the number
+stands still until it is opened again. 全部标为已读 marks everything of the chosen kind, but
+nothing that has come in since the list was shown. Numbers of notices are used again after the
+console database has been restored from a backup: load every open page anew then, or an old one
+could mark a new notice as read.
+
 The console displays unread counts, pending/retrying counts, the worker's last
 successful run and any error. An API health response alone does not prove that
 the notification worker is current. Read state is shared by the existing single
@@ -251,6 +263,12 @@ holds back the notices about the disk or the backups.
 - `GET /api/notifications?page=1&limit=20&unread=false&kind=briefing` lists the
   inbox. `kind` is optional and accepts incident, http_incident, network_incident,
   network_scan, access, network_collection, collection, health, briefing or not_scans.
+- `GET /api/notifications/unread` returns two numbers, for example
+  `{"others":1,"scans":12,"late":false}`. `late` says that the job behind them has not finished a
+  run for ten minutes.
+- `POST /api/notifications/read-all` takes `{"upto":77,"kind":"network_scan"}` and marks the
+  unread notices up to this ID. `kind` is optional. The list names the ID as `newest`. The
+  same checks apply as for `read`.
 - `POST /api/notifications/read` takes `{"ids":[1,2]}` (1–100 IDs). It requires
   operator authentication, the existing CSRF header and same-origin checks.
 - Both reading and writing require operator authentication; collector bearer
