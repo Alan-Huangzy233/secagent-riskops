@@ -97,8 +97,10 @@ read-failure states are explicit; source-controlled text is rendered as text.
 Authenticated operator read endpoints:
 
 - `GET /api/network/status`: ingestion, source health and `analysis` status.
-- `GET /api/network/scans`: `ip`, `source_id`, `page`, `limit` (at most 100). One item for
-  each scan, and for every source what its log can show.
+- `GET /api/network/scans`: `ip`, `source_id`, `surveys`, `page`, `limit` (at most 100). One item for
+  each scan, and for every source what its log can show. `surveys=false` leaves out scans
+  that are like a known survey; `surveys` and `surveyors` in the answer count and name them
+  either way.
 - `GET /api/network/incidents`: `source_id`, `focus`, `page`, `limit` (at most 100).
   Focus is `all`, `attention`, `low`, `retracted` or `stale`.
 - `GET /api/network/incidents/{id}?revision=N`: current or immutable revision.

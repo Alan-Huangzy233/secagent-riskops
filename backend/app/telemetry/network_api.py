@@ -175,7 +175,8 @@ def register_routes(application, operator):
 
     @application.get("/api/network/scans", dependencies=[Depends(operator)])
     def scans(request: Request, page: int = Query(1, ge=1, le=1_000_000), limit: int = Query(50, ge=1, le=100),
-              source_id: str | None = Query(None, max_length=64), ip: str | None = Query(None, min_length=1, max_length=64)):
+              source_id: str | None = Query(None, max_length=64), ip: str | None = Query(None, min_length=1, max_length=64),
+              surveys: bool = Query(True)):
         config = request.app.state.config.network_ingest
         if config is None:
             return {"enabled": False}
@@ -185,13 +186,16 @@ def register_routes(application, operator):
             address = None if ip is None else str(ipaddress.ip_address(ip.strip()))
         except ValueError:
             raise HTTPException(422, "请输入完整的 IPv4 或 IPv6 地址。") from None
+
+        def protected(address):
+            return request.app.state.control.source_context(address)["management_protected"]
         try:
-            result = request.app.state.network_store.scans(page=page, limit=limit, source_id=source_id, address=address)
+            result = request.app.state.network_store.scans(page=page, limit=limit, source_id=source_id, address=address, surveys=surveys, protected=protected)
             status = {item["source_id"]: item for item in source_status(request)}
         except Exception:
             raise HTTPException(503, "扫描名单暂时无法读取。") from None
         for scan in result["items"]:
-            scan["management_protected"] = request.app.state.control.source_context(scan["ip"])["management_protected"]
+            scan["management_protected"] = protected(scan["ip"])
             place = request.app.state.geoip.lookup(scan["ip"])
             scan["place"] = " · ".join(filter(None, (place["country"], place["network_name"])))
         return {**result, "enabled": True, "sight": [network_scans.sight(source, status[source.id]) for source in config.sources]}

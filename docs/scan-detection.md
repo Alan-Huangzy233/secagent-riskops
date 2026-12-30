@@ -2,8 +2,8 @@
 
 The console says when somebody scans a server, for example with nmap, or tries to get in
 ([#151](https://github.com/Alan-Huangzy233/secagent-riskops/issues/151)). Stage 1 of the
-four stages below is implemented, and stage 2 is there for hosts with UFW. This page holds the
-facts, what stage 1 does and what is planned.
+four stages below is implemented, stage 2 is there for hosts with UFW, and of stage 4 all but
+the tuning. This page holds the facts, what the console does and what is planned.
 
 ## What a firewall log can show
 
@@ -47,12 +47,36 @@ reaches another server. Lines that were there before the first start fill the li
 notice, and a scan that goes on at that time stays in the list only. What came in while an
 earlier release was running is told after the return.
 
-A record is a row of `network_analysis_meta` with the first 256 ports of each server. It is
-kept for 90 days after its latest line, longer than the lines behind it, and there are about
-20,000 at most. An earlier release leaves these rows alone. Above the list stands for every server what its log
-can show, from the enrolled profile and the state of the collection: a log that is limited, has
-been silent for six hours or holds no blocked packets is never shown as "no scans". If received
-lines wait for more than three hours without being looked at, a notice says so.
+Some organisations survey the whole Internet and publish the addresses that they use for it.
+`survey_scanners.py` holds networks that such an organisation holds and names itself, each with the
+page and the day of the comparison. A scan from such an address carries the name in the list and in
+the notice, where it stands after the ordinary ones, and it is told like any other. The list only
+counts these scans until somebody ticks the box 也列出公开普查 or asks for one address. Own devices and
+scans that also send odd packets or look like nmap are always listed and keep their usual place in
+the notice. The name says whose address it is, not who has sent the packets, because a sender can be
+forged, and not that the visit is harmless. Rented addresses, lists of others and names in the DNS
+are left out. The list is never complete, so a scan without a name means nothing. Compare it with
+the pages every few months, by hand.
+
+Who comes again is told with the number of the visit and the time of the first one, as far as the
+records go back.
+
+Three or more addresses are told as such if each of them begins within half a minute of another one
+and asks the same server for mostly the same ports: nmap can send forged senders beside the own
+address, and several machines can do the same at once. Then nothing in the log says who it was, and
+the notice says that. The first and the last of a large group can be minutes apart. This needs a log
+in which the senders leave mostly the same ports: well over half of all lines, or the lines of
+[the log rule](scan-log-rule.md), which are the same ones for every sender. It does not see slow
+scans of which lines are missing, packets with odd flags, whose ports are not kept, machines that
+divide the ports among them, addresses that are found only after the notice has gone out, or those
+beyond the 100 scans that are told at a time.
+
+A record is a row of `network_analysis_meta` with the first 256 ports of each server. It is kept for
+90 days after its latest line, longer than the lines behind it, and there are about 20,000 at most.
+An earlier release leaves these rows alone. Above the list stands for every server what its log can
+show, from the enrolled profile and the state of the collection: a log that is limited, has been
+silent for six hours or holds no blocked packets is never shown as "no scans". If received lines
+wait for more than three hours without being looked at, a notice says so.
 
 What stage 1 cannot see, whatever the log holds:
 
@@ -67,19 +91,29 @@ If a server delivers its lines hours late, one visit can become two scans.
 Notices of the kind `access` tell who tries to get in. Four come from the login lines:
 
 - the first successful login from an address; under IPv6 the first half of a public address
-  counts, because a device changes the rest all the time,
-- a private address that no retained line knows,
+  counts, because a device changes the rest all the time. The server's own address, behind which
+  a tunnel or a proxy can be, and what sshd writes instead of a plain address (`UNKNOWN`, or a
+  link-local one with its interface) count for each server,
+- a private address that has not been seen before,
 - the first public address at a server that no other public address has reached before;
   protected addresses do not count here,
 - three different kinds of host keys that one address asks for within ten seconds, one at a
   time, as the scripts of nmap do.
 
-The first two come at most once in 14 days for an address, the third at most once in 14 days
-for a server, and the last at most once in six hours for an address, or an IPv6 network, and a
-server. The retained
-lines are the memory: who comes less often than they are kept is new again. What a server had
-logged before the console first heard from it is no news, and an outage delays a notice but
-does not swallow it.
+Who has logged in and which private addresses came is remembered for 400 days after the latest
+visit, 1,000 at most, in one small row beside the notices. So the first two come once for an address
+that is in use, and again after 14 days without a login, or without any line of a private address,
+because by then it can belong to somebody else. Then they name the time of the last login or visit,
+to the hour, instead of calling it the first. The third comes at most once in 14 days for a server,
+and the last at most once in six hours for an address, or an IPv6 network, and a server; for these
+the retained lines are the memory. What a server had logged before the console first heard from it
+is no news. An outage delays a notice, but does not swallow it unless it lasts longer than the lines
+are kept.
+
+A login from a remembered address is no news, whatever account or server it reaches. So nobody is
+told when somebody uses a stolen key from a device or a network that logs in anyway. Only the log
+search shows it. A server whose sshd does not log its logins, because its `LogLevel` is below
+`INFO`, shows none of them.
 
 The fifth comes from the console itself: five different wrong logins within ten minutes, name
 or password. A page that repeats an old password counts once, and only keyed digests of the
@@ -95,8 +129,8 @@ networks, so the mark does not say that a device is an own one.
    nothing. The number of lines for one scan stays bounded. A program puts it in and takes
    it out, see [the log rule](scan-log-rule.md). A source needs a new enrolment for it.
 3. **More kinds of sources**, for example the logs of offered services.
-4. **Memory and tuning.** Visitors that come back, known survey scanners folded away, and
-   thresholds that are tested with recorded lines.
+4. **Memory and tuning.** Visitors that come back, known surveys and scans with forged senders
+   beside them are there, see above. Planned: thresholds that are tested with recorded lines.
 
 ## Rules for every stage
 

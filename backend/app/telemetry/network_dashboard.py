@@ -20,9 +20,10 @@ SECTION = f"""<section id="network-section" aria-busy="false"><h2>网络检测</
 <details id="network-source-quality"><summary id="network-quality-summary">采集来源与覆盖限制</summary><p>采集问题与检测结果分开显示。采集心跳正常不代表覆盖完整；来源未接入或日志缺失时不能据此判断没有异常。</p><div class="table-wrap"><table><thead><tr><th>来源</th><th>最近采集</th><th>累计接收 / 拒收</th><th>历史覆盖限制</th></tr></thead><tbody id="network-sources"></tbody></table></div><p id="network-coverage"></p></details>
 <div class="detail-tabs" role="tablist" aria-label="网络内容"><button id="network-view-scans" type="button" role="tab" aria-controls="network-scans" aria-selected="true">扫描</button><button id="network-view-findings" type="button" role="tab" aria-controls="network-findings" aria-selected="false" tabindex="-1">检测事件</button><button id="network-view-logs" type="button" role="tab" aria-controls="network-logs" aria-selected="false" tabindex="-1">原始日志</button></div>
 <div id="network-scans" role="tabpanel" aria-labelledby="network-view-scans" aria-busy="false">
-<p id="network-scan-boundary">一次扫描一行，最近开始的在最前面：同一地址停顿不到 6 小时都算同一次，不论扫了几台服务器。端口数是下限，只统计写进防火墙日志的连接。名单为空不代表没有人扫描；被扫描不等于被入侵；来源地址可以伪造。</p>
+<p id="network-scan-boundary">一次扫描一行，最近开始的在最前面：同一地址停顿不到 6 小时都算同一次，不论扫了几台服务器。端口数是下限，只统计写进防火墙日志的连接。名单为空不代表没有人扫描；被扫描不等于被入侵；来源地址可以伪造。没有写明机构不代表可疑：很多做普查的机构不公布地址。</p>
 <ul id="network-sight" aria-label="各服务器能看到什么"></ul>
-<form id="network-scan-form" class="actions" novalidate><label for="network-scan-ip">来源 IP</label><input id="network-scan-ip" type="text" maxlength="64" autocomplete="off" placeholder="完整 IPv4 / IPv6，留空显示全部"><button type="submit">查询</button></form>
+<form id="network-scan-form" class="actions" novalidate><label for="network-scan-ip">来源 IP</label><input id="network-scan-ip" type="text" maxlength="64" autocomplete="off" placeholder="完整 IPv4 / IPv6，留空则不限来源"><button type="submit">查询</button><label for="network-scan-surveys"><input id="network-scan-surveys" type="checkbox"> 也列出公开普查</label></form>
+<p id="network-scan-known" hidden></p>
 <div class="table-wrap"><table aria-describedby="network-scan-boundary"><thead><tr><th>时间</th><th>来源</th><th>服务器</th><th>判断</th><th>问过的端口（至少）</th><th>查证</th></tr></thead><tbody id="network-scan-rows"></tbody></table></div>
 <div class="pager"><button id="network-scan-prev" type="button" disabled>上一页</button><span id="network-scan-page"></span><button id="network-scan-next" type="button" disabled>下一页</button></div><p id="network-scan-status" class="list-status" role="status" aria-live="polite"></p></div>
 <div id="network-findings" role="tabpanel" aria-labelledby="network-view-findings" hidden><div class="actions"><label for="network-source">网络来源</label><select id="network-source"><option value="">全部</option></select><label for="network-focus">事件筛选</label><select id="network-focus"><option value="all">全部事件</option><option value="attention">优先核查</option><option value="low">低分事件</option><option value="stale">待重新核验</option><option value="retracted">已撤回</option></select><button id="network-refresh" type="button">刷新网络检测</button></div>
@@ -317,21 +318,24 @@ const scanSight={
 function scanWhy(signs){return Object.keys(scanSigns).filter(sign=>signs.includes(sign)&&!(sign==='wide'&&signs.includes('fast'))).map(sign=>scanSigns[sign]);}
 let scanPage=1,scanPages=1,scanRequest=0,scanAddress='';
 function scanSpan(first,last){const from=when(first/1000),to=when(last/1000);return from===to?from:`${from}\n至 ${to}`;}
+function scanAgain(earlier){return `现有记录里第 ${earlier.scans+1} 次来扫描，最早 ${when(earlier.first/1000)}`;}
+function scanTogether(count){return `与另外至少 ${count-1} 个地址几乎同时、以同样的方式扫描`;}
 function scanPorts(server){const some=(server.some||server.ports||[]).slice(0,12);return some.length?`至少 ${server.asked}${server.more?'+':''} 个端口：${some.join('、')}${server.asked>some.length?'…':''}`:`${server.odd} 个异常数据包`;}
-function scanValid(data,page){return networkPageValid(data,page)&&Array.isArray(data.sight)&&data.items.every(scan=>scan&&typeof scan.ip==='string'&&Number.isSafeInteger(scan.first)&&Number.isSafeInteger(scan.last)&&Array.isArray(scan.signs)&&scan.servers&&typeof scan.servers==='object'&&Object.values(scan.servers).every(server=>Array.isArray(server.ports)));}
+function scanValid(data,page){return networkPageValid(data,page)&&Array.isArray(data.sight)&&Number.isSafeInteger(data.surveys)&&Array.isArray(data.surveyors)&&data.items.every(scan=>scan&&typeof scan.ip==='string'&&Number.isSafeInteger(scan.first)&&Number.isSafeInteger(scan.last)&&Array.isArray(scan.signs)&&(!scan.earlier||Number.isSafeInteger(scan.earlier.scans)&&Number.isSafeInteger(scan.earlier.first))&&scan.servers&&typeof scan.servers==='object'&&Object.values(scan.servers).every(server=>Array.isArray(server.ports)));}
 async function loadScans(page=scanPage,address=scanAddress){
  const request=++scanRequest;$('network-scan-prev').disabled=$('network-scan-next').disabled=true;$('network-scans').setAttribute('aria-busy','true');text('network-scan-status','正在读取扫描名单…');
  try{
-  const data=await get('/api/network/scans?'+new URLSearchParams({page:String(page),limit:'50',...(address?{ip:address}:{})}));if(request!==scanRequest)return;
+  const all=address||$('network-scan-surveys').checked;
+  const data=await get('/api/network/scans?'+new URLSearchParams({page:String(page),limit:'50',...(address?{ip:address}:{}),...(all?{}:{surveys:'false'})}));if(request!==scanRequest)return;
   if(data?.enabled===false){$('network-sight').replaceChildren();$('network-scan-rows').replaceChildren();empty($('network-scan-rows'),6,'网络来源尚未配置，看不到扫描。');text('network-scan-page','');text('network-scan-status','');return;}
   if(!scanValid(data,page))throw new Error('扫描名单返回异常，请刷新重试。');
   scanAddress=address;
   $('network-sight').replaceChildren(...data.sight.map(item=>{const line=document.createElement('li');line.textContent=`${item.hostname||item.source_id}：${(scanSight[item.state]||scanSight.none)(item.since)}`;return line;}));
   const names=new Map(data.sight.map(item=>[item.source_id,item.hostname||item.source_id])),rows=[];
   for(const scan of data.items){
-   const tr=document.createElement('tr'),servers=Object.entries(scan.servers);cell(tr,scanSpan(scan.first,scan.last));
-   cell(tr,`${scan.ip}${scan.management_protected?'\n管理白名单':''}${scan.place?'\n'+scan.place:''}`);cell(tr,servers.map(([id])=>names.get(id)||id).join('\n'));
-   cell(tr,scanWhy(scan.signs).join('\n'));
+   const tr=document.createElement('tr'),servers=Object.entries(scan.servers);cell(tr,scanSpan(scan.first,scan.last)+(scan.earlier?'\n'+scanAgain(scan.earlier):''));
+   cell(tr,`${scan.ip}${scan.management_protected?'\n管理白名单':''}${scan.survey?`\n${scan.survey} 公布的扫描地址`:''}${scan.place?'\n'+scan.place:''}`);cell(tr,servers.map(([id])=>names.get(id)||id).join('\n'));
+   cell(tr,[...scanWhy(scan.signs),...(scan.together?[scanTogether(scan.together)+'，来源可能是伪造的']:[])].join('\n'));
    cell(tr,servers.map(([id,server])=>(servers.length>1?(names.get(id)||id)+' ':'')+scanPorts(server)).join('\n'));
    const action=cell(tr,'');for(const [id,server] of servers){
     // The search takes seven days at most, half an hour before and after included. Of a longer scan it shows the end.
@@ -343,7 +347,9 @@ async function loadScans(page=scanPage,address=scanAddress){
    rows.push(tr);
   }
   $('network-scan-rows').replaceChildren(...rows);
-  if(!rows.length)empty($('network-scan-rows'),6,scanAddress?'没有记录到这个地址的扫描。很快结束的扫描、只试了几个端口的来访，日志里往往不够判断，所以不能说它没来过。':'还没有记录到扫描；没有记录不代表没有人扫描。');
+  const hidden=!all&&data.surveys>0,known=$('network-scan-known');known.hidden=!hidden;
+  known.textContent=hidden?`另有 ${data.surveys} 次来自公开普查（${data.surveyors.join('、')}），没有列出。这些机构在自己的网页上公布了用来扫描互联网的地址；来源地址可以伪造，所以名称不能证明就是它们。`:'';
+  if(!rows.length)empty($('network-scan-rows'),6,hidden?'除公开普查外没有记录，不代表没有人扫描。':scanAddress?'没有记录到这个地址的扫描。很快结束的扫描、只试了几个端口的来访，日志里往往不够判断，所以不能说它没来过。':'还没有记录到扫描；没有记录不代表没有人扫描。');
   scanPage=data.page;scanPages=data.total_pages;text('network-scan-page',`${scanAddress?`仅 ${scanAddress} · `:''}第 ${data.page} / ${data.total_pages} 页 · 共 ${data.total} 次扫描`);text('network-scan-status',data.pending?'还有未归并的日志，名单稍后更新。':'');
  }catch(error){if(request===scanRequest)text('network-scan-status',error.message+' 已保留上次读取的名单。');}
  finally{if(request===scanRequest){$('network-scans').setAttribute('aria-busy','false');$('network-scan-prev').disabled=scanPage<=1;$('network-scan-next').disabled=scanPage>=scanPages;}}
@@ -454,6 +460,7 @@ function initializeNetworkLogs(){
 function initializeNetwork(){
  setNetworkDetailTab('overview');initializeNetworkLogs();
  $('network-scan-form').addEventListener('submit',event=>{event.preventDefault();return loadScans(1,$('network-scan-ip').value.trim());});
+ $('network-scan-surveys').addEventListener('change',()=>loadScans(1,scanAddress));
  $('network-scan-prev').addEventListener('click',()=>loadScans(scanPage-1));$('network-scan-next').addEventListener('click',()=>loadScans(scanPage+1));
  for(const id of ['network-source','network-focus'])$(id).addEventListener('change',()=>loadNetwork(1));
  $('network-refresh').addEventListener('click',()=>loadNetwork());$('network-prev').addEventListener('click',()=>loadNetwork(networkPage-1));$('network-next').addEventListener('click',()=>loadNetwork(networkPage+1));

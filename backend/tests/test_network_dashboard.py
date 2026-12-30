@@ -164,7 +164,7 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
   networkFixture.analysis.coverage_issues=[{source_id:'net-a',coverage:['raw_history_expired_before_analysis']}];networkFixture.analysis.source_coverage=[{source_id:'net-a',coverage:['journal_cursor_unavailable']}];
   networkFixture.coverage=['event_history_expired'];networkFixture.expired_events=7;networkFixture.capacity_available=false;networkFixture.exhausted=['receipts'];
   networkEvent.ingress_interface='<img src=x onerror=alert(1)>';
-  let disabled=false,failList=false;
+  let disabled=false,failList=false,survey=null;
   await context.addInitScript(()=>sessionStorage.setItem('riskops-workspace','network'));
   await context.route('**/*',async route=>{
    const req=route.request(),url=new URL(req.url()),path=url.pathname;calls.push(path+url.search);
@@ -176,12 +176,13 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
    else if(path==='/api/summary')data={sources:[],totals:{events:0,ssh_failures:0,ssh_successes:0,incidents:0}};
    else if(path==='/api/network/status')data=disabled?{enabled:false}:networkFixture;
    else if(path==='/api/notifications')data={items:[{id:'n1',kind:'network_scan',delivered_at:1767225900,read_at:null,payload:{title:'8 个来源扫描了服务器，其中有管理白名单里的地址',found_at:1767225900,
-     scans:[...Array(8).keys()].map(i=>({ip:i?'198.51.100.'+i:'10.0.0.7',first:1767225600000000,last:1767225720000000,signs:i?['fast']:['inside'],protected:!i,servers:{'net-a':{asked:i?9:3,more:false,some:[21,22,23],odd:0,blocked:true}}}))}}],page:1,total_pages:1,total:1,unread:1,pending:0,retrying:0,enabled:true,last_run:1767225900,health:[]};
+     scans:[...Array(8).keys()].map(i=>({ip:i?'198.51.100.'+i:'10.0.0.7',first:1767225600000000,last:1767225720000000,signs:i?['fast']:['inside'],protected:!i,survey:i===7?survey:null,servers:{'net-a':{asked:i?9:3,more:false,some:[21,22,23],odd:0,blocked:true}}}))}}],page:1,total_pages:1,total:1,unread:1,pending:0,retrying:0,enabled:true,last_run:1767225900,health:[]};
    else if(path==='/api/network/scans'&&url.searchParams.get('ip')==='198.51.100')return route.fulfill({status:422,contentType:'application/json',body:JSON.stringify({detail:'请输入完整的 IPv4 或 IPv6 地址。'})});
-   else if(path==='/api/network/scans'&&url.searchParams.get('ip')==='198.51.100.99')data={enabled:true,pending:false,page:1,total_pages:1,total:0,sight:[],items:[]};
-   else if(path==='/api/network/scans')data=disabled?{enabled:false}:{enabled:true,pending:false,page:1,total_pages:1,total:2,sight:[{source_id:'net-a',hostname:'sensor.invalid',state:'limited',since:null},{source_id:'net-b',hostname:'second.invalid',state:'stopped',since:1767225600000}],
+   else if(path==='/api/network/scans'&&url.searchParams.get('ip')==='198.51.100.99')data={enabled:true,pending:false,page:1,total_pages:1,total:0,surveys:0,surveyors:[],sight:[],items:[]};
+   else if(path==='/api/network/scans')data=disabled?{enabled:false}:{enabled:true,pending:false,page:1,total_pages:1,total:2,surveys:3,surveyors:['Survey A','Survey B'],sight:[{source_id:'net-a',hostname:'sensor.invalid',state:'limited',since:null},{source_id:'net-b',hostname:'second.invalid',state:'stopped',since:1767225600000}],
     items:[{ip:'198.51.100.23',first:1767225600000000,last:1767225720000000,signs:['fast','nmap','wide'],told:true,management_protected:false,place:'示例国 · <b>Example</b> Net',servers:{'net-a':{first:1767225600000000,last:1767225720000000,lines:15,odd:0,sensor:15,ports:[23,21,25,3389,110,445,139,143,53,135,3306,8080,1723,111,995],asked:22,more:false}}},
-     {ip:'10.0.0.7',first:1767225600000000,last:1767225600000000,signs:['inside'],told:true,management_protected:true,place:'',servers:{'net-a':{first:1766448000000000,last:1767225600000000,lines:3,odd:0,sensor:0,ports:[1,2,3],asked:3,more:false},'net-b':{first:1767225600000000,last:1767225600000000,lines:4,odd:4,sensor:0,ports:[],asked:0,more:false}}}]};
+     ...(url.searchParams.get('surveys')==='false'?[]:[{ip:'8.8.4.4',first:1767225600000000,last:1767225600000000,signs:['fast'],told:true,management_protected:false,place:'',survey:'Survey A',earlier:{scans:4,first:1767139200000000},servers:{'net-a':{first:1767225600000000,last:1767225600000000,lines:4,odd:0,sensor:0,ports:[1,2,3,4],asked:4,more:false}}}]),
+     {ip:'10.0.0.7',first:1767225600000000,last:1767225600000000,signs:['inside'],told:true,management_protected:true,place:'',survey:null,earlier:null,servers:{'net-a':{first:1766448000000000,last:1767225600000000,lines:3,odd:0,sensor:0,ports:[1,2,3],asked:3,more:false},'net-b':{first:1767225600000000,last:1767225600000000,lines:4,odd:4,sensor:0,ports:[],asked:0,more:false}}}]};
    else if(path==='/api/network/events/search')return route.fulfill({status:503,contentType:'application/json',body:'{}'});
    else if(path==='/api/network/incidents'){
     if(failList)return route.fulfill({status:503,contentType:'application/json',body:'{}'});
@@ -197,13 +198,18 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
   const seen=await page.locator('#network-scan-rows tr').evaluateAll(rows=>rows.map(row=>row.innerText));
   assert.match(seen[0],/示例国 · <b>Example<\/b> Net/);assert.match(seen[0],/方式与 nmap 一致/);assert.match(seen[0],/至少 22 个端口：23、21、25.*8080…/);assert.match(seen[0],/sensor\.invalid/);
   assert.match(seen[1],/管理白名单/);assert.match(seen[1],/来自内部网络/);assert.match(seen[1],/sensor\.invalid 至少 3 个端口：1、2、3\n/);assert.match(seen[1],/4 个异常数据包/);
+  // Known surveys are counted and not listed until somebody asks for them.
+  assert.match(await page.locator('#network-scan-known').innerText(),/^另有 3 次来自公开普查（Survey A、Survey B），没有列出。/);
   assert.match(await page.locator('#network-sight').textContent(),/sensor\.invalid：只能看到一部分.*second\.invalid：没有在看：自/s);
   if(input.output)await page.screenshot({path:input.output+'/scans-'+name+'.png',fullPage:true});
   // A mistyped address says what is wrong, keeps the list and is not asked for again.
   const asked=()=>calls.filter(call=>call.startsWith('/api/network/scans')),search=async value=>{await page.locator('#network-scan-ip').fill(value);await page.locator('#network-scan-ip').press('Enter');};
   await search('198.51.100');await page.waitForFunction(()=>document.getElementById('network-scan-status').textContent==='请输入完整的 IPv4 或 IPv6 地址。 已保留上次读取的名单。');
-  assert.equal(await page.locator('#network-scan-rows tr').count(),2);await page.evaluate(()=>loadScans());assert.equal(asked().at(-1),'/api/network/scans?page=1&limit=50');
-  await search('198.51.100.99');await page.waitForFunction(()=>document.getElementById('network-scan-rows').textContent.includes('所以不能说它没来过'));assert.match(await page.locator('#network-scan-page').textContent(),/仅 198\.51\.100\.99/);
+  assert.equal(await page.locator('#network-scan-rows tr').count(),2);await page.evaluate(()=>loadScans());assert.equal(asked().at(-1),'/api/network/scans?page=1&limit=50&surveys=false');
+  await page.locator('#network-scan-surveys').check();await page.locator('#network-scan-rows tr').nth(2).waitFor();assert.equal(asked().at(-1),'/api/network/scans?page=1&limit=50');
+  assert.equal(await page.locator('#network-scan-known').isHidden(),true);assert.match(await page.locator('#network-scan-rows tr').nth(1).innerText(),/现有记录里第 5 次来扫描，最早 .*8\.8\.4\.4\nSurvey A 公布的扫描地址/s);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.locator('#network-scan-surveys').uncheck();await page.waitForFunction(()=>document.getElementById('network-scan-rows').children.length===2);
+  await search('198.51.100.99');await page.waitForFunction(()=>document.getElementById('network-scan-rows').textContent.includes('所以不能说它没来过'));assert.match(await page.locator('#network-scan-page').textContent(),/仅 198\.51\.100\.99/);assert.equal(asked().at(-1),'/api/network/scans?page=1&limit=50&ip=198.51.100.99');
   // The button of a notice shows the whole list, whatever was searched for before, and the notice names every scan.
   await page.evaluate(()=>selectWorkspace('notifications'));const notice=page.locator('#notification-rows tr');await notice.waitFor();
   const told=await notice.innerText();for(const ip of ['10.0.0.7（管理白名单）',...[1,2,3,4,5,6,7].map(i=>'198.51.100.'+i)])assert(told.includes(ip+' → net-a'),ip);
@@ -212,7 +218,11 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
   // The choice of a kind outlives a reload.
   await page.locator('#notification-kind').selectOption('not_scans');await page.reload();await page.evaluate(()=>selectWorkspace('notifications'));await notice.waitFor();assert.equal(await page.locator('#notification-kind').inputValue(),'not_scans');
   await notice.getByRole('button',{name:'查看扫描名单'}).click();await page.locator('#network-scan-rows tr').nth(1).waitFor();
-  assert.equal(asked().at(-1),'/api/network/scans?page=1&limit=50');assert.equal(await page.locator('#network-scan-ip').inputValue(),'');
+  assert.equal(asked().at(-1),'/api/network/scans?page=1&limit=50&surveys=false');assert.equal(await page.locator('#network-scan-ip').inputValue(),'');
+  // If the notice names a survey, the list shows it, too.
+  survey='Survey A';await page.evaluate(()=>selectWorkspace('notifications'));await notice.filter({hasText:'198.51.100.7（Survey A 公布的扫描地址）'}).getByRole('button',{name:'查看扫描名单'}).click();
+  await page.locator('#network-scan-rows tr').nth(2).waitFor();assert.equal(asked().at(-1),'/api/network/scans?page=1&limit=50');assert.equal(await page.locator('#network-scan-surveys').isChecked(),true);
+  await page.locator('#network-scan-surveys').uncheck();await page.waitForFunction(()=>document.getElementById('network-scan-rows').children.length===2);
   // Two servers have a button each. Of a scan of nine days the search gets the end, because it takes seven days at most.
   const buttons=page.locator('#network-scan-rows tr').nth(1).getByRole('button');assert.deepEqual(await buttons.allTextContents(),['查 sensor.invalid 最后 7 天的日志','查 second.invalid 日志']);
   await buttons.first().click();await page.waitForFunction(()=>document.getElementById('network-log-status').textContent.includes('查询暂不可用'));
@@ -329,8 +339,12 @@ def test_the_notices_about_visitors_say_what_happened_and_what_to_do():
     run_dashboard(r"""
 const say=payload=>notificationText({kind:'access',payload:{ip:'8.8.8.8',protected:false,seen_at:1767225600,...payload}}),at=when(1767225600000);
 assert.equal(say({news:'login',logins:{'net-a':{at:1767225600,users:['root','deploy']},'net-b':{at:1767225600,users:[null]}}}),
- `${at} 用账号 root、deploy 登录 net-a；${at} 用账号 未知 登录 net-b。保留的日志里，这个地址以前没有登录成功过。如果不是您本人，请立即更换密钥或密码，并查明这是谁的设备。`);
-assert.equal(say({news:'new',servers:['net-a','net-b'],protected:true}),`${at} 连到了 net-a、net-b。保留的日志里没有见过这个地址。这个地址在管理白名单里。如果是您的新设备，可以忽略；如果不是，请立即核对谁能进入内部网络。`);
+ `${at} 用账号 root、deploy 登录 net-a；${at} 用账号 未知 登录 net-b。此前没有这个地址登录成功的记录。如果不是您本人，请立即更换密钥或密码，并查明这是谁的设备。`);
+assert.equal(say({news:'new',servers:['net-a','net-b'],protected:true}),`${at} 连到了 net-a、net-b。此前没有这个地址的记录。这个地址在管理白名单里。如果是您的新设备，可以忽略；如果不是，请立即核对谁能进入内部网络。`);
+assert.ok(say({news:'new',servers:['net-a'],last:1767225600-86400*100}).startsWith(`${at} 连到了 net-a。上次见到这个地址大约是 ${when(1767225600000-86400000*100)}。如果是`));
+assert.ok(say({news:'login',from:'itself',logins:{'net-a':{at:1767225600,users:['root']}}}).includes('登录 net-a。来源是服务器自己：通常是经过它上面的隧道或代理进来的，日志里看不到真正的来源。如果不是'));
+assert.ok(say({news:'login',from:'unclear',logins:{'net-a':{at:1767225600,users:['root']}}}).includes('登录 net-a。日志里没有写出普通的地址：可能是同一网段里的机器，也可能没有写出来。如果不是'));
+assert.ok(say({news:'login',last:1767225600-86400*95,logins:{'net-a':{at:1767225600,users:['root']}}}).includes(`登录 net-a。上次登录大约是 ${when(1767225600000-86400000*95)}。如果不是`));
 assert.match(say({news:'open',servers:['net-a'],addresses:40}),/起有 40 个公网地址连到 net-a 的 SSH。此前保留的日志里没有白名单以外的公网地址/);
 assert.match(say({news:'open',servers:['net-a'],addresses:1}),/起有公网地址连到 net-a 的 SSH/);
 assert.match(say({news:'scan',servers:['net-a'],inside:false}),/在几秒内逐一试了几种主机密钥。nmap 等工具会这样查看服务器。对连着互联网的服务器来说这很常见，通常不需要处理。$/);
@@ -344,5 +358,9 @@ const told=notificationText({kind:'network_scan',payload:{scans:[scan('8.8.8.8',
 const labelled=notificationText({kind:'network_scan',payload:{more:70,scans:[scan('8.8.8.8',{'net-a':{asked:8,more:false,some:[23],odd:0,blocked:false}},{signs:['fast']})]}});
 assert.match(labelled,/另有 70 个来源没有逐一列出，见扫描名单。\n这些连接问的是没有开放的端口，通常不需要处理。/);
 assert.match(told,/^8\.8\.8\.8 → net-a、net-b · .* · net-a 5 个异常数据包；net-b 至少 300\+ 个端口：1、2、3、4、5、6、7、8、9、10、11、12… · 发来正常程序不会发的数据包\n防火墙把这些连接都标为拦截，通常不需要处理。/);
-assert.ok(!told.includes('内部网络'));
+assert.ok(!told.includes('内部网络')&&!told.includes('次来扫描')&&!told.includes('普查'));
+const known=notificationText({kind:'network_scan',payload:{scans:[scan('8.8.4.4',{'net-a':{asked:5,more:false,some:[23],odd:0,blocked:true}},{signs:['fast'],survey:'Survey A',earlier:{scans:2,first:1767139200000000}})]}});
+const several=notificationText({kind:'network_scan',payload:{scans:[3,3,3,0].map((together,i)=>scan('8.8.4.'+i,{'net-a':{asked:5,more:false,some:[23],odd:0,blocked:true}},{signs:['fast'],together}))}});
+assert.match(several,/8\.8\.4\.2 → net-a · [^\n]*与另外至少 2 个地址几乎同时、以同样的方式扫描 · [^\n]*\n8\.8\.4\.3 → net-a [^与]*\n几个地址几乎同时、以同样的方式扫描，可能是一次扫描混入了伪造的来源，也可能是多台机器一起扫描，不能据此认定是谁。\n/);assert.ok(!known.includes('几乎同时'));
+assert.ok(known.startsWith(`8.8.4.4（Survey A 公布的扫描地址） → net-a · ${at} · 现有记录里第 3 次来扫描，最早 ${when(1767139200000)} · 至少 5 个端口：23…`),known);
 """)
