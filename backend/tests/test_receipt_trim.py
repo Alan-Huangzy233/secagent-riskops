@@ -396,7 +396,7 @@ def test_the_room_is_free_for_new_lines(store, clock):
     assert sum(not any(content[at:at + 4096]) for at in range(0, len(content), 4096)) > free + 3200 // 14
 
 
-def test_the_worker_starts_late_goes_on_and_survives_errors(store, clock, monkeypatch):
+def test_the_worker_starts_late_goes_on_and_survives_errors(store, clock, monkeypatch, caplog):
     waits, found = [], iter([True, sqlite3.OperationalError("locked"), TypeError("no date"), True, False])
 
     def step(given, position):
@@ -413,6 +413,8 @@ def test_the_worker_starts_late_goes_on_and_survives_errors(store, clock, monkey
     worker.start()
     worker.thread.join(10)
     assert waits == [600, 5, 600, 600, 5, 3600] and not worker.thread.is_alive()
+    assert [record.getMessage() for record in caplog.records] == [    # The only sign of trouble that anybody gets.
+        "telemetry_receipts error=OperationalError", "telemetry_receipts error=TypeError"]
     slow = iter((0, 2))
     found = iter([True])
     with monkeypatch.context() as patch:
