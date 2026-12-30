@@ -173,7 +173,7 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
    if(path==='/')return route.fulfill({contentType:'text/html',body:input.html});
    let data;
    if(path==='/api/console/bootstrap')data={state:'disabled'};
-   else if(path==='/api/summary')data={sources:[],totals:{events:0,ssh_failures:0,ssh_successes:0,incidents:0}};
+   else if(path==='/api/summary')data={sources:[],totals:{events:0,ssh_failures:0,ssh_successes:0,incidents:0}};else if(path==='/api/notifications/unread')data={others:0,scans:0};
    else if(path==='/api/network/status')data=disabled?{enabled:false}:networkFixture;
    else if(path==='/api/notifications')data={items:[{id:'n1',kind:'network_scan',delivered_at:1767225900,read_at:null,payload:{title:'8 个来源扫描了服务器，其中有管理白名单里的地址',found_at:1767225900,
      scans:[...Array(8).keys()].map(i=>({ip:i?'198.51.100.'+i:'10.0.0.7',first:1767225600000000,last:1767225720000000,signs:i?['fast']:['inside'],protected:!i,survey:i===7?survey:null,servers:{'net-a':{asked:i?9:3,more:false,some:[21,22,23],odd:0,blocked:true}}}))}}],page:1,total_pages:1,total:1,unread:1,pending:0,retrying:0,enabled:true,last_run:1767225900,health:[]};

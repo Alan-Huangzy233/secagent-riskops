@@ -1020,6 +1020,68 @@ def test_api_reads_require_operator_and_mark_read_requires_csrf(client):
     assert client.get("/api/notifications?page=0", auth=auth).status_code == 422
 
 
+def arrive(store, *kinds):
+    """Notices that stand in the inbox, one of each kind. Returns their numbers."""
+    with store._connection(write=True) as db:
+        return [db.execute("INSERT INTO notification_inbox(topic,revision,kind,payload_json,delivered_at) VALUES(?,1,?,?,?)",
+                           (f"{kind}-{time.monotonic_ns()}", kind, '{"title":"made up"}', NOW.timestamp())).lastrowid for kind in kinds]
+
+
+def test_unread_scans_are_counted_on_their_own(store):
+    def unread():
+        return {name: count for name, count in store.unread_notifications().items() if name != "late"}
+
+    assert unread() == {"others": 0, "scans": 0}
+    numbers = arrive(store, "network_scan", "access", "network_scan", "health", "network_scan")
+    assert unread() == {"others": 2, "scans": 3}
+    store.read_notifications([numbers[0], numbers[1]])
+    assert unread() == {"others": 1, "scans": 2}
+    found = {kind: store.list_notifications(kind=kind, limit=1) for kind in (None, "network_scan", "not_scans", "access")}
+    assert {kind: page["unread_of_kind"] for kind, page in found.items()} == {None: 3, "network_scan": 2, "not_scans": 1, "access": 0}
+    assert {(page["unread"], page["unread_scans"], page["newest"]) for page in found.values()} == {(3, 2, numbers[-1])}
+
+
+@pytest.mark.parametrize("kind,left", [(None, []), ("network_scan", ["access", "health"]), ("not_scans", ["network_scan", "network_scan"]), ("access", ["network_scan", "network_scan", "health"])])
+def test_all_of_a_kind_can_be_marked_as_read_but_nothing_that_came_later(store, kind, left):
+    arrive(store, "network_scan", "access", "network_scan", "health")
+    newest = store.list_notifications(kind=kind, page=1, limit=1)["newest"]
+    later = arrive(store, "network_scan", "access")
+    assert store.read_all_notifications(newest, kind) == {"changed": 4 - len(left)}
+    unread = store.list_notifications(unread=True)["items"]
+    assert [item["kind"] for item in reversed(unread)] == [*left, "network_scan", "access"] and [item["id"] for item in unread[:2]] == later[::-1]
+    assert store.read_all_notifications(newest, kind) == {"changed": 0}
+
+
+@pytest.mark.parametrize("arguments", [(0,), (True,), ("1",), (1.0,), (1, "unknown")])
+def test_marking_all_as_read_wants_a_number_and_a_kind_that_exists(store, arguments):
+    with pytest.raises(ValueError):
+        store.read_all_notifications(*arguments)
+
+
+def test_the_unread_number_and_marking_all_as_read_need_the_operator(client):
+    auth, store = ("operator", PASSWORD), client.app.state.store
+    arrive(store, "network_scan", "access")
+    for headers in {}, {"Authorization": "Bearer " + TOKEN_A}:
+        assert client.get("/api/notifications/unread", headers=headers).status_code == 401
+        assert client.post("/api/notifications/read-all", headers=headers, json={"upto": 9}).status_code == 401
+    before = client.get("/api/notifications/unread", auth=auth).json()
+    assert before["scans"] == 1 and before["others"] >= 1 and set(before) == {"others", "scans", "late"}
+    newest = client.get("/api/notifications", auth=auth).json()["newest"]
+    assert client.post("/api/notifications/read-all", auth=auth, json={"upto": newest}).status_code == 403
+    headers = {"X-RiskOps-CSRF": client.get("/api/controls", auth=auth).json()["csrf_token"]}
+    for wrong in {}, {"upto": 0}, {"upto": True}, {"upto": 2**63}, {"upto": newest, "kind": "unknown"}, {"upto": newest, "ids": [1]}, []:
+        assert client.post("/api/notifications/read-all", auth=auth, headers=headers, json=wrong).status_code == 422
+    assert client.post("/api/notifications/read-all", auth=auth, headers=headers, json={"upto": newest, "kind": "network_scan"}).json() == {"changed": 1}
+    assert client.get("/api/notifications/unread", auth=auth).json() == {**before, "scans": 0}
+    assert client.post("/api/notifications/read-all", auth=auth, headers=headers, json={"upto": newest}).json()["changed"] == before["others"]
+
+
+def test_the_unread_number_does_not_read_what_has_been_read(store):
+    with store._connection() as db:
+        plan = " ".join(row[3] for row in db.execute("EXPLAIN QUERY PLAN SELECT kind='network_scan',count(*) FROM notification_inbox WHERE read_at IS NULL GROUP BY 1"))
+    assert "notification_unread" in plan
+
+
 def test_worker_runs_without_browser_and_stops(store):
     config = SimpleNamespace(sources=[], notification_backup_directories=(), heartbeat_timeout_seconds=300)
     worker = NotificationWorker(store, config, interval=.02)
@@ -1184,3 +1246,160 @@ def test_multiple_workers_checkpoint_briefing_once(store):
     tick(store)
     brief, = inbox(store, "briefing")
     assert brief["payload"]["log_count"] == 0
+
+
+def test_the_tab_says_what_is_unread():
+    run_dashboard(r"""
+const badge=$('notification-badge'),shown=()=>[document.title,badge.hidden,badge.textContent,badge.title,badge.dataset.scans];
+renderUnread({others:0,scans:0});assert.deepEqual(shown().slice(0,4),['',true,'','']);
+renderUnread({others:3,scans:12});assert.deepEqual(shown(),['(3) ',false,'3','3 条未读通知，12 条未读的扫描通知','false']);
+renderUnread({others:0,scans:12});assert.deepEqual(shown(),['(扫描 12) ',false,'12','12 条未读的扫描通知','true']);
+renderUnread({others:100,scans:0});assert.deepEqual(shown(),['(99+) ',false,'99+','100 条未读通知','false']);
+renderUnread({others:undefined,scans:NaN});assert.equal(document.title,'(99+) ');   // an older answer without these numbers
+renderUnread({others:0,scans:2,late:true});assert.deepEqual(shown(),['(?) ',false,'?','2 条未读的扫描通知，通知任务超过 10 分钟没有运行，新情况可能还没有变成通知，请检查服务','false']);
+renderUnread({others:0,scans:0,late:false});assert.equal(document.title,'');
+""")
+
+
+def test_the_tab_asks_every_minute_and_never_leaves_an_old_number_standing():
+    run_dashboard(r"""
+let now=1000,answer={others:1,scans:0};Date.now=()=>now;
+route=path=>{assert.equal(path,'/api/notifications/unread');if(!answer)throw new Error('offline');return response(answer);};
+await pollUnread();assert.equal(document.title,'(1) ');assert.equal(timers.at(-1).ms,60000);
+answer=null;now+=299000;await timers.at(-1).fn();assert.equal(document.title,'(1) ');
+now+=60000;await timers.at(-1).fn();assert.equal(document.title,'(?) ');assert.match($('notification-badge').title,/没有取到/);
+answer={others:0,scans:0};await timers.at(-1).fn();assert.equal(document.title,'');assert.equal(timers.at(-1).ms,60000);assert.equal(calls.length,4);
+""")
+
+
+def test_all_can_be_marked_as_read_up_to_what_the_list_has_shown():
+    run_dashboard(NOTIFICATION_PAGE + r"""
+const button=$('notification-read-all');controlsData={csrf_token:'test-csrf'};
+renderNotifications(page);assert.equal(button.disabled,true);assert.equal(button.textContent,'全部标为已读');
+renderNotifications({...page,unread:5,unread_scans:4,unread_of_kind:5,newest:77});
+assert.equal(button.disabled,false);assert.equal(button.textContent,'全部标为已读（5）');assert.equal(document.title,'(1) ');
+assert.match($('notification-summary').textContent,/^未读 5（其中扫描 4） /);
+$('notification-kind').value='network_scan';
+renderNotifications({...page,unread:5,unread_scans:4,unread_of_kind:4,newest:77});assert.equal(button.textContent,'此类全部标为已读（4）');
+let fail=true;
+route=(path,options)=>{
+ if(options.method!=='POST')return response({...page,unread:1,unread_scans:0,unread_of_kind:0,newest:78});
+ assert.equal(path,'/api/notifications/read-all');assert.deepEqual(JSON.parse(options.body),{upto:77,kind:'network_scan'});
+ if(fail)throw new Error('offline');return response({changed:4});};
+await readAllNotifications();assert.match($('notification-status').textContent,/核对已读状态/);assert.equal(button.disabled,false);
+fail=false;await readAllNotifications();assert.equal(button.disabled,true);assert.equal(button.textContent,'此类全部标为已读');assert.equal(document.title,'(1) ');
+""")
+
+
+def test_the_page_asks_by_itself_and_the_button_is_connected():
+    run_dashboard(r"""
+route=()=>response({state:'warming'});await refresh();await refresh();
+assert.equal(timers.filter(timer=>timer.fn===pollUnread).length,1);
+assert.equal($('notification-read-all').listeners.click,readAllNotifications);
+""")
+
+
+def test_a_request_without_an_answer_ends_and_the_tab_goes_on_asking():
+    run_dashboard(r"""
+let now=1e12;Date.now=()=>now;unreadAt=now;
+route=(path,{signal})=>new Promise((_,fail)=>signal.addEventListener('abort',()=>fail(new Error('too late'))));
+const waiting=pollUnread();assert.equal(timers.at(-1).ms,55000);now+=400000;timers.at(-1).fn();await waiting;
+assert.equal(document.title,'(?) ');assert.equal(timers.at(-1).ms,60000);
+""")
+
+
+def test_only_the_kind_of_the_shown_list_is_marked():
+    run_dashboard(NOTIFICATION_PAGE + r"""
+controlsData={csrf_token:'test-csrf'};$('notification-kind').value='network_scan';
+renderNotifications({...page,unread:5,unread_scans:4,unread_of_kind:4,newest:77});
+$('notification-kind').value='';route=()=>{throw new Error('offline');};await loadNotifications(1);
+route=(path,options)=>response(options.method==='POST'?{changed:4}:page);await readAllNotifications();
+assert.equal(calls.filter(call=>call.options.method==='POST').map(call=>call.options.body).join('|'),'{"upto":77,"kind":"network_scan"}');
+""")
+
+
+def test_a_job_that_stands_still_is_no_peace(client):
+    auth, store = ("operator", PASSWORD), client.app.state.store
+
+    def late():
+        answers = [client.get(path, auth=auth).json()["late"] for path in ("/api/notifications/unread", "/api/notifications")]
+        assert answers[0] == answers[1]
+        return answers[0]
+
+    assert late() is False      # The job is switched off here, so nobody waits for it.
+    client.app.state.config = client.app.state.config.model_copy(update={"notifications_enabled": True})
+    assert late() is True       # It has never run.
+    for ago, expected in (0, False), (590, False), (620, True), (-620, True):
+        with store._connection(write=True) as db:
+            notifications._set(db, "last_run", time.time() - ago)
+        assert late() is expected, ago
+
+
+def test_the_list_says_too_that_the_job_stands_still():
+    run_dashboard(NOTIFICATION_PAGE + r"""
+renderNotifications({...page,unread:0,unread_scans:0,unread_of_kind:0,newest:77,late:true});assert.equal(document.title,'(?) ');
+renderNotifications({...page,unread:0,unread_scans:0,unread_of_kind:0,newest:77,late:false});assert.equal(document.title,'');
+""")
+
+
+def test_a_page_that_stayed_open_works_after_a_new_start_of_the_program():
+    run_dashboard(r"""
+let token='old',refused=0,reason='操作校验已过期，请刷新控制区域';
+route=(path,options)=>{
+ if(path==='/api/controls')return response({enabled:true,csrf_token:token,sources:[],blocks:[],source_checks:[],jobs:[]});
+ if(options.headers['X-RiskOps-CSRF']===token&&token!=='other')return response({changed:1});
+ refused++;return {ok:false,status:403,json:async()=>({detail:reason})};
+};
+await csrfPost('/api/notifications/read',{ids:[1]});token='new';
+assert.equal((await csrfPost('/api/notifications/read',{ids:[2]})).changed,1);assert.equal(refused,1);
+// Blocking an address is not repeated by itself, but the check is new for the next click.
+token='third';await assert.rejects(controlPost('/api/controls/execute',{plan_id:'x'}),/操作校验已过期/);
+assert.equal(refused,2);assert.equal(controlsData,null);assert.equal(calls.filter(call=>call.path==='/api/controls/execute').length,1);
+await loadControls();assert.equal((await controlPost('/api/controls/execute',{plan_id:'x'})).changed,1);
+// If it is refused for another reason, it ends after the second time.
+token='other';reason='不允许跨站操作';refused=0;
+await assert.rejects(csrfPost('/api/notifications/read',{ids:[3]}),/不允许跨站操作/);assert.equal(refused,2);
+""")
+
+
+def test_an_overview_without_an_answer_ends_and_the_page_goes_on_asking():
+    run_dashboard(r"""
+route=(path,{signal})=>{assert.equal(path,'/api/console/bootstrap');return new Promise((_,fail)=>signal.addEventListener('abort',()=>fail(signal.reason)));};
+scheduleBootstrap();const waiting=timers.at(-1).fn();assert.equal(timers.at(-1).ms,55000);timers.at(-1).fn();await waiting;
+assert.match($('console-sync').textContent,/同步暂不可用/);assert.equal(timers.at(-1).ms,15000);assert.equal(bootstrapPromise,null);
+""")
+
+
+def test_two_clicks_after_a_new_start_are_both_done():
+    """Each asks for the new check, and the later question overtakes the earlier one."""
+    run_dashboard(r"""
+const waiting=[];let done=0;controlsData={csrf_token:'old'};
+route=(path,options)=>{
+ if(path==='/api/controls')return new Promise(resolve=>waiting.push(()=>resolve(response({enabled:false,csrf_token:'new',sources:[],blocks:[],source_checks:[],jobs:[]}))));
+ if(options.headers['X-RiskOps-CSRF']==='new'){done++;return response({changed:1});}
+ return {ok:false,status:403,json:async()=>({detail:'操作校验已过期，请刷新控制区域'})};
+};
+const clicks=[csrfPost('/api/notifications/read',{ids:[1]}),csrfPost('/api/notifications/read',{ids:[2]})];
+while(waiting.length<2)await Promise.resolve();
+for(const answer of waiting.splice(0))answer();                // The earlier question is answered first, but the later one counts.
+await Promise.all(clicks);assert.equal(done,2);
+""")
+
+
+def test_every_question_of_a_view_ends_without_an_answer():
+    """Otherwise 刷新数据 stays grey, and nothing asks again. Half an answer counts as none."""
+    run_dashboard(r"""
+const limits=[],stopped=()=>{limits.at(-1).aborted=true;throw Object.assign(new Error('The user aborted a request.'),{name:'AbortError'});};
+globalThis.AbortSignal=Object.assign(function(){},{timeout:ms=>{limits.push({ms,aborted:false});return limits.at(-1);},any:parts=>({parts})});
+controlsData={csrf_token:'test-csrf'};const own=new AbortController();
+const asks={get:()=>get('/api/events?page=1',own.signal),joint:()=>jointGet('/api/joint/cases',own.signal),http:()=>httpIncidentGet('/api/http/incidents',own.signal,true),logs:()=>getNetworkLogs('x=1',own.signal)};
+route=stopped;
+for(const [name,ask] of Object.entries(asks)){await assert.rejects(ask(),/^Error: 中控没有回答。$/,name);assert.equal(calls.at(-1).options.signal.parts[1],own.signal,name);}
+await assert.rejects(csrfPost('/api/notifications/read',{ids:[1]}),/^Error: 中控没有回答，不知道是否已经执行。$/);
+assert.equal(limits.map(limit=>limit.ms).join(),'120000,120000,120000,120000,120000');
+route=()=>({ok:true,status:200,json:async()=>stopped()});
+for(const name of ['get','joint'])await assert.rejects(asks[name](),/^Error: 中控没有回答。$/,name);
+own.abort(new Error('another filter'));route=()=>{throw new Error('The user aborted a request.');};
+for(const [name,ask] of Object.entries(asks))await assert.rejects(ask(),/^Error: another filter$/,name);
+route=()=>{throw new TypeError('Failed to fetch');};await assert.rejects(get('/api/summary'),TypeError);
+""")

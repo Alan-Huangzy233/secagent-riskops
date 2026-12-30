@@ -93,7 +93,7 @@ async function clearHttpSearch(){
 function httpSearchError(message){const error=new Error(message);error.httpSearchSafe=true;return error;}
 async function httpIncidentGet(path,signal,searched){
  if(!searched)return get(path,signal);
- const result=await fetch(path,{credentials:'same-origin',cache:'no-store',signal});
+ const end=withEnd(signal),result=await fetch(path,{credentials:'same-origin',cache:'no-store',signal:end.signal}).catch(error=>{throw end.reason(error);});
  if(!result.ok){
   if(result.status===422)throw httpSearchError('查询条件无效，请检查完整连接 IP 和筛选条件；本次未展示结果。');
   if(result.status===401)throw httpSearchError('登录已失效，请刷新页面重新登录。');

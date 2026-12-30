@@ -43,6 +43,7 @@ const response=x=>x;let route;
    if(url.pathname==='/api/incidents/cached-incident')return req.fulfill({json:fixture.data.incidents.items[0]});
    if(url.pathname==='/api/incidents/cached-incident/evidence')return req.fulfill({json:page()});
    if(url.pathname.startsWith('/api/ai/'))return req.fulfill({json:{enabled:false,items:[]}});
+   if(url.pathname==='/api/notifications/unread')return req.fulfill({json:{others:0,scans:0}});
    return req.fulfill({json:route(url.pathname)});
   });
   const tab=await ctx.newPage();
@@ -94,13 +95,15 @@ const response=x=>x;let route;
     assert.ok((await tab.locator('#incident-search-window').boundingBox()).width>=120);
    }
    const overflow=await tab.evaluate(()=>{
-    const tooWide=[];
+    const tooWide=[];showUnread('99+','made-up number');
     for(const key of workspaceViews) {
      setWorkspace(key);
      const panel=document.getElementById('workspace-'+key);
      const main=document.getElementById('workspace-main');
      if(document.documentElement.scrollWidth>innerWidth || panel.scrollWidth>panel.clientWidth+1 ||
         main.scrollWidth>main.clientWidth+1)tooWide.push(key);
+     const button=document.getElementById('workspace-tab-'+key),box=button.getBoundingClientRect();
+     if(!button.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)))tooWide.push(key+' covered');
     }
     setWorkspace('incidents');
     return tooWide;

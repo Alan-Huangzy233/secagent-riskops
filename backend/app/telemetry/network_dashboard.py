@@ -393,7 +393,7 @@ function networkLogReadQuery(){
 }
 function networkLogScope(query){text('network-log-scope',`当前查询：来源 ${query.source_id} · 完整源 IP ${query.ip} · ${query.protocol==='unknown'?'未识别':query.protocol||'全部协议'}\n${when(query.start)} 至 ${when(query.end)}（浏览器本地时间，起止时间均含）。`);}
 async function getNetworkLogs(query,signal){
- const response=await fetch('/api/network/events/search?'+query,{credentials:'same-origin',cache:'no-store',signal});
+ const end=withEnd(signal),response=await fetch('/api/network/events/search?'+query,{credentials:'same-origin',cache:'no-store',signal:end.signal}).catch(error=>{throw end.reason(error);});
  if(!response.ok){
   if(response.status===422)throw new Error('查询条件无效或来源不可用：请核对已登记来源、完整 IPv4 / IPv6（不支持网段）及最多 7 天的有效时间范围。');
   if(response.status===404)throw new Error('网络来源未配置或已移除，当前查询未完成；请刷新网络检测以更新来源列表。');

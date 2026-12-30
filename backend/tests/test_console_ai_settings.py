@@ -215,6 +215,7 @@ const response=x=>x;let route;
     }
     if(url.pathname==='/')return handler.fulfill({contentType:'text/html',body:html,headers:{'Content-Security-Policy':csp}});
     if(url.pathname==='/api/ai/status'){reads++;return handler.fulfill({json:state});}
+    if(url.pathname==='/api/notifications/unread')return handler.fulfill({json:{others:0,scans:0}});
     return handler.fulfill({json:route(url.pathname)});
    });
    const tab=await ctx.newPage();tab.setDefaultTimeout(10000);tab.on('pageerror',e=>errors.push(e.message));

@@ -54,6 +54,11 @@ body {margin:0;padding:0;max-width:none;height:100dvh;overflow:hidden}
   content:"";position:absolute;left:3px;top:8px;bottom:8px;width:3px;border-radius:2px;background:var(--mint);
 }
 .workspace-nav svg {width:18px;height:18px;flex:none}
+.nav-badge {
+  flex:none;box-sizing:border-box;margin:0 -4px 0 auto;min-width:20px;padding:0 5px;border:1px solid transparent;border-radius:10px;
+  background:#c0392f;color:#fff;font-size:11px;font-weight:600;line-height:18px;text-align:center;
+}
+.nav-badge[data-scans=true] {background:transparent;color:inherit;border-color:var(--line-strong);font-weight:400}
 #workspace-tab-ai-settings svg {color:var(--mint)}
 .workspace-nav .nav-note {
   margin-top:auto;padding:14px 8px 0;border-top:1px solid var(--line);
@@ -163,6 +168,8 @@ button.ip-link:enabled:hover {background:transparent;color:#c2ebff}
   .workspace-nav {scroll-padding-inline-start:110px}
   #workspace-tab-ai-settings {position:sticky;left:0;z-index:1;box-shadow:0 0 0 4px var(--bg-shell)}
   #workspace-tab-ai-settings:not([aria-selected=true]) {background:var(--bg-panel);border-color:var(--line-strong)}
+  #workspace-tab-notifications:has(.nav-badge:not([hidden])):not([aria-selected=true]) {position:sticky;right:0;z-index:1;font-size:0;background:var(--bg-panel);box-shadow:0 0 0 4px var(--bg-shell)}
+  .workspace-nav:has(.nav-badge:not([hidden])) {scroll-padding-inline-end:92px}
   .workspace-nav button {min-height:40px;padding:6px 10px;gap:6px}
   .workspace-nav button[aria-selected=true]::before {left:8px;right:8px;top:auto;bottom:2px;width:auto;height:3px}
   .workspace-header {padding:12px;gap:8px}

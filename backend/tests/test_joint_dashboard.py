@@ -342,7 +342,7 @@ const {chromium}=require(process.env.RISKOPS_PLAYWRIGHT_MODULE);
    if(path==='/')return route.fulfill({contentType:'text/html',headers:{'Content-Security-Policy':input.csp},body:input.html});
    let data;
    if(path==='/api/console/bootstrap')data={state:'disabled'};
-   else if(path==='/api/summary')data={sources:[],totals:{events:0,ssh_failures:0,ssh_successes:0,incidents:0}};
+   else if(path==='/api/summary')data={sources:[],totals:{events:0,ssh_failures:0,ssh_successes:0,incidents:0}};else if(path==='/api/notifications/unread')data={others:0,scans:0};
    else if(path==='/api/joint/status')data=disabled?{enabled:false}:jointStatus;
    else if(path==='/api/joint/cases'){
     const q=url.searchParams;data={items:[{...jointRow,peer_ip:q.get('ip')||jointRow.peer_ip,asset_id:'<img src=x onerror=alert(1)>'}],page:Number(q.get('page')),total_pages:2,total:21,snapshot:q.get('snapshot')||'snapshot-one',current_generation:jointStatus.generation};

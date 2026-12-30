@@ -169,7 +169,7 @@ const assert=require('node:assert/strict'),{chromium}=require(process.env.RISKOP
    const request=route.request(),url=new URL(request.url());assert.equal(url.origin,'http://joint-preview.invalid');assert.equal(request.method(),'GET');calls.push(url.pathname+url.search);
    if(url.pathname==='/')return route.fulfill({contentType:'text/html',headers:{'Content-Security-Policy':input.csp},body:input.html});
    let data;if(url.pathname==='/api/console/bootstrap')data={state:'disabled'};
-   else if(url.pathname==='/api/summary')data={sources:[],totals:{events:0,ssh_failures:0,ssh_successes:0,incidents:0}};
+   else if(url.pathname==='/api/summary')data={sources:[],totals:{events:0,ssh_failures:0,ssh_successes:0,incidents:0}};else if(url.pathname==='/api/notifications/unread')data={others:0,scans:0};
    else if(url.pathname==='/api/joint/status')data=fixtures.jointStatus;
    else if(url.pathname==='/api/joint/cases')data={items:[fixtures.jointRow],page:1,total_pages:1,total:1,snapshot:'fixture',current_generation:1};
    else if(url.pathname.endsWith('/ai/preview'))data=fixtures.previewData;

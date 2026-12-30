@@ -30,7 +30,7 @@ const assert=require('node:assert/strict'),{chromium}=require(process.env.RISKOP
    if(path==='/')return route.fulfill({contentType:'text/html',body:input.html});
    let data;
    if(path==='/api/console/bootstrap')data={state:'disabled'};
-   else if(path==='/api/summary')data={sources:[],totals:{events:0,ssh_failures:0,ssh_successes:0,incidents:0}};
+   else if(path==='/api/summary')data={sources:[],totals:{events:0,ssh_failures:0,ssh_successes:0,incidents:0}};else if(path==='/api/notifications/unread')data={others:0,scans:0};
    else if(path==='/api/http/status')data=removed?{...httpFixture,sources:[]}:httpFixture;
    else if(path==='/api/http/incidents'){
     const q=url.searchParams,ip=q.get('ip'),canonical=ip==='2001:0DB8:0:0::23'?'2001:db8::23':ip==='::ffff:198.51.100.23'?'198.51.100.23':ip;
