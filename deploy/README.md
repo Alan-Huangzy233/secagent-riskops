@@ -238,5 +238,6 @@ release/rollback acceptance procedure.
 
 The five-minute incident rule counts abnormal SSH log lines, not distinct
 connections. It does not provide a long-window slow-scan detector. Raw event
-retention does not automatically remove receipts or incident evidence; plan
-storage capacity and a matching database/collector-state recovery strategy.
+retention does not automatically remove incident evidence, and receipts leave one
+day after their events; plan storage capacity and a matching
+database/collector-state recovery strategy.

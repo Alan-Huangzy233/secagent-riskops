@@ -2,7 +2,8 @@
 
 One SQLite transaction acknowledges each batch. Source identity is supplied by
 the authenticated API, never inferred from a log message. Raw events expire;
-compact event/batch receipts and incident evidence survive raw-event retention.
+incident evidence stays, and event/batch receipts until nothing can repeat them
+(receipt_trim).
 This module never invokes the agent, policy engine, or a remediation executor.
 """
 from __future__ import annotations
