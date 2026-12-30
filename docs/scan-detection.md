@@ -61,6 +61,16 @@ the pages every few months, by hand.
 Who comes again is told with the number of the visit and the time of the first one, as far as the
 records go back.
 
+Once a day, shortly after midnight (UTC), one notice of the kind 每日简报 sums up the scans that were found
+the day before: how many from how many addresses, compared with the day before that, known surveys, scans
+that look like nmap, protected and private addresses, the servers, the ports that several scans have asked
+for, and how many logins were told as the first ones or as returns. A scan counts on the day on which it was
+found, not on the one on which it began: a slow one is only known hours later, and after an interruption the
+lines come late. So none is in two reports, and each is in one if the day has its report. The report names the servers whose collection had a problem
+on that day, and the hub itself if it stood still for more than an hour: scans from that time can be missing, or
+they count on the day on which the lines come in. If the hub has stood still for days, only the last one gets
+its report. A flood of forged senders can push out records, and then the numbers are too small.
+
 Three or more addresses are told as such if each of them begins within half a minute of another one
 and asks the same server for mostly the same ports: nmap can send forged senders beside the own
 address, and several machines can do the same at once. Then nothing in the log says who it was, and

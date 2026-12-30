@@ -5,7 +5,7 @@ looked at once, in the order in which it came in, so it does not matter in which
 rows of network_analysis_meta, so an earlier release simply leaves them alone. The lines stay the evidence: a record only
 sums them up and counts what was logged, never what was sent.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 import ipaddress
 import json
 
@@ -215,8 +215,9 @@ def _follow(db, address, new, origins, upto, now_us, before):
             if not signs:
                 continue
             name = f"{FIRST}{address}|{part[0]['at']:017d}"
-            stored[name] = {"ip": address, "first": line["at"], "last": line["at"], "found": now_us, "servers": {}, "signs": sorted(signs),
-                            "told": 0 if line["seq"] > before else now_us}
+            # Lines from before the first start: the time at which they would have shown the scan.
+            stored[name] = {"ip": address, "first": line["at"], "last": line["at"], "found": now_us if line["seq"] > before else line["at"],
+                            "servers": {}, "signs": sorted(signs), "told": 0 if line["seq"] > before else now_us}
             last = _ends(part) + PAUSE_US       # A late line can begin a scan long before knocks that are here already.
             for other in part:
                 if other["at"] <= last:
@@ -372,13 +373,17 @@ def advance(store, now, *, limit=LINES, protected=lambda address: False):
     with store.connection() as db:
         state = meta(db, STATE)
         newest = db.execute("SELECT coalesce(max(receipt_seq),0) FROM network_context").fetchone()[0]
-        if state and newest <= state["cursor"] and not _due(state, now):
+        if state and state.get("dated") and newest <= state["cursor"] and not _due(state, now):
             return False
     now_us = int(now * 1_000_000)
     with store.write_connection() as db:
         # What was there before this was installed fills the list, and nobody gets a notice about it.
         state = meta(db, STATE) or {"cursor": 0, "quiet": newest, "origins": [], "waiting": [], "waiting_since": 0, "counted": 0,
-                                    "noticed": 0, "number": 0, "trimmed": 0}
+                                    "noticed": 0, "number": 0, "trimmed": 0, "dated": True}
+        if not state.get("dated"):      # An earlier release gave each of them the time of its own first start.
+            db.execute("UPDATE network_analysis_meta SET value=json_set(value,'$.found',min(json_extract(value,'$.found'),json_extract(value,'$.last'))) "
+                       "WHERE name>=? AND name<? AND json_extract(value,'$.found')=json_extract(value,'$.told')", (FIRST, BEHIND))
+            state["dated"] = True
         rows = db.execute("SELECT receipt_seq,source_id,boot_id,source_profile_revision,src_ip,dst_ip,received_at_us,event_json FROM network_context "
                           "WHERE receipt_seq>? ORDER BY receipt_seq LIMIT ?", (state["cursor"], limit)).fetchall()
         origins, here = {tuple(origin[:4]): origin[4] for origin in state["origins"]}, set()
@@ -405,6 +410,28 @@ def advance(store, now, *, limit=LINES, protected=lambda address: False):
             state["trimmed"] = now
         set_meta(db, STATE, state)
     return len(rows) == limit
+
+
+def day(db, start, *, protected=lambda address: False):
+    """The scans that were found on the day (UTC) that begins at ``start``, in seconds, in a few numbers. Not those that began on
+    it: a slow one is only known hours later, and late lines move the beginning, so some would be in no report at all."""
+    low, high = int(start * 1_000_000), int((start + 86400) * 1_000_000)
+    scans, servers, ports = [], Counter(), Counter()
+    for name, in db.execute("SELECT name FROM network_analysis_meta WHERE name>=? AND name<? AND json_extract(value,'$.found')>=? "
+                            "AND json_extract(value,'$.found')<?", (FIRST, BEHIND, low, high)).fetchall():
+        if scan := meta(db, name):
+            scans.append(scan)
+            servers.update(scan["servers"].keys())
+            ports.update({port for server in scan["servers"].values() for port in (*server["ports"], *server["rule"])})
+    widest = max(scans, key=lambda scan: (max(map(asked, scan["servers"].values())), scan["ip"]), default=None)
+    return {"scans": len(scans), "addresses": len({scan["ip"] for scan in scans}),
+            "surveys": sum(_survey(scan) is not None and not protected(scan["ip"]) for scan in scans),
+            "by_tool": sum(bool({"nmap", "os"} & set(scan["signs"])) for scan in scans),
+            "own": sum("inside" in scan["signs"] or bool(protected(scan["ip"])) for scan in scans),
+            "servers": dict(sorted(servers.items())),
+            # What only one scan has asked for says nothing about the others.
+            "ports": sorted((item for item in ports.items() if item[1] > 1), key=lambda item: (-item[1], item[0]))[:5],
+            "widest": {"ip": widest["ip"], "asked": max(map(asked, widest["servers"].values()))} if widest else None}
 
 
 def pending(db):
