@@ -118,6 +118,64 @@ def test_bad_lines_are_reported_without_skipping_or_advancing(config, bad):
     assert json.loads((root / "source-a.state.json").read_text())["cursor"] == "old"
 
 
+@pytest.mark.parametrize("fields,message,identifier", [
+    ({"MESSAGE": None}, "(more than 4096 bytes, left out by journalctl)", "sshd"),
+    ({"MESSAGE": [*b"\x1b[31mred\x00", 255]}, "\x1b[31mred\ufffd\ufffd", "sshd"),
+    ({"MESSAGE": ["one", None, [116, 119, 111]]}, "one\n(more than 4096 bytes, left out by journalctl)\ntwo", "sshd"),
+    ({"MESSAGE": []}, "", "sshd"),
+    ({"SYSLOG_IDENTIFIER": ["sshd", "x"]}, "Failed password for test from 192.0.2.1", "sshd\nx"),
+    ({"SYSLOG_IDENTIFIER": "x" * 4000, "PRIORITY": "99"}, "Failed password for test from 192.0.2.1", "x" * 256),
+    ({"SYSLOG_IDENTIFIER": None, "PRIORITY": ["1", "2"]}, "Failed password for test from 192.0.2.1", None),
+    ({"MESSAGE": "one\u2028two\u2029three"}, "one\u2028two\u2029three", "sshd"),
+    ({"_SYSTEMD_UNIT": [255], "PRIORITY": "8"}, "Failed password for test from 192.0.2.1", "sshd"),
+])
+def test_a_strange_line_does_not_hold_up_the_others(tmp_path, fields, message, identifier):
+    from app.telemetry.store import TelemetryStore
+    strange = {**journal("cursor-2"), **fields}
+    records, cursor, reports = collector.parse_export(exported([journal(), strange, journal("cursor-3")], "cursor-3"), None)
+    assert [record["event_id"] for record in records] == ["cursor-1", "cursor-2", "cursor-3"] and cursor == "cursor-3"
+    assert (records[1]["message"], records[1]["identifier"]) == (message, identifier)
+    assert ("message_truncated" in [item["code"] for item in reports]) == ("left out" in message)
+    if "PRIORITY" in fields:
+        assert records[1]["priority"] is None
+    ack = TelemetryStore(tmp_path / "live.sqlite").ingest("source-a", "test-host", "batch-1", records)
+    assert ack["accepted"] == 3
+
+
+@pytest.mark.parametrize("value", [5, True, {"a": 1}, [300], [True], ["a", 5], [["a"]], [[[1]]]])
+def test_a_field_that_journalctl_never_writes_is_refused(value):
+    with pytest.raises(collector.CollectorError):
+        collector.parse_export(exported([{**journal(), "MESSAGE": value}]), None)
+
+
+def test_a_joined_text_is_shortened_like_any_other():
+    records, _, reports = collector.parse_export(exported([{**journal(), "MESSAGE": ["x" * 4000] * 5}]), None)
+    assert len(records[0]["message"]) == 4096 and "message_truncated" in [item["code"] for item in reports]
+
+
+@pytest.mark.parametrize("line", ["[" * 100_000, json.dumps({**journal(), "SYSLOG_IDENTIFIER": "\ud800"})], ids=["nested", "program name"])
+def test_a_broken_answer_of_one_server_does_not_stop_the_others(config, line):
+    config["sources"].append({**config["sources"][0], "id": "source-b"})
+    answers = {"source-a": line.encode() + b"\n" + exported([]), "source-b": exported()}
+    results = collector.run_once(config, lambda source, *args: answers[source["id"]], durable)
+    assert [result["code"] for result in results] == ["invalid_journal_export", None]
+
+
+@pytest.mark.parametrize("lines", [1, 0])
+@pytest.mark.parametrize("position", ["\ud800", "\x00", " ", "a b"], ids=["half a surrogate", "nul", "blank", "two words"])
+def test_a_position_that_the_exporter_would_refuse_is_never_kept(config, position, lines):
+    """It would stop this server for good, although the server is healthy again."""
+    answer = "\n".join([json.dumps({**journal(), "__CURSOR": position})] * lines + [json.dumps({"__riskops_checkpoint__": position, "cursor_status": "reset"})])
+    answers = iter([answer.encode(), exported()])
+    assert [collector.run_once(config, lambda *args: next(answers), durable)[0]["code"] for _ in range(2)] == ["invalid_journal_export", None]
+
+
+@pytest.mark.parametrize("position", ["\x00", "a b"], ids=["nul", "two words"])
+def test_an_odd_position_in_the_middle_is_refused(position):
+    with pytest.raises(collector.CollectorError, match="invalid_journal_export"):
+        collector.parse_export(exported([{**journal(), "__CURSOR": position}, journal()]), None)
+
+
 def test_cursor_reset_is_visible_and_checkpoint_is_validated():
     records, cursor, reports = collector.parse_export(exported(status="reset"), "expired")
     assert cursor == "cursor-1" and len(records) == 1
