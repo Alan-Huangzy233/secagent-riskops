@@ -94,6 +94,8 @@ authentication abort does not prove an incorrect password was submitted.
     if not isinstance(message, str):
         return unknown
     text = message.strip()
+    if "\n" in text:    # sshd writes a break as two characters, so only a forged line has one. Some patterns need the square of its length for it.
+        return unknown
     for kind, pattern in _RULES:
         match = pattern.fullmatch(text)
         if match is None:

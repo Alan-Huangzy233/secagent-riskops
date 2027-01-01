@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import ipaddress
 
+import time
+
 import pytest
 
 from app.telemetry.sshd_parse import FAILURE_KINDS, parse_sshd
@@ -151,3 +153,18 @@ def test_failure_kind_interface_separates_success_and_protocol_probes():
     assert FAILURE_KINDS == frozenset({"auth_failure", "invalid_user", "preauth_abort"})
     assert parse_sshd(f"Connection closed by authenticating user root {PEER} port 12345 [preauth]")["event_kind"] in FAILURE_KINDS
     assert parse_sshd(f"Accepted password for root from {PEER} port 12345 ssh2")["event_kind"] not in FAILURE_KINDS
+
+
+@pytest.mark.parametrize("start", [
+    "Unable to negotiate with a:" + " " * 16000, "banner exchange: Connection from a:" + " " * 16000,
+    "Disconnecting invalid user a a:" + " " * 16000, "ssh_dispatch_run_fatal: Connection from user a a:" + " " * 16000,
+    "pam_unix(sshd:session): session opened for user " + ")" * 16000, "pam_unix(sshd:session): session closed for user " + ")" * 16000,
+], ids=lambda start: start[:30])
+def test_a_forged_line_with_a_break_costs_no_time(start):
+    begun = time.process_time()
+    assert parse_sshd(start + "x\ny")["event_kind"] == "other"
+    assert time.process_time() - begun < .1
+
+
+def test_a_break_at_the_end_does_not_matter():
+    assert parse_sshd("Accepted password for a from 192.0.2.1 port 1 ssh2\n")["event_kind"] == "auth_success"
