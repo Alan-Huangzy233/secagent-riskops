@@ -31,12 +31,14 @@ import uuid
 MAX_BATCH_BYTES = 1_000_000  # API limit is 1 MiB; leave room for schema changes.
 MAX_EXPORT_BYTES = 4 * 1024 * 1024
 MAX_MESSAGE_BYTES = 4096
+PRIORITIES = frozenset("01234567")
 MAX_RECORDS = 200
 # The exporter stops at about 3 MiB (journal_export.MAX_OUTPUT_BYTES) and does
 # not say so; an export this close to that size may have been cut short.
 EXPORT_PAGE_BYTES = 3 * 1024 * 1024 - 4096 - 65536 - 1024
 MORE_WAITING = ("page_full", "batch_limited")
 SOURCE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+CURSOR = re.compile(r"[A-Za-z0-9;=_:-]{1,512}")  # as in journal_export, which refuses every other position
 
 
 class CollectorError(Exception):
@@ -274,6 +276,24 @@ def ssh_export(source: dict, cursor: str | None, timeout: int) -> bytes:
         process.stdout.close()
 
 
+def plain(value) -> tuple[str, bool]:
+    """A field of the journal as text, and whether some of it is missing. journalctl writes a field with unprintable bytes
+    as a list of numbers, one of more than 4,096 bytes as null, and one that is there twice as a list of both. Everybody
+    with a shell on a server can log such a line, and it must not hold up the lines of all others."""
+    parts = value if isinstance(value, list) and not (value and all(type(item) is int for item in value)) else [value]
+    texts = []
+    for part in parts:
+        if part is None:
+            texts.append("(more than 4096 bytes, left out by journalctl)")
+        elif isinstance(part, list):
+            texts.append(bytes(part).decode("utf-8", errors="replace"))
+        elif isinstance(part, str):
+            texts.append(part)
+        else:
+            raise ValueError("field")
+    return "\n".join(texts).replace("\x00", "\ufffd"), None in parts
+
+
 def report(code: str, message: str) -> dict[str, str]:
     return {"code": code, "message": message}
 
@@ -288,8 +308,9 @@ def parse_export(data: bytes, previous_cursor: str | None) -> tuple[list[dict], 
     but MUST report reset; the potentially missing interval stays visible.
     """
     try:
-        lines = data.decode("utf-8").splitlines()
-        if not lines or len(lines) > MAX_RECORDS + 1 or any(not line.strip() for line in lines):
+        # Not splitlines(): journalctl writes the line separators U+2028 and U+2029 as they are, and that would cut the line there.
+        lines = data.decode("utf-8").removesuffix("\n").split("\n")
+        if len(lines) > MAX_RECORDS + 1 or any(not line.strip() for line in lines):
             raise ValueError("lines")
         values = [json.loads(line) for line in lines]
         if not all(isinstance(value, dict) for value in values):
@@ -298,7 +319,7 @@ def parse_export(data: bytes, previous_cursor: str | None) -> tuple[list[dict], 
         if "__riskops_checkpoint__" not in checkpoint:
             raise ValueError("checkpoint")
         next_cursor = checkpoint["__riskops_checkpoint__"]
-        if next_cursor is not None and (not isinstance(next_cursor, str) or not 1 <= len(next_cursor) <= 512):
+        if next_cursor is not None and (not isinstance(next_cursor, str) or not CURSOR.fullmatch(next_cursor)):
             raise ValueError("checkpoint_cursor")
         status = checkpoint.get("cursor_status", "initial" if previous_cursor is None else "ok")
         if status not in ("ok", "initial", "reset"):
@@ -315,26 +336,21 @@ def parse_export(data: bytes, previous_cursor: str | None) -> tuple[list[dict], 
         seen = set()
         for value in values[:-1]:
             event_id = value["__CURSOR"]
-            if not isinstance(event_id, str) or not 1 <= len(event_id) <= 512 or event_id in seen or event_id == previous_cursor:
+            if not isinstance(event_id, str) or not CURSOR.fullmatch(event_id) or event_id in seen or event_id == previous_cursor:
                 raise ValueError("event_cursor")
             seen.add(event_id)
             timestamp = value["__REALTIME_TIMESTAMP"]
             if isinstance(timestamp, bool) or not str(timestamp).isdigit():
                 raise ValueError("timestamp")
             timestamp = datetime.fromtimestamp(int(timestamp) / 1_000_000, timezone.utc)
-            message = value["MESSAGE"]
-            if not isinstance(message, str):
-                raise ValueError("message")
+            message, missing = plain(value["MESSAGE"])
             message_bytes = message.encode("utf-8")
-            if len(message_bytes) > MAX_MESSAGE_BYTES:
+            if missing or len(message_bytes) > MAX_MESSAGE_BYTES:
                 message = message_bytes[:MAX_MESSAGE_BYTES].decode("utf-8", errors="ignore")
                 truncated += 1
-            unit, identifier, priority = value.get("_SYSTEMD_UNIT"), value.get("SYSLOG_IDENTIFIER"), value.get("PRIORITY")
-            for optional in (unit, identifier):
-                if optional is not None and (not isinstance(optional, str) or len(optional) > 256):
-                    raise ValueError("metadata")
-            if priority is not None and (type(priority) not in (str, int) or len(str(priority)) > 16):
-                raise ValueError("priority")
+            # The sender chooses these, too, and the console accepts only a priority from 0 to 7.
+            unit, identifier = (None if value.get(name) is None else plain(value[name])[0][:256] for name in ("_SYSTEMD_UNIT", "SYSLOG_IDENTIFIER"))
+            priority = value.get("PRIORITY") if str(value.get("PRIORITY")) in PRIORITIES else None
             records.append({"event_id": event_id, "timestamp": timestamp.isoformat().replace("+00:00", "Z"),
                             "message": message, "unit": unit, "priority": priority, "identifier": identifier})
         if records and next_cursor != records[-1]["event_id"]:
@@ -343,8 +359,9 @@ def parse_export(data: bytes, previous_cursor: str | None) -> tuple[list[dict], 
             raise ValueError("empty_checkpoint_mismatch")
         if truncated:
             reports.append(report("message_truncated", f"{truncated} journal messages exceeded 4096 UTF-8 bytes and were explicitly truncated; full messages remain in the source journal while retained."))
+        encode(records)     # Half a surrogate cannot be sent. Only a broken server writes one, and it must not stop the others.
         return records, next_cursor, reports
-    except (UnicodeError, ValueError, TypeError, KeyError, OverflowError, OSError):
+    except (UnicodeError, ValueError, TypeError, KeyError, OverflowError, OSError, RecursionError):
         raise CollectorError("invalid_journal_export") from None
 
 

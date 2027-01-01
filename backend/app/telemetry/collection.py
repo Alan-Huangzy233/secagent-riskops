@@ -152,7 +152,7 @@ def record_batch(db: sqlite3.Connection, *, source_id: str, batch_id: str, recei
         quiet = _seconds(last_seen, received_at)
         if quiet > SILENCE_SECONDS:
             _insert(db, source_id, "silence", DELAY, last_seen, received_at,
-                    f"no batch for {_minutes(quiet)}: the collector or this API was not running. The source "
+                    f"no new batch for {_minutes(quiet)}: the collector or this API was not running, or its answers did not arrive in time. The source "
                     "journal kept the records, so they arrive late rather than being lost, unless it rotated "
                     "in the meantime (that would be recorded as a gap).", batch_id, received_at)
 

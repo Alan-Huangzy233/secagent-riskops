@@ -12,11 +12,13 @@ import importlib.util
 import json
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 import pytest
 
 from app.live_api import create_app
+from app.telemetry.console_cache import build_summary
 from app.telemetry import store as module
 from app.telemetry.config import LiveConfig, hash_operator_password
 from app.telemetry.store import TelemetryStore
@@ -148,6 +150,32 @@ def test_a_replayed_batch_is_not_counted_twice(store, clock):
     ingest(store, "b2", [], "ssh_timeout")
     ingest(store, "b2", [], "ssh_timeout")
     assert [i["batches"] for i in issues(store) if i["kind"] == "source_error"] == [1]
+
+
+@pytest.mark.parametrize("code", [None, "ssh_timeout", "page_full"], ids=["lines", "only an error", "a full page"])
+def test_a_delivery_that_comes_again_and_again_is_no_contact(store, clock, code):
+    """Its confirmation never arrives, so nothing new is collected. The notice and the page have to say that."""
+    config = SimpleNamespace(sources=[SimpleNamespace(id="src", hostname="host")], heartbeat_timeout_seconds=300, notifications_enabled=True, retention_days=30)
+
+    def look():
+        store.run_notifications(["src"], 300, now=clock[0].timestamp())
+        found = [item["payload"]["conditions"] for item in store.list_notifications()["items"] if item["kind"] == "collection"]
+        return found[0] if found else []
+
+    clock[0] = NOW - timedelta(minutes=4)
+    ingest(store, "b1", rows(-300), "coverage_start")
+    clock[0] = NOW
+    again = ("b2", [] if code == "ssh_timeout" else rows(-1), *[code] * bool(code))
+    ingest(store, *again)
+    contact = store.get_source("src")["last_seen"]
+    for minute in range(1, 8):
+        clock[0] = NOW + timedelta(minutes=minute)
+        assert ingest(store, *again)["replayed_batch"] and store.get_source("src")["last_seen"] == contact
+        assert build_summary(store, config)["sources"][0]["last_seen"] == contact
+        assert ("offline" in look()) == (minute > 5 and code != "ssh_timeout")        # An error that lasts is told already, and more of the same only after an hour.
+    clock[0] = NOW + timedelta(minutes=8)
+    ingest(store, "b3", rows(400))
+    assert look() == [] and "8 min" in next(item["detail"] for item in issues(store) if item["kind"] == "silence")
 
 
 def test_losing_the_cursor_of_a_known_source_is_a_gap(store, clock):

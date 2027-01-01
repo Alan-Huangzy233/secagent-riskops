@@ -242,7 +242,7 @@ async function executeControl(){
  try{const job=await controlPost('/api/controls/execute',{plan_id:plan.plan_id});invalidatePlan();renderJob(job);text('control-status','任务已提交，正在读取执行结果…');await watchJob(job.id||job.job_id);}
  catch(error){invalidatePlan();text('control-status',error.message+' 请先刷新操作记录核实是否已建立任务，再决定是否重新预览。');await loadControls();}finally{controlBusy=false;controlState();}
 }
-const issueKinds={coverage_start:'覆盖起点：更早的日志不在采集范围',cursor_lost:'采集游标丢失，从近期窗口重新开始',retention_gap:'来源日志已轮转，旧游标失效',cursor_reset:'游标重置，但恢复窗口覆盖了已收日志，没有缺失',silence:'一段时间没有批次到达（采集器或中控 API 未运行）',source_error:'来源读取失败，等待重试',catching_up:'积压追赶中',delivery_delay:'批次在采集器本地排队后才送达',message_truncated:'超长日志消息被截断',restore:'从恢复包还原的时间点'};
+const issueKinds={coverage_start:'覆盖起点：更早的日志不在采集范围',cursor_lost:'采集游标丢失，从近期窗口重新开始',retention_gap:'来源日志已轮转，旧游标失效',cursor_reset:'游标重置，但恢复窗口覆盖了已收日志，没有缺失',silence:'一段时间没有新的批次到达（采集器或中控 API 未运行，或中控没有及时确认）',source_error:'来源读取失败，等待重试',catching_up:'积压追赶中',delivery_delay:'批次在采集器本地排队后才送达',message_truncated:'超长日志消息被截断',restore:'从恢复包还原的时间点'};
 const issueCategories={gap:'缺口',delay:'延迟',notice:'提示'};
 function completeness(c){if(!c)return ['尚无记录','muted'];
  // A source collected before tracking began: only the time since tracking is known to be complete.
