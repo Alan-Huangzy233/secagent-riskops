@@ -556,12 +556,15 @@ class TelemetryStore:
             # reconciliation but before detection needs the latest hostname.
             combined = batch is not None and previous is not None and not receipt
             status = "error" if error else "ok"
+            # A delivery that is stored already is no contact. If its confirmation never arrives, it comes again and
+            # again, nothing new is collected, and that has to be seen.
+            contact = previous["last_seen"] if receipt and previous is not None else received_at
             if not combined:
                 saved = db.execute("""INSERT INTO sources(source_id,hostname,first_seen,last_seen,last_error,status)
                     VALUES(?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET
                     hostname=excluded.hostname,last_seen=excluded.last_seen,
                     last_error=excluded.last_error,status=excluded.status""",
-                    (source_id, hostname, received_at, received_at, error, status))
+                    (source_id, hostname, received_at, contact, error, status))
                 if batch is not None and saved.rowcount != 1:
                     raise sqlite3.IntegrityError("missing source")
             if receipt:

@@ -35,6 +35,7 @@ marked as known or handled sends nothing. A pending payload contains the latest 
 Condition recovery and a fresh failure after recovery are visible immediately. Collection
 alerts include source read failure, a heartbeat timeout, a prolonged backlog and gaps
 recorded in the last 24 hours. Older gaps remain in the existing collection timeline.
+A delivery that is stored already and comes once more does not count as a heartbeat.
 
 A problem that lasts (disk capacity, backups, off-site copies, joint cases, detection of
 network lines or visitors, SSH or network collection, network storage) is reported again 24 hours after its last notice,
